@@ -26,7 +26,7 @@ struct JasnaPublishTaskSheet: View {
     @State private var sharedPathsText = ""
     @State private var remoteFilePath = "/content/input.mp4"
     @State private var batchPaths: [String] = []
-    @State private var inputDir = "/content/jasna-inputs"
+    @State private var inputDir = "/content/inputs"
     @State private var manualBatchPath = ""
     @State private var splitMode: SplitMode = .split
 

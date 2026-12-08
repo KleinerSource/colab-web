@@ -39,6 +39,37 @@ func (s *Server) handleUpdateJasnaConfig(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if normWorkDir, err := validateNodeUnixDir(body.WorkDir, "默认节点工作目录"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	} else {
+		body.WorkDir = normWorkDir
+	}
+	if normJasnaRoot, err := validateNodeUnixDir(body.JasnaRoot, "默认 Jasna 安装目录"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	} else {
+		body.JasnaRoot = normJasnaRoot
+	}
+	if normDownloadDir, err := validateNodeSubdirOrUnixDir(body.DownloadDir, "默认下载 / 输入目录"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	} else {
+		body.DownloadDir = normDownloadDir
+	}
+	if normOutputDir, err := validateNodeSubdirOrUnixDir(body.OutputDir, "默认输出目录"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	} else {
+		body.OutputDir = normOutputDir
+	}
+	if normLocalCopyDir, err := validateNodeSubdirOrUnixDir(body.LocalCopyDir, "默认本地归档目录"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	} else {
+		body.LocalCopyDir = normLocalCopyDir
+	}
+
 	normGPU, err := config.NormalizeGPUIndex(body.GPUIndex)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "")
@@ -244,6 +275,35 @@ func validateOptionalNodeDir(raw *string, label string) (string, bool, error) {
 	return cleaned, true, nil
 }
 
+func validateNodeSubdirOrUnixDir(raw, label string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(s, "\r\n\x00") {
+		return "", fmt.Errorf("%s 不能包含换行或非法控制字符", label)
+	}
+	if s == "~" || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, "/") {
+		return validateNodeUnixDir(s, label)
+	}
+	cleaned := config.CleanOptionalSubdirOrUnixDir(s)
+	if cleaned == "" {
+		return "", fmt.Errorf("%s 必须是相对 work_dir 的合法子目录，或以 / 或 ~/ 开头的有效路径且不能为根目录 /", label)
+	}
+	return cleaned, nil
+}
+
+func validateOptionalNodeSubdirOrUnixDir(raw *string, label string) (string, bool, error) {
+	if raw == nil {
+		return "", false, nil
+	}
+	cleaned, err := validateNodeSubdirOrUnixDir(*raw, label)
+	if err != nil {
+		return "", false, err
+	}
+	return cleaned, true, nil
+}
+
 func populateConfigOverrideValues(cfgVal *sessionJasnaConfigValues, ov *config.AccountJasnaOverride, includeDriveMount bool) {
 	if ov == nil {
 		return
@@ -333,7 +393,7 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 		eff := s.store.ResolveLocalNodeJasnaConfig()
 		wdFallback := strings.TrimSpace(ln.WorkDir)
 		if wdFallback == "" {
-			wdFallback = "~/jasna-workspace"
+			wdFallback = config.DefaultNonColabWorkDir
 		}
 		wd, jr, dl, od := resolvePaths(eff, wdFallback)
 		cfgVal := sessionJasnaConfigValues{
@@ -369,7 +429,7 @@ func (s *Server) buildSessionJasnaConfigResponse(session string) (sessionJasnaCo
 		eff := s.store.ResolveSSHNodeJasnaConfig(nk.ID)
 		wdFallback := strings.TrimSpace(node.WorkDir)
 		if wdFallback == "" {
-			wdFallback = "~/jasna-workspace"
+			wdFallback = config.DefaultNonColabWorkDir
 		}
 		wd, jr, dl, od := resolvePaths(eff, wdFallback)
 		cfgVal := sessionJasnaConfigValues{
@@ -535,17 +595,17 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
-	downloadDir, hasDownloadDir, err := validateOptionalNodeDir(req.DownloadDir, "默认下载 / 输入目录")
+	downloadDir, hasDownloadDir, err := validateOptionalNodeSubdirOrUnixDir(req.DownloadDir, "默认下载 / 输入目录")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
-	outputDir, hasOutputDir, err := validateOptionalNodeDir(req.OutputDir, "默认输出目录")
+	outputDir, hasOutputDir, err := validateOptionalNodeSubdirOrUnixDir(req.OutputDir, "默认输出目录")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
-	localCopyDir, hasLocalCopyDir, err := validateOptionalNodeDir(req.LocalCopyDir, "本地归档目录")
+	localCopyDir, hasLocalCopyDir, err := validateOptionalNodeSubdirOrUnixDir(req.LocalCopyDir, "本地归档目录")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
@@ -732,6 +792,7 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 			return
 		}
 		acc := s.store.ResolveAccount(ref.AccountID)
+		go s.ensureNodeConfiguredDirs(sessionKey)
 		s.recordAccountEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "jasna.node_config_updated", "已更新 Colab 节点 Jasna 与通道配置", ref.SessionName, acc.ID, sessionKey, "jasna")
 	}
 

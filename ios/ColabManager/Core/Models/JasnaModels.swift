@@ -216,7 +216,7 @@ struct JasnaConfig: Codable, Equatable {
     }
 
     init(
-        jasnaRoot: String = "/content/jasna",
+        jasnaRoot: String = "/root/jasna-pipeline",
         releaseVersion: String = "latest",
         licenseCode: String = "",
         defaultMode: String? = "run",
@@ -239,15 +239,15 @@ struct JasnaConfig: Codable, Equatable {
         uploadSuffix: String = ".bin",
         driveDest: String = "gdrive:Jasna/output",
         driveMountDir: String = "/content/drive/MyDrive/Jasna/output",
-        localCopyDir: String = "",
+        localCopyDir: String = "jasna-archive",
         workDir: String = "",
-        outputDir: String = "",
+        outputDir: String = "outputs",
         rcloneConfig: String = "",
         driveChunkSize: String = "64M",
         driveTransfers: Int = 4,
         maxConcurrent: Int = 3,
         gpuIndex: String = "",
-        downloadDir: String = "/content/jasna-inputs",
+        downloadDir: String = "inputs",
         downloadConcurrency: Int = 2,
         autoUpgradeWorker: Bool = true,
         defaultDispatchMode: String = "auto",
@@ -297,7 +297,7 @@ struct JasnaConfig: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        jasnaRoot = try c.decodeIfPresent(String.self, forKey: .jasnaRoot) ?? "/content/jasna"
+        jasnaRoot = try c.decodeIfPresent(String.self, forKey: .jasnaRoot) ?? "/root/jasna-pipeline"
         releaseVersion = try c.decodeIfPresent(String.self, forKey: .releaseVersion) ?? "latest"
         licenseCode = try c.decodeIfPresent(String.self, forKey: .licenseCode) ?? ""
         defaultMode = try c.decodeIfPresent(String.self, forKey: .defaultMode)
@@ -320,15 +320,15 @@ struct JasnaConfig: Codable, Equatable {
         uploadSuffix = try c.decodeIfPresent(String.self, forKey: .uploadSuffix) ?? ".bin"
         driveDest = try c.decodeIfPresent(String.self, forKey: .driveDest) ?? "gdrive:Jasna/output"
         driveMountDir = try c.decodeIfPresent(String.self, forKey: .driveMountDir) ?? "/content/drive/MyDrive/Jasna/output"
-        localCopyDir = try c.decodeIfPresent(String.self, forKey: .localCopyDir) ?? ""
+        localCopyDir = try c.decodeIfPresent(String.self, forKey: .localCopyDir) ?? "jasna-archive"
         workDir = try c.decodeIfPresent(String.self, forKey: .workDir) ?? ""
-        outputDir = try c.decodeIfPresent(String.self, forKey: .outputDir) ?? ""
+        outputDir = try c.decodeIfPresent(String.self, forKey: .outputDir) ?? "outputs"
         rcloneConfig = try c.decodeIfPresent(String.self, forKey: .rcloneConfig) ?? ""
         driveChunkSize = try c.decodeIfPresent(String.self, forKey: .driveChunkSize) ?? "64M"
         driveTransfers = try c.decodeIfPresent(Int.self, forKey: .driveTransfers) ?? 4
         maxConcurrent = try c.decodeIfPresent(Int.self, forKey: .maxConcurrent) ?? 3
         gpuIndex = try c.decodeIfPresent(String.self, forKey: .gpuIndex) ?? ""
-        downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? "/content/jasna-inputs"
+        downloadDir = try c.decodeIfPresent(String.self, forKey: .downloadDir) ?? "inputs"
         downloadConcurrency = try c.decodeIfPresent(Int.self, forKey: .downloadConcurrency) ?? 2
         autoUpgradeWorker = try c.decodeIfPresent(Bool.self, forKey: .autoUpgradeWorker) ?? true
         defaultDispatchMode = try c.decodeIfPresent(String.self, forKey: .defaultDispatchMode) ?? "auto"

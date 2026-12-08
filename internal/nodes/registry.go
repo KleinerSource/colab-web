@@ -470,7 +470,7 @@ func (r *Registry) ResolveNodePaths(rawKey string) (workDir, jasnaRoot, download
 func (r *Registry) ResolveNodePathsFull(rawKey string) (workDir, jasnaRoot, downloadDir, outputDir string) {
 	nk, err := ParseNodeKey(rawKey)
 	if err != nil {
-		return "/content", "/root/jasna-pipeline", "/content/jasna-inputs", ""
+		return config.DefaultColabWorkDir, config.DefaultJasnaRoot, path.Join(config.DefaultColabWorkDir, config.DefaultDownloadSubdir), path.Join(config.DefaultColabWorkDir, config.DefaultOutputSubdir)
 	}
 	switch nk.Provider {
 	case ProviderLocal:
@@ -478,21 +478,16 @@ func (r *Registry) ResolveNodePathsFull(rawKey string) (workDir, jasnaRoot, down
 		if home == "" {
 			home = "/root"
 		}
-		ln := r.store.GetLocalNode()
 		jCfg := r.store.ResolveLocalNodeJasnaConfig()
-		workDir = ln.WorkDir
+		workDir = jCfg.WorkDir
 		if workDir == "" {
-			workDir = path.Join(strings.TrimRight(home, "/"), "jasna-workspace")
+			workDir = config.ExpandUnixTilde(config.DefaultNonColabWorkDir, home)
 		} else {
 			workDir = config.ExpandUnixTilde(workDir, home)
 		}
 		jasnaRoot = config.ExpandUnixTilde(jCfg.JasnaRoot, home)
 		downloadDir = config.ExpandUnixTilde(jCfg.DownloadDir, home)
-		outputDir = ln.OutputDir
-		if strings.TrimSpace(outputDir) == "" {
-			outputDir = jCfg.OutputDir
-		}
-		outputDir = config.ExpandUnixTilde(outputDir, home)
+		outputDir = config.ExpandUnixTilde(jCfg.OutputDir, home)
 		return workDir, jasnaRoot, downloadDir, outputDir
 
 	case ProviderSSH:
@@ -510,18 +505,11 @@ func (r *Registry) ResolveNodePathsFull(rawKey string) (workDir, jasnaRoot, down
 				home = "/home/" + node.User
 			}
 		}
-		workDir = ""
-		outputDir = ""
-		if ok {
-			workDir = node.WorkDir
-			outputDir = node.OutputDir
-		}
-		if strings.TrimSpace(outputDir) == "" {
-			outputDir = jCfg.OutputDir
-		}
+		workDir = jCfg.WorkDir
 		if workDir == "" {
-			workDir = "~/jasna-workspace"
+			workDir = config.DefaultNonColabWorkDir
 		}
+		outputDir = jCfg.OutputDir
 		if home != "" {
 			workDir = config.ExpandUnixTilde(workDir, home)
 			jasnaRoot = config.ExpandUnixTilde(jCfg.JasnaRoot, home)
@@ -535,7 +523,7 @@ func (r *Registry) ResolveNodePathsFull(rawKey string) (workDir, jasnaRoot, down
 
 	default:
 		jCfg := r.store.ResolveColabSessionJasnaConfig(nk.AccountID, nk.Raw)
-		return "/content",
+		return config.DefaultColabWorkDir,
 			config.ExpandUnixTilde(jCfg.JasnaRoot, "/root"),
 			config.ExpandUnixTilde(jCfg.DownloadDir, "/root"),
 			config.ExpandUnixTilde(strings.TrimSpace(jCfg.OutputDir), "/root")

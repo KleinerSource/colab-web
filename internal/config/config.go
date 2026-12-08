@@ -176,7 +176,7 @@ func DefaultConfig() AppConfig {
 			NotifyJasnaUploaded: true,
 		},
 		Jasna: JasnaConfig{
-			JasnaRoot:           "/root/jasna-pipeline",
+			JasnaRoot:           DefaultJasnaRoot,
 			DefaultMode:         "run",
 			InputSource:         "remote",
 			DefaultModel:        "ltx-undistilled",
@@ -193,13 +193,15 @@ func DefaultConfig() AppConfig {
 			UpscaleHeight:       1080,
 			AutoUpload:          true,
 			UploadMode:          "rclone",
+			LocalCopyDir:        DefaultArchiveSubdir,
 			UploadSuffix:        ".bin",
 			DriveDest:           "gdrive:Jasna/output",
 			DriveMountDir:       "/content/drive/MyDrive/Jasna/output",
 			DriveChunkSize:      "64M",
 			DriveTransfers:      1,
 			MaxConcurrent:       3,
-			DownloadDir:         "/content/jasna-inputs",
+			DownloadDir:         DefaultDownloadSubdir,
+			OutputDir:           DefaultOutputSubdir,
 			DownloadConcurrency: 2,
 			AutoUpgradeWorker:   true,
 			DefaultDispatchMode: "auto",
@@ -771,9 +773,9 @@ func normalizeConfig(cfg *AppConfig) {
 	cfg.Telegram.APIBaseURL = strings.TrimRight(strings.TrimSpace(cfg.Telegram.APIBaseURL), "/")
 
 	j := &cfg.Jasna
-	j.JasnaRoot = strings.TrimSpace(j.JasnaRoot)
+	j.JasnaRoot = cleanOptionalUnixDir(j.JasnaRoot)
 	if j.JasnaRoot == "" {
-		j.JasnaRoot = "/root/jasna-pipeline"
+		j.JasnaRoot = DefaultJasnaRoot
 	}
 	j.ReleaseVersion = strings.TrimSpace(j.ReleaseVersion)
 	j.LicenseCode = ""
@@ -786,10 +788,13 @@ func normalizeConfig(cfg *AppConfig) {
 		j.InputSource = "remote"
 	}
 	j.WorkDir = cleanOptionalUnixDir(j.WorkDir)
-	j.OutputDir = cleanOptionalUnixDir(j.OutputDir)
-	j.DownloadDir = strings.TrimSpace(j.DownloadDir)
-	if j.DownloadDir == "" || (!strings.HasPrefix(j.DownloadDir, "/") && !strings.HasPrefix(j.DownloadDir, "~/")) {
-		j.DownloadDir = "/content/jasna-inputs"
+	j.OutputDir = CleanOptionalSubdirOrUnixDir(j.OutputDir)
+	if j.OutputDir == "" || isLegacyDefaultOutputDir(j.OutputDir) {
+		j.OutputDir = DefaultOutputSubdir
+	}
+	j.DownloadDir = CleanOptionalSubdirOrUnixDir(j.DownloadDir)
+	if j.DownloadDir == "" || isLegacyDefaultDownloadDir(j.DownloadDir) {
+		j.DownloadDir = DefaultDownloadSubdir
 	}
 	if j.DownloadConcurrency <= 0 {
 		j.DownloadConcurrency = 2
@@ -831,7 +836,10 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 	j.EncoderSettings = strings.TrimSpace(j.EncoderSettings)
 	j.UploadMode = normalizeUploadMode(j.UploadMode, false)
-	j.LocalCopyDir = strings.TrimSpace(j.LocalCopyDir)
+	j.LocalCopyDir = CleanOptionalSubdirOrUnixDir(j.LocalCopyDir)
+	if j.LocalCopyDir == "" || isLegacyDefaultArchiveDir(j.LocalCopyDir) {
+		j.LocalCopyDir = DefaultArchiveSubdir
+	}
 	if normGPU, err := NormalizeGPUIndex(j.GPUIndex); err == nil {
 		j.GPUIndex = normGPU
 	} else {

@@ -110,11 +110,24 @@ func TestAutoCreateConfiguredNodeDirectories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !svc.shouldAutoCreateDir(ctx, sshNK, "", "/home/root/jasna-workspace") {
+	if !svc.shouldAutoCreateDir(ctx, sshNK, "", "/home/root/jasna-work") {
 		t.Fatal("expected empty remotePath to allow auto-creating default workspace dir")
 	}
 	if !svc.shouldAutoCreateDir(ctx, sshNK, "/opt/jasna-pipeline", "/opt/jasna-pipeline") {
 		t.Fatal("expected configured SSH jasna_root to trigger auto-create")
+	}
+	if !svc.shouldAutoCreateDir(ctx, sshNK, "/mnt/nvme2/pw/jasna-work/outputs", "/mnt/nvme2/pw/jasna-work/outputs") {
+		t.Fatal("expected default SSH output_dir under work_dir to trigger auto-create")
+	}
+	if !svc.shouldAutoCreateDir(ctx, sshNK, "/mnt/nvme2/pw/jasna-work/jasna-archive", "/mnt/nvme2/pw/jasna-work/jasna-archive") {
+		t.Fatal("expected default SSH local_copy_dir under work_dir to trigger auto-create")
+	}
+	colabNK, err := nodes.ParseNodeKey("g_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !svc.shouldAutoCreateDir(ctx, colabNK, "/content/outputs", "/content/outputs") {
+		t.Fatal("expected Colab default /content/outputs to trigger auto-create")
 	}
 	if svc.shouldAutoCreateDir(ctx, sshNK, "/etc/random-unconfigured", "/etc/random-unconfigured") {
 		t.Fatal("unexpected auto-create for arbitrary unconfigured directory")

@@ -73,11 +73,17 @@ func TestSSHNodeCRUDAndSanitization(t *testing.T) {
 
 	// Non-colab defaults should prefer "none" upload mode when rclone is unconfigured.
 	resolved := store.ResolveSSHNodeJasnaConfig(node.ID)
-	if resolved.JasnaRoot != "~/jasna-pipeline" {
-		t.Fatalf("expected default ~/jasna-pipeline for non-colab node, got %q", resolved.JasnaRoot)
+	if resolved.JasnaRoot != "/root/jasna-pipeline" {
+		t.Fatalf("expected default /root/jasna-pipeline for non-colab node, got %q", resolved.JasnaRoot)
 	}
 	if resolved.DownloadDir != "~/videos/work/inputs" {
 		t.Fatalf("expected download_dir derived from work_dir, got %q", resolved.DownloadDir)
+	}
+	if resolved.OutputDir != "~/videos/work/outputs" {
+		t.Fatalf("expected output_dir derived from work_dir, got %q", resolved.OutputDir)
+	}
+	if resolved.LocalCopyDir != "~/videos/work/jasna-archive" {
+		t.Fatalf("expected local_copy_dir derived from work_dir, got %q", resolved.LocalCopyDir)
 	}
 
 	if err := store.DeleteSSHNode(node.ID); err != nil {
@@ -85,6 +91,66 @@ func TestSSHNodeCRUDAndSanitization(t *testing.T) {
 	}
 	if len(store.ListSSHNodes()) != 0 {
 		t.Fatal("expected 0 ssh nodes after delete")
+	}
+}
+
+func TestDefaultSubdirResolutionAnchoredUnderWorkDir(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := NewStore(filepath.Join(tmp, "config.json"), AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// 1. Default SSH node with empty WorkDir gets ~/jasna-work hierarchy.
+	nDefault, err := store.AddSSHNode(SSHNodeConfig{Name: "DefaultWork", Host: "10.0.0.5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	effDefault := store.ResolveSSHNodeJasnaConfig(nDefault.ID)
+	if effDefault.JasnaRoot != "/root/jasna-pipeline" || effDefault.WorkDir != "~/jasna-work" ||
+		effDefault.DownloadDir != "~/jasna-work/inputs" || effDefault.OutputDir != "~/jasna-work/outputs" ||
+		effDefault.LocalCopyDir != "~/jasna-work/jasna-archive" {
+		t.Fatalf("unexpected default SSH hierarchy: %+v", effDefault)
+	}
+
+	// 2. Custom WorkDir anchors default subdirs automatically.
+	nMount, err := store.AddSSHNode(SSHNodeConfig{Name: "MountWork", Host: "10.0.0.6", WorkDir: "/mnt/jasna-work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	effMount := store.ResolveSSHNodeJasnaConfig(nMount.ID)
+	if effMount.WorkDir != "/mnt/jasna-work" || effMount.DownloadDir != "/mnt/jasna-work/inputs" ||
+		effMount.OutputDir != "/mnt/jasna-work/outputs" || effMount.LocalCopyDir != "/mnt/jasna-work/jasna-archive" {
+		t.Fatalf("unexpected /mnt/jasna-work hierarchy: %+v", effMount)
+	}
+
+	// 3. Relative subdir names resolve under node WorkDir, while traversal is dropped.
+	nSubdir, err := store.AddSSHNode(SSHNodeConfig{
+		Name:          "Subdirs",
+		Host:          "10.0.0.7",
+		WorkDir:       "/mnt/nvme",
+		DownloadDir:   "raw_in",
+		OutputDir:     "done_out",
+		JasnaOverride: &AccountJasnaOverride{LocalCopyDir: "bak"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	effSub := store.ResolveSSHNodeJasnaConfig(nSubdir.ID)
+	if effSub.DownloadDir != "/mnt/nvme/raw_in" || effSub.OutputDir != "/mnt/nvme/done_out" || effSub.LocalCopyDir != "/mnt/nvme/bak" {
+		t.Fatalf("unexpected relative subdir resolution: %+v", effSub)
+	}
+	if got := CleanOptionalSubdirOrUnixDir("../etc"); got != "" {
+		t.Fatalf("expected traversal subdir to be rejected, got %q", got)
+	}
+
+	// 4. Colab sessions anchor under /content.
+	effColab := store.ResolveColabSessionJasnaConfig("default", "T4-1")
+	if effColab.JasnaRoot != "/root/jasna-pipeline" || effColab.WorkDir != "/content" ||
+		effColab.DownloadDir != "/content/inputs" || effColab.OutputDir != "/content/outputs" ||
+		effColab.LocalCopyDir != "/content/jasna-archive" {
+		t.Fatalf("unexpected Colab default hierarchy: %+v", effColab)
 	}
 }
 
@@ -324,5 +390,48 @@ func TestNodeGPUIndexOverridesGlobal(t *testing.T) {
 	resolvedLocal := store.ResolveLocalNodeJasnaConfig()
 	if resolvedLocal.UploadMode == "drive_mount" || resolvedLocal.DriveMountDir != "" {
 		t.Fatalf("expected Local node to disallow drive_mount and clear DriveMountDir, got mode=%q mountDir=%q", resolvedLocal.UploadMode, resolvedLocal.DriveMountDir)
+	}
+}
+
+func TestLegacyDefaultFullPathsNormalizeToRelativeSubdirs(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := NewStore(filepath.Join(tmp, "config.json"), AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	updated, err := store.Update(func(c *AppConfig) {
+		c.Jasna.DownloadDir = "~/jasna-work/inputs"
+		c.Jasna.OutputDir = "~/jasna-work/outputs"
+		c.Jasna.LocalCopyDir = "~/jasna-archive"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Jasna.DownloadDir != "inputs" || updated.Jasna.OutputDir != "outputs" || updated.Jasna.LocalCopyDir != "jasna-archive" {
+		t.Fatalf("expected legacy global defaults to normalize to relative subdirs, got %+v", updated.Jasna)
+	}
+
+	// Changing node work_dir inherits global relative subdirs cleanly, and Colab uses /content/<subdir>.
+	effColab := store.ResolveColabSessionJasnaConfig("default", "T4-1")
+	if effColab.DownloadDir != "/content/inputs" || effColab.OutputDir != "/content/outputs" || effColab.LocalCopyDir != "/content/jasna-archive" {
+		t.Fatalf("expected Colab to resolve under /content, got %+v", effColab)
+	}
+
+	// Custom explicit paths remain preserved untouched.
+	customNode, err := store.AddSSHNode(SSHNodeConfig{
+		Name:          "CustomPaths",
+		Host:          "10.0.0.88",
+		WorkDir:       "/mnt/jasna-work",
+		DownloadDir:   "/data/in",
+		OutputDir:     "~/custom/out",
+		JasnaOverride: &AccountJasnaOverride{LocalCopyDir: "~/jasna-archive"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if customNode.DownloadDir != "/data/in" || customNode.OutputDir != "~/custom/out" || customNode.JasnaOverride != nil {
+		t.Fatalf("expected custom paths kept and legacy node archive cleared, got %+v", customNode)
 	}
 }

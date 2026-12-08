@@ -311,21 +311,21 @@ struct SessionInfo: Codable, Identifiable, Hashable {
         if let w = workDir?.trimmingCharacters(in: .whitespacesAndNewlines), !w.isEmpty {
             return w
         }
-        return isColabNode ? "/content" : "/tmp"
+        return isColabNode ? "/content" : "~/jasna-work"
     }
 
     var effectiveJasnaRoot: String {
         if let r = jasnaRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
             return r
         }
-        return isColabNode ? "/content/jasna" : "\(effectiveWorkDir)/jasna"
+        return "/root/jasna-pipeline"
     }
 
     var effectiveDownloadDir: String {
         if let d = downloadDir?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty {
             return d
         }
-        return isColabNode ? "/content/jasna-inputs" : "\(effectiveWorkDir)/jasna-inputs"
+        return isColabNode ? "/content/inputs" : "\(effectiveWorkDir)/inputs"
     }
 
     struct ColabKernelDisplayMeta: Equatable {

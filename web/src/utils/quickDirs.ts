@@ -163,7 +163,8 @@ export function getBuiltinQuickDirs(session: string, extraDirs?: QuickDirItem[])
 
   if (!isNonColab) {
     pushItem('/content', '/content');
-    pushItem('/content/jasna-inputs', '/content/jasna-inputs');
+    pushItem('/content/inputs', '/content/inputs');
+    pushItem('/content/outputs', '/content/outputs');
     pushItem('Google Drive', '/content/drive/MyDrive');
   }
   pushItem('根目录 /', '/');

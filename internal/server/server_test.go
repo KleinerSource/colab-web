@@ -1495,3 +1495,55 @@ func TestUpdateSettingsColabTierDispatchLimitsAndAutoRelease(t *testing.T) {
 		t.Fatalf("expected cleared tier dispatch limits and auto-release devices, got %+v", cleared)
 	}
 }
+
+func TestSettingsEndpointUpdatesJasnaDefaults(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	srv := New(Options{Store: store})
+	h := srv.Handler()
+
+	badReq := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{
+		"auth_mode":"oauth2",
+		"jasna_defaults":{"download_dir":"../bad"}
+	}`))
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for traversal jasna_defaults.download_dir, got %d %s", badRec.Code, badRec.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{
+		"auth_mode":"oauth2",
+		"jasna_defaults":{
+			"work_dir":"/mnt/jasna-work",
+			"jasna_root":"/opt/jasna",
+			"download_dir":"raw_in",
+			"output_dir":"done_out",
+			"local_copy_dir":"archive_dir"
+		}
+	}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/settings jasna_defaults failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	cfg := store.Get()
+	if cfg.Jasna.WorkDir != "/mnt/jasna-work" ||
+		cfg.Jasna.JasnaRoot != "/opt/jasna" ||
+		cfg.Jasna.DownloadDir != "raw_in" ||
+		cfg.Jasna.OutputDir != "done_out" ||
+		cfg.Jasna.LocalCopyDir != "archive_dir" {
+		t.Fatalf("unexpected saved Jasna defaults: %+v", cfg.Jasna)
+	}
+
+	effColab := store.ResolveColabSessionJasnaConfig("default", "T4-1")
+	if effColab.WorkDir != "/content" || effColab.DownloadDir != "/content/raw_in" ||
+		effColab.OutputDir != "/content/done_out" || effColab.LocalCopyDir != "/content/archive_dir" {
+		t.Fatalf("expected Colab to resolve relative defaults under /content, got %+v", effColab)
+	}
+}

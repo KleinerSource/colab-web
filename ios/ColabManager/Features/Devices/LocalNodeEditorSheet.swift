@@ -81,7 +81,7 @@ struct LocalNodeFormSections: View {
             TextField("工作目录 work_dir（如 ~/jasna-work）", text: $draft.workDir)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-            TextField("Jasna 目录 jasna_root（如 ~/jasna-pipeline）", text: $draft.jasnaRoot)
+            TextField("Jasna 目录 jasna_root（如 /root/jasna-pipeline）", text: $draft.jasnaRoot)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             TextField("输入下载目录 download_dir（如 ~/jasna-work/inputs）", text: $draft.downloadDir)

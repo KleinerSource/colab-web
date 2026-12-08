@@ -117,6 +117,21 @@ func defaultLocalNodeConfig() LocalNodeConfig {
 	}
 }
 
+const (
+	// DefaultJasnaRoot is the canonical Jasna pipeline installation directory across all node types.
+	DefaultJasnaRoot = "/root/jasna-pipeline"
+	// DefaultNonColabWorkDir is the canonical workspace directory for local Linux and SSH nodes.
+	DefaultNonColabWorkDir = "~/jasna-work"
+	// DefaultColabWorkDir is the fixed workspace directory for Colab sessions.
+	DefaultColabWorkDir = "/content"
+	// DefaultDownloadSubdir is the default download/input subdirectory name relative to a node's work_dir.
+	DefaultDownloadSubdir = "inputs"
+	// DefaultOutputSubdir is the default output subdirectory name relative to a node's work_dir.
+	DefaultOutputSubdir = "outputs"
+	// DefaultArchiveSubdir is the default local archive subdirectory name relative to a node's work_dir.
+	DefaultArchiveSubdir = "jasna-archive"
+)
+
 func cleanOptionalUnixDir(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" || strings.ContainsAny(s, "\r\n\x00") {
@@ -138,6 +153,81 @@ func cleanOptionalUnixDir(raw string) string {
 	return ""
 }
 
+// CleanOptionalSubdirOrUnixDir normalizes either an absolute/tilde Unix path or a safe relative subdirectory under work_dir.
+func CleanOptionalSubdirOrUnixDir(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.ContainsAny(s, "\r\n\x00") {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\\", "/")
+	if s == "~" || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, "/") {
+		return cleanOptionalUnixDir(s)
+	}
+	cleaned := strings.TrimPrefix(path.Clean(s), "./")
+	if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return ""
+	}
+	return cleaned
+}
+
+// JoinWorkSubdir resolves subdirOrPath under workDir when subdirOrPath is relative, or keeps absolute/tilde paths intact.
+func JoinWorkSubdir(workDir, subdirOrPath string) string {
+	val := CleanOptionalSubdirOrUnixDir(subdirOrPath)
+	if val == "" {
+		return ""
+	}
+	if val == "~" || strings.HasPrefix(val, "~/") || strings.HasPrefix(val, "/") {
+		return val
+	}
+	base := cleanOptionalUnixDir(workDir)
+	if base == "" {
+		return val
+	}
+	if base == "~" {
+		return "~/" + val
+	}
+	return path.Join(strings.TrimRight(base, "/"), val)
+}
+
+// ResolveUnderWorkDir normalizes raw (defaulting to defaultSubdir when empty) and resolves relative paths under workDir.
+func ResolveUnderWorkDir(raw, workDir, defaultSubdir string) string {
+	val := CleanOptionalSubdirOrUnixDir(raw)
+	if val == "" {
+		val = CleanOptionalSubdirOrUnixDir(defaultSubdir)
+	}
+	if val == "" {
+		return ""
+	}
+	return JoinWorkSubdir(workDir, val)
+}
+
+func isLegacyDefaultDownloadDir(s string) bool {
+	switch strings.TrimRight(strings.TrimSpace(s), "/") {
+	case "/content/jasna-inputs", "~/jasna-work/inputs", "~/jasna-workspace/inputs":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLegacyDefaultOutputDir(s string) bool {
+	switch strings.TrimRight(strings.TrimSpace(s), "/") {
+	case "~/jasna-work/outputs", "~/jasna-workspace/outputs":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLegacyDefaultArchiveDir(s string) bool {
+	switch strings.TrimRight(strings.TrimSpace(s), "/") {
+	case "~/jasna-archive", "~/jasna-work/jasna-archive", "~/jasna-workspace/jasna-archive":
+		return true
+	default:
+		return false
+	}
+}
+
 func normalizeNodeJasnaOverride(raw *AccountJasnaOverride) *AccountJasnaOverride {
 	if raw == nil {
 		return nil
@@ -153,7 +243,10 @@ func normalizeNodeJasnaOverride(raw *AccountJasnaOverride) *AccountJasnaOverride
 	if ov.UploadMode == "drive_mount" {
 		ov.UploadMode = ""
 	}
-	ov.LocalCopyDir = strings.TrimSpace(ov.LocalCopyDir)
+	ov.LocalCopyDir = CleanOptionalSubdirOrUnixDir(ov.LocalCopyDir)
+	if isLegacyDefaultArchiveDir(ov.LocalCopyDir) {
+		ov.LocalCopyDir = ""
+	}
 	ov.DriveDest = strings.TrimSpace(ov.DriveDest)
 	ov.DriveMountDir = ""
 	ov.RcloneConfig = ""
@@ -190,8 +283,14 @@ func normalizeLocalNodeConfig(cfg *LocalNodeConfig) {
 	}
 	cfg.JasnaRoot = cleanOptionalUnixDir(cfg.JasnaRoot)
 	cfg.WorkDir = cleanOptionalUnixDir(cfg.WorkDir)
-	cfg.DownloadDir = cleanOptionalUnixDir(cfg.DownloadDir)
-	cfg.OutputDir = cleanOptionalUnixDir(cfg.OutputDir)
+	cfg.DownloadDir = CleanOptionalSubdirOrUnixDir(cfg.DownloadDir)
+	if isLegacyDefaultDownloadDir(cfg.DownloadDir) {
+		cfg.DownloadDir = ""
+	}
+	cfg.OutputDir = CleanOptionalSubdirOrUnixDir(cfg.OutputDir)
+	if isLegacyDefaultOutputDir(cfg.OutputDir) {
+		cfg.OutputDir = ""
+	}
 	cfg.HTTPProxy = strings.TrimSpace(cfg.HTTPProxy)
 	cfg.HTTPSProxy = strings.TrimSpace(cfg.HTTPSProxy)
 	cfg.NoProxy = strings.TrimSpace(cfg.NoProxy)
@@ -254,8 +353,14 @@ func normalizeSSHNodeConfig(node SSHNodeConfig, idx int) (SSHNodeConfig, bool) {
 	node.HostFingerprint = strings.TrimSpace(node.HostFingerprint)
 	node.JasnaRoot = cleanOptionalUnixDir(node.JasnaRoot)
 	node.WorkDir = cleanOptionalUnixDir(node.WorkDir)
-	node.DownloadDir = cleanOptionalUnixDir(node.DownloadDir)
-	node.OutputDir = cleanOptionalUnixDir(node.OutputDir)
+	node.DownloadDir = CleanOptionalSubdirOrUnixDir(node.DownloadDir)
+	if isLegacyDefaultDownloadDir(node.DownloadDir) {
+		node.DownloadDir = ""
+	}
+	node.OutputDir = CleanOptionalSubdirOrUnixDir(node.OutputDir)
+	if isLegacyDefaultOutputDir(node.OutputDir) {
+		node.OutputDir = ""
+	}
 	node.HTTPProxy = strings.TrimSpace(node.HTTPProxy)
 	node.HTTPSProxy = strings.TrimSpace(node.HTTPSProxy)
 	node.NoProxy = strings.TrimSpace(node.NoProxy)
@@ -583,36 +688,41 @@ func (s *Store) DeleteSSHNode(id string) error {
 }
 
 func applyNonColabDefaults(j JasnaConfig, jasnaRoot, workDir, dlDir, outputDir string, maxConc int, gpuIndex string, ov *AccountJasnaOverride) JasnaConfig {
-	effectiveWorkDir := strings.TrimSpace(workDir)
+	effectiveWorkDir := cleanOptionalUnixDir(workDir)
 	if effectiveWorkDir == "" {
-		effectiveWorkDir = strings.TrimSpace(j.WorkDir)
+		effectiveWorkDir = cleanOptionalUnixDir(j.WorkDir)
 	}
-	if effectiveWorkDir != "" {
-		j.WorkDir = effectiveWorkDir
+	if effectiveWorkDir == "" {
+		effectiveWorkDir = DefaultNonColabWorkDir
 	}
-	if jasnaRoot != "" {
-		j.JasnaRoot = jasnaRoot
-	} else if j.JasnaRoot == "" || j.JasnaRoot == "/root/jasna-pipeline" {
-		j.JasnaRoot = "~/jasna-pipeline"
+	j.WorkDir = effectiveWorkDir
+
+	if cleanedRoot := cleanOptionalUnixDir(jasnaRoot); cleanedRoot != "" {
+		j.JasnaRoot = cleanedRoot
+	} else if strings.TrimSpace(j.JasnaRoot) == "" {
+		j.JasnaRoot = DefaultJasnaRoot
 	}
-	if dlDir != "" {
-		j.DownloadDir = dlDir
-	} else if j.DownloadDir == "" || j.DownloadDir == "/content/jasna-inputs" {
-		if effectiveWorkDir != "" {
-			j.DownloadDir = path.Join(strings.TrimRight(effectiveWorkDir, "/"), "inputs")
-		} else {
-			j.DownloadDir = "~/jasna-workspace/inputs"
-		}
+
+	if cleanedDL := CleanOptionalSubdirOrUnixDir(dlDir); cleanedDL != "" {
+		j.DownloadDir = JoinWorkSubdir(effectiveWorkDir, cleanedDL)
+	} else if strings.TrimSpace(j.DownloadDir) == "" || strings.TrimSpace(j.DownloadDir) == "/content/jasna-inputs" {
+		j.DownloadDir = JoinWorkSubdir(effectiveWorkDir, DefaultDownloadSubdir)
+	} else {
+		j.DownloadDir = ResolveUnderWorkDir(j.DownloadDir, effectiveWorkDir, DefaultDownloadSubdir)
 	}
+
 	if maxConc > 0 {
 		j.MaxConcurrent = maxConc
 	}
 	// Default CUDA GPU is strictly per-node; never inherit global cfg.Jasna.GPUIndex.
 	j.GPUIndex = strings.TrimSpace(gpuIndex)
-	if strings.TrimSpace(outputDir) == "" && strings.TrimSpace(j.OutputDir) != "" {
-		outputDir = strings.TrimSpace(j.OutputDir)
+
+	if cleanedOut := CleanOptionalSubdirOrUnixDir(outputDir); cleanedOut != "" {
+		j.OutputDir = JoinWorkSubdir(effectiveWorkDir, cleanedOut)
+	} else {
+		j.OutputDir = ResolveUnderWorkDir(j.OutputDir, effectiveWorkDir, DefaultOutputSubdir)
 	}
-	j.OutputDir = strings.TrimSpace(outputDir)
+
 	// SSH and local nodes never support Colab /content/drive mount; clear DriveMountDir.
 	j.DriveMountDir = ""
 	// rclone.conf is strictly one-shot per node; never inherit global cfg.Jasna.RcloneConfig.
@@ -646,6 +756,7 @@ func applyNonColabDefaults(j JasnaConfig, jasnaRoot, workDir, dlDir, outputDir s
 			j.UploadSuffix = *ov.UploadSuffix
 		}
 	}
+	j.LocalCopyDir = ResolveUnderWorkDir(j.LocalCopyDir, effectiveWorkDir, DefaultArchiveSubdir)
 	if j.UploadMode == "drive_mount" {
 		if strings.TrimSpace(j.RcloneConfig) != "" {
 			j.UploadMode = "rclone"
@@ -675,6 +786,7 @@ func (s *Store) ResolveLocalNodeJasnaConfig() JasnaConfig {
 	ln := cfg.LocalNode
 	j := applyNonColabDefaults(cfg.Jasna, ln.JasnaRoot, ln.WorkDir, ln.DownloadDir, ln.OutputDir, ln.MaxConcurrent, ln.GPUIndex, ln.JasnaOverride)
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		j.WorkDir = ExpandUnixTilde(j.WorkDir, home)
 		j.JasnaRoot = ExpandUnixTilde(j.JasnaRoot, home)
 		j.DownloadDir = ExpandUnixTilde(j.DownloadDir, home)
 		if j.OutputDir != "" {

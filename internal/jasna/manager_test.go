@@ -3806,8 +3806,18 @@ func TestResolveEffectiveSessionUpload(t *testing.T) {
 		UploadMode:   "local_dir",
 		LocalCopyDir: "",
 	})
-	if !cLocalDefault.AutoUpload || cLocalDefault.UploadMode != "local_dir" || cLocalDefault.LocalCopyDir != "~/jasna-archive" {
+	if !cLocalDefault.AutoUpload || cLocalDefault.UploadMode != "local_dir" || cLocalDefault.LocalCopyDir != "/content/jasna-archive" {
 		t.Fatalf("unexpected Colab local_dir default result: %+v", cLocalDefault)
+	}
+
+	sshLocalDefault := resolveEffectiveSessionUpload("ssh::gpu1", config.JasnaConfig{
+		WorkDir:      "/mnt/jasna-work",
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: "",
+	})
+	if !sshLocalDefault.AutoUpload || sshLocalDefault.UploadMode != "local_dir" || sshLocalDefault.LocalCopyDir != "/mnt/jasna-work/jasna-archive" {
+		t.Fatalf("unexpected SSH local_dir default result: %+v", sshLocalDefault)
 	}
 
 	cNone := resolveEffectiveSessionUpload("acc::T4-1", config.JasnaConfig{
@@ -4034,10 +4044,10 @@ func TestSubmitTaskExpandsTildePathsForColabOutputDir(t *testing.T) {
 	if _, err := store.Update(func(c *config.AppConfig) {
 		c.Jasna.JasnaRoot = "~/jasna-pipeline"
 		c.Jasna.DownloadDir = "~/jasna-inputs"
-		c.Jasna.OutputDir = "~/jasna-work/outputs"
+		c.Jasna.OutputDir = "~/custom-work/outputs"
 		c.Jasna.AutoUpload = true
 		c.Jasna.UploadMode = "local_dir"
-		c.Jasna.LocalCopyDir = "~/jasna-archive"
+		c.Jasna.LocalCopyDir = "~/custom-archive"
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -4095,11 +4105,11 @@ func TestSubmitTaskExpandsTildePathsForColabOutputDir(t *testing.T) {
 
 	manifestOut, _ := capturedManifest["output_path"].(string)
 	statusOut, _ := capturedStatus["output_path"].(string)
-	if !strings.HasPrefix(manifestOut, "/root/jasna-work/outputs/sdam-8303-LTX-") || manifestOut != statusOut {
-		t.Fatalf("expected expanded /root/jasna-work/outputs path, got manifest=%q status=%q", manifestOut, statusOut)
+	if !strings.HasPrefix(manifestOut, "/root/custom-work/outputs/sdam-8303-LTX-") || manifestOut != statusOut {
+		t.Fatalf("expected expanded /root/custom-work/outputs path, got manifest=%q status=%q", manifestOut, statusOut)
 	}
-	if localDir, _ := capturedManifest["local_copy_dir"].(string); localDir != "/root/jasna-archive" {
-		t.Fatalf("expected expanded local_copy_dir /root/jasna-archive, got %q", localDir)
+	if localDir, _ := capturedManifest["local_copy_dir"].(string); localDir != "/root/custom-archive" {
+		t.Fatalf("expected expanded local_copy_dir /root/custom-archive, got %q", localDir)
 	}
 	if jr, _ := capturedManifest["jasna_root"].(string); jr != "/root/jasna-pipeline" {
 		t.Fatalf("expected expanded jasna_root /root/jasna-pipeline, got %q", jr)

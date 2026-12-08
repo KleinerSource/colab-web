@@ -11,10 +11,10 @@ import { Modal } from './ui/Modal';
 export const DEFAULT_LOCAL_NODE_FORM: LocalNodeConfig = {
   enabled: true,
   name: 'local-gpu',
-  jasna_root: '~/jasna-pipeline',
+  jasna_root: '/root/jasna-pipeline',
   work_dir: '~/jasna-work',
-  download_dir: '~/jasna-work/inputs',
-  output_dir: '~/jasna-work/outputs',
+  download_dir: '',
+  output_dir: '',
   http_proxy: '',
   https_proxy: '',
   no_proxy: '',
@@ -60,9 +60,9 @@ export const LocalNodeForm: React.FC<LocalNodeFormProps> = ({
       ...(node || {}),
       name: node?.name?.trim() ? node.name : 'local-gpu',
       work_dir: node?.work_dir || '~/jasna-work',
-      jasna_root: node?.jasna_root || '~/jasna-pipeline',
-      download_dir: node?.download_dir || '~/jasna-work/inputs',
-      output_dir: node?.output_dir || '~/jasna-work/outputs',
+      jasna_root: node?.jasna_root || '/root/jasna-pipeline',
+      download_dir: node?.download_dir || '',
+      output_dir: node?.output_dir || '',
       max_concurrent: node?.max_concurrent ?? 0,
       enabled: forceEnabledOnSave ? true : Boolean(node?.enabled),
     };
@@ -135,9 +135,9 @@ export const LocalNodeForm: React.FC<LocalNodeFormProps> = ({
         enabled: forceEnabledOnSave ? true : form.enabled,
         name: form.name.trim() || 'local-gpu',
         work_dir: (form.work_dir || '').trim() || '~/jasna-work',
-        jasna_root: (form.jasna_root || '').trim() || '~/jasna-pipeline',
-        download_dir: (form.download_dir || '').trim() || '~/jasna-work/inputs',
-        output_dir: (form.output_dir || '').trim() || '~/jasna-work/outputs',
+        jasna_root: (form.jasna_root || '').trim() || '/root/jasna-pipeline',
+        download_dir: (form.download_dir || '').trim(),
+        output_dir: (form.output_dir || '').trim(),
         gpu_index: (form.gpu_index || '').trim(),
         max_concurrent: Math.max(0, Math.min(3, Number(form.max_concurrent || 0))),
         http_proxy: built.http_proxy,
@@ -228,25 +228,25 @@ export const LocalNodeForm: React.FC<LocalNodeFormProps> = ({
           <input
             value={form.jasna_root || ''}
             onChange={(e) => setForm({ ...form, jasna_root: e.target.value })}
-            placeholder="~/jasna-pipeline"
+            placeholder="/root/jasna-pipeline"
             className={`${INPUT_SM_CLASS} font-mono`}
           />
         </div>
         <div>
-          <label className="block text-slate-500 dark:text-slate-400 mb-1">下载输入目录 (download_dir)</label>
+          <label className="block text-slate-500 dark:text-slate-400 mb-1">下载输入目录 (download_dir，留空自动在 work_dir/inputs)</label>
           <input
             value={form.download_dir || ''}
             onChange={(e) => setForm({ ...form, download_dir: e.target.value })}
-            placeholder="~/jasna-work/inputs"
+            placeholder="inputs (即 work_dir/inputs)"
             className={`${INPUT_SM_CLASS} font-mono`}
           />
         </div>
         <div className="sm:col-span-2 lg:col-span-3">
-          <label className="block text-slate-500 dark:text-slate-400 mb-1">成品输出目录 (output_dir，由节点控制)</label>
+          <label className="block text-slate-500 dark:text-slate-400 mb-1">成品输出目录 (output_dir，留空自动在 work_dir/outputs)</label>
           <input
             value={form.output_dir || ''}
             onChange={(e) => setForm({ ...form, output_dir: e.target.value })}
-            placeholder="~/jasna-work/outputs"
+            placeholder="outputs (即 work_dir/outputs)"
             className={`${INPUT_SM_CLASS} font-mono`}
           />
         </div>

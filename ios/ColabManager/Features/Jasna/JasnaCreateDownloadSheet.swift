@@ -10,7 +10,7 @@ struct JasnaCreateDownloadSheet: View {
     var onSubmitted: ((DownloadBatchStatus) -> Void)?
 
     @State private var rawURLs = ""
-    @State private var targetDir = "/content/jasna-inputs"
+    @State private var targetDir = "/content/inputs"
     @State private var concurrency = 2
     @State private var skipExisting = true
     @State private var ffprobeCheck = true
@@ -23,7 +23,7 @@ struct JasnaCreateDownloadSheet: View {
         if !trimmedDefault.isEmpty {
             list.append(trimmedDefault)
         }
-        for d in ["/content/jasna-inputs", "/content/videos", "/content/drive/MyDrive/Jasna/input"] {
+        for d in ["/content/inputs", "/content/videos", "/content/drive/MyDrive/Jasna/input"] {
             if !list.contains(d) {
                 list.append(d)
             }
@@ -89,7 +89,7 @@ struct JasnaCreateDownloadSheet: View {
 
                 Section("远端保存目录与并发") {
                     HStack {
-                        TextField("远端目录 (如 /content/jasna-inputs)", text: $targetDir)
+                        TextField("远端目录 (如 /content/inputs)", text: $targetDir)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                         Button("浏览") {

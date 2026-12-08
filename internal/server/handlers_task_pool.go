@@ -404,6 +404,10 @@ func validateBatchUnixDir(raw, label string) (string, error) {
 	return validateNodeUnixDir(raw, label)
 }
 
+func validateBatchSubdirOrUnixDir(raw, label string) (string, error) {
+	return validateNodeSubdirOrUnixDir(raw, label)
+}
+
 func applyBatchDeployNodeOverride(ov **config.AccountJasnaOverride, uploadMode, localCopyDir string, applyCfg bool) {
 	if !applyCfg {
 		return
@@ -471,17 +475,17 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
-	downloadDir, err := validateBatchUnixDir(req.DownloadDir, "默认下载 / 输入目录")
+	downloadDir, err := validateBatchSubdirOrUnixDir(req.DownloadDir, "默认下载 / 输入目录")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
-	outputDir, err := validateBatchUnixDir(req.OutputDir, "默认输出目录")
+	outputDir, err := validateBatchSubdirOrUnixDir(req.OutputDir, "默认输出目录")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
 	}
-	localCopyDir, err := validateBatchUnixDir(req.LocalCopyDir, "上传 / 归档目录")
+	localCopyDir, err := validateBatchSubdirOrUnixDir(req.LocalCopyDir, "上传 / 归档目录")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "")
 		return
@@ -652,12 +656,15 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 
-		if workDir != "" || jasnaRoot != "" || downloadDir != "" || outputDir != "" {
+		if workDir != "" || jasnaRoot != "" || downloadDir != "" || outputDir != "" || localCopyDir != "" {
 			if localSelected {
 				go s.ensureNodeConfiguredDirs(config.LocalNodeKey)
 			}
 			for id := range selectedSSH {
 				go s.ensureNodeConfiguredDirs(nodes.FormatSSHNodeKey(id))
+			}
+			for key := range selectedColab {
+				go s.ensureNodeConfiguredDirs(key)
 			}
 		}
 

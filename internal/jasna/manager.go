@@ -851,27 +851,25 @@ func (m *Manager) sessionNodePaths(rawSession string) (workDir, jasnaRoot, downl
 	if nk, err := nodes.ParseNodeKey(rawSession); err == nil && m.store != nil {
 		switch nk.Provider {
 		case nodes.ProviderLocal:
-			ln := m.store.GetLocalNode()
-			wd := expand(ln.WorkDir)
+			jCfg := m.store.ResolveLocalNodeJasnaConfig()
+			wd := expand(jCfg.WorkDir)
 			if wd == "" {
-				wd = expand("~/jasna-work")
+				wd = expand(config.DefaultNonColabWorkDir)
 			}
-			return wd, expand(ln.JasnaRoot), expand(ln.DownloadDir), expand(ln.OutputDir)
+			return wd, expand(jCfg.JasnaRoot), expand(jCfg.DownloadDir), expand(jCfg.OutputDir)
 		case nodes.ProviderSSH:
-			if n, ok := m.store.GetSSHNode(nk.ID); ok {
-				wd := expand(n.WorkDir)
-				if wd == "" {
-					wd = expand("~/jasna-work")
-				}
-				return wd, expand(n.JasnaRoot), expand(n.DownloadDir), expand(n.OutputDir)
+			jCfg := m.store.ResolveSSHNodeJasnaConfig(nk.ID)
+			wd := expand(jCfg.WorkDir)
+			if wd == "" {
+				wd = expand(config.DefaultNonColabWorkDir)
 			}
-			return expand("~/jasna-work"), "", "", ""
+			return wd, expand(jCfg.JasnaRoot), expand(jCfg.DownloadDir), expand(jCfg.OutputDir)
 		default:
-			cfg := m.sessionJasnaConfig(rawSession)
-			return "/content", expand(cfg.JasnaRoot), expand(cfg.DownloadDir), expand(cfg.OutputDir)
+			jCfg := m.sessionJasnaConfig(rawSession)
+			return config.DefaultColabWorkDir, expand(jCfg.JasnaRoot), expand(jCfg.DownloadDir), expand(jCfg.OutputDir)
 		}
 	}
-	return "/content", "", "", ""
+	return config.DefaultColabWorkDir, config.DefaultJasnaRoot, path.Join(config.DefaultColabWorkDir, config.DefaultDownloadSubdir), path.Join(config.DefaultColabWorkDir, config.DefaultOutputSubdir)
 }
 
 func (m *Manager) sessionNodeProxyEnv(rawSession string) (httpProxy, httpsProxy, noProxy string) {
@@ -1504,12 +1502,28 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 	if vaeDec == "" {
 		vaeDec = cfg.LTXVAEDecoder
 	}
-	workDir := m.sessionWorkDir(session)
+	workDir, nodeJasnaRoot, downloadDir, outputDir := m.sessionNodePaths(session)
+	if strings.TrimSpace(nodeJasnaRoot) == "" {
+		nodeJasnaRoot = cfg.JasnaRoot
+	}
+	home := m.sessionNodeHome(session)
+	expandNode := func(p string) string {
+		trimmed := strings.TrimRight(strings.TrimSpace(p), "/")
+		if trimmed == "" || home == "" {
+			return trimmed
+		}
+		return strings.TrimRight(config.ExpandUnixTilde(trimmed, home), "/")
+	}
+	localCopyDir := expandNode(config.ResolveUnderWorkDir(cfg.LocalCopyDir, workDir, config.DefaultArchiveSubdir))
 	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
 
 	payload := map[string]any{
-		"jasna_root":       cfg.JasnaRoot,
+		"jasna_root":       nodeJasnaRoot,
 		"work_dir":         workDir,
+		"download_dir":     downloadDir,
+		"output_dir":       outputDir,
+		"local_copy_dir":   localCopyDir,
+		"drive_mount_dir":  strings.TrimSpace(cfg.DriveMountDir),
 		"version":          ver,
 		"update":           req.Update,
 		"stage":            stageMode,
@@ -2741,10 +2755,7 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		if req.PoolTaskID == "" && strings.TrimSpace(req.LocalCopyDir) != "" {
 			localCopyDir = strings.TrimSpace(req.LocalCopyDir)
 		}
-		if localCopyDir == "" {
-			localCopyDir = "~/jasna-archive"
-		}
-		localCopyDir = expandNodePath(localCopyDir)
+		localCopyDir = expandNodePath(config.ResolveUnderWorkDir(localCopyDir, nodeWorkDir, config.DefaultArchiveSubdir))
 	}
 	gpuIndex := strings.TrimSpace(req.GPUIndex)
 	if gpuIndex == "" {
@@ -2901,31 +2912,31 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		"force_start":          req.ForceStart,
 	}
 
+	effectiveOutputDir := strings.TrimRight(expandNodePath(nodeOutputDir), "/")
+	if effectiveOutputDir == "" {
+		effectiveOutputDir = path.Join(nodeWorkDir, config.DefaultOutputSubdir)
+	}
 	resolvePoolOutputDir := func() string {
-		if strings.TrimSpace(nodeOutputDir) != "" {
-			return path.Join(strings.TrimRight(nodeOutputDir, "/"), taskID)
-		}
-		return jobWorkBase + "/outputs"
+		return path.Join(effectiveOutputDir, taskID)
 	}
 	resolvePoolOutputFile := func(stem string) string {
 		suffix := ""
 		if req.Mode == "trial" {
 			suffix = "-trial"
 		}
-		if strings.TrimSpace(nodeOutputDir) != "" {
-			shortID := strings.TrimPrefix(taskID, "jasna_")
-			return fmt.Sprintf("%s/%s-LTX%s-%s.%s", strings.TrimRight(nodeOutputDir, "/"), stem, suffix, shortID, outputFormat)
-		}
-		return fmt.Sprintf("%s/%s-LTX%s.%s", jobWorkBase, stem, suffix, outputFormat)
+		shortID := strings.TrimPrefix(taskID, "jasna_")
+		return fmt.Sprintf("%s/%s-LTX%s-%s.%s", effectiveOutputDir, stem, suffix, shortID, outputFormat)
 	}
 
 	switch req.InputSource {
 	case "batch":
-		outDir := expandNodePath(req.OutputDir)
+		outDir := ""
 		if req.PoolTaskID != "" {
 			outDir = resolvePoolOutputDir()
-		} else if outDir == "" {
-			outDir = jobWorkBase + "/outputs"
+		} else if rawOut := strings.TrimSpace(req.OutputDir); rawOut != "" {
+			outDir = expandNodePath(config.ResolveUnderWorkDir(rawOut, nodeWorkDir, config.DefaultOutputSubdir))
+		} else {
+			outDir = effectiveOutputDir
 		}
 		outPattern := strings.TrimSpace(req.OutputPattern)
 		if outPattern == "" {
@@ -2968,14 +2979,19 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		manifestObj["output_format"] = outputFormat
 
 	case "dir":
-		outDir := expandNodePath(req.OutputDir)
+		outDir := ""
 		if req.PoolTaskID != "" {
 			outDir = resolvePoolOutputDir()
 			if outDir == req.InputDir {
 				outDir = path.Join(outDir, "outputs")
 			}
-		} else if outDir == "" {
-			outDir = jobWorkBase + "/outputs"
+		} else if rawOut := strings.TrimSpace(req.OutputDir); rawOut != "" {
+			outDir = expandNodePath(config.ResolveUnderWorkDir(rawOut, nodeWorkDir, config.DefaultOutputSubdir))
+		} else {
+			outDir = effectiveOutputDir
+			if outDir == req.InputDir {
+				outDir = path.Join(outDir, "outputs")
+			}
 		}
 		outPattern := strings.TrimSpace(req.OutputPattern)
 		if outPattern == "" {
@@ -2999,14 +3015,8 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 			RclonePath: req.InputRclonePath,
 		})
 		outputPath := expandNodePath(req.OutputPath)
-		if req.PoolTaskID != "" {
+		if req.PoolTaskID != "" || outputPath == "" {
 			outputPath = resolvePoolOutputFile(videoStem)
-		} else if outputPath == "" {
-			if req.Mode == "trial" {
-				outputPath = fmt.Sprintf("%s/%s-LTX-trial.%s", jobWorkBase, videoStem, outputFormat)
-			} else {
-				outputPath = fmt.Sprintf("%s/%s-LTX.%s", jobWorkBase, videoStem, outputFormat)
-			}
 		}
 		if req.InputSource == "url" {
 			status.InputPath = req.VideoURL
@@ -3021,14 +3031,8 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		_, videoStem := DeriveVideoNames(req.InputSource, "", req.InputPath)
 		inputPath := expandNodePath(req.InputPath)
 		outputPath := expandNodePath(req.OutputPath)
-		if req.PoolTaskID != "" {
+		if req.PoolTaskID != "" || outputPath == "" {
 			outputPath = resolvePoolOutputFile(videoStem)
-		} else if outputPath == "" {
-			if req.Mode == "trial" {
-				outputPath = fmt.Sprintf("%s/%s-LTX-trial.%s", jobWorkBase, videoStem, outputFormat)
-			} else {
-				outputPath = fmt.Sprintf("%s/%s-LTX.%s", jobWorkBase, videoStem, outputFormat)
-			}
 		}
 		status.InputPath = inputPath
 		status.OutputPath = outputPath
@@ -4460,10 +4464,15 @@ func resolveEffectiveSessionUpload(session string, cfg config.JasnaConfig) resol
 	case "rclone":
 		driveDest = strings.TrimSpace(cfg.DriveDest)
 	case "local_dir":
-		localCopyDir = strings.TrimSpace(cfg.LocalCopyDir)
-		if localCopyDir == "" {
-			localCopyDir = "~/jasna-archive"
+		workDir := strings.TrimSpace(cfg.WorkDir)
+		if workDir == "" {
+			if isNonColab {
+				workDir = config.DefaultNonColabWorkDir
+			} else {
+				workDir = config.DefaultColabWorkDir
+			}
 		}
+		localCopyDir = config.ResolveUnderWorkDir(cfg.LocalCopyDir, workDir, config.DefaultArchiveSubdir)
 	default:
 		autoUpload = false
 		mode = "none"
@@ -4698,8 +4707,20 @@ func (m *Manager) Preflight(ctx context.Context, session string, force bool) (*P
 	}
 
 	cfg := m.sessionJasnaConfig(session)
-	jasnaRoot := strings.TrimRight(cfg.JasnaRoot, "/")
-	workDir := m.sessionWorkDir(session)
+	workDir, jasnaRoot, downloadDir, outputDir := m.sessionNodePaths(session)
+	jasnaRoot = strings.TrimRight(jasnaRoot, "/")
+	if jasnaRoot == "" {
+		jasnaRoot = strings.TrimRight(cfg.JasnaRoot, "/")
+	}
+	home := m.sessionNodeHome(session)
+	expandNode := func(p string) string {
+		trimmed := strings.TrimRight(strings.TrimSpace(p), "/")
+		if trimmed == "" || home == "" {
+			return trimmed
+		}
+		return strings.TrimRight(config.ExpandUnixTilde(trimmed, home), "/")
+	}
+	localCopyDir := expandNode(config.ResolveUnderWorkDir(cfg.LocalCopyDir, workDir, config.DefaultArchiveSubdir))
 	httpProxy, httpsProxy, noProxy := m.sessionNodeProxyEnv(session)
 	model := strings.TrimSpace(cfg.DefaultModel)
 	if model == "" {
@@ -4708,6 +4729,10 @@ func (m *Manager) Preflight(ctx context.Context, session string, force bool) (*P
 	preflightPayload := map[string]any{
 		"jasna_root":      jasnaRoot,
 		"work_dir":        workDir,
+		"download_dir":    downloadDir,
+		"output_dir":      outputDir,
+		"local_copy_dir":  localCopyDir,
+		"drive_mount_dir": strings.TrimSpace(cfg.DriveMountDir),
 		"upload_mode":     strings.TrimSpace(cfg.UploadMode),
 		"model":           model,
 		"ltx_fast":        cfg.LTXFast,

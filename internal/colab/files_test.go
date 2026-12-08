@@ -294,3 +294,45 @@ func TestFileOpsPreferSSHAndFallback(t *testing.T) {
 		t.Fatalf("expected 2 CLI fallback calls after SSH transport failure, got %d", len(runner.calls))
 	}
 }
+
+func TestEnsureDirsAndListFilesDriveGuard(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"gpu-1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedScripts []string
+	sshMock := &recordingSSHExec{
+		handler: func(command, stdin string) (string, string, error) {
+			capturedScripts = append(capturedScripts, stdin)
+			if strings.Contains(stdin, "__COLAB_WEB_LS__") {
+				return `__COLAB_WEB_LS__[]`, "", nil
+			}
+			return `__COLAB_WEB_FOP__{"ok":true,"created":["/content/inputs"]}`, "", nil
+		},
+	}
+	runner := &fileOpMockRunner{}
+	svc := NewService(runner, store)
+	svc.SetSSHExecutor(sshMock)
+
+	if err := svc.EnsureDirs(context.Background(), "g4", []string{"/content/inputs", "/content/inputs/", "/content/drive/MyDrive/Jasna/output", "/"}); err != nil {
+		t.Fatalf("EnsureDirs failed: %v", err)
+	}
+	if len(capturedScripts) != 1 || !strings.Contains(capturedScripts[0], "_is_drive_mounted()") || strings.Count(capturedScripts[0], "/content/inputs") != 1 {
+		t.Fatalf("unexpected EnsureDirs script: %v", capturedScripts)
+	}
+
+	if _, err := svc.ListFilesWithAutoCreate(context.Background(), "g4", "/content/drive/MyDrive/Jasna/output", true, true); err != nil {
+		t.Fatalf("ListFilesWithAutoCreate failed: %v", err)
+	}
+	if len(capturedScripts) != 2 || !strings.Contains(capturedScripts[1], "_is_drive_mounted()") || !strings.Contains(capturedScripts[1], "_auto_create = True") {
+		t.Fatalf("unexpected ListFilesWithAutoCreate script: %v", capturedScripts)
+	}
+}

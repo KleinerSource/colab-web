@@ -226,19 +226,39 @@ func cmdTaskSubmit() error {
 		return err
 	}
 	if m.WorkDir != "" {
-		if err := os.MkdirAll(m.WorkDir, 0o700); err != nil {
+		if _, err := ensureDirReady(m.WorkDir, 0o700); err != nil {
 			return fmt.Errorf("创建工作目录失败 (%s): %w", m.WorkDir, err)
 		}
 	}
+	if m.DownloadDir != "" {
+		if _, err := ensureDirReady(m.DownloadDir, 0o755); err != nil {
+			return fmt.Errorf("创建下载目录失败 (%s): %w", m.DownloadDir, err)
+		}
+	}
+	if m.StageDir != "" {
+		if _, err := ensureDirReady(m.StageDir, 0o755); err != nil {
+			return fmt.Errorf("创建暂存目录失败 (%s): %w", m.StageDir, err)
+		}
+	}
 	if m.OutputDir != "" {
-		if err := os.MkdirAll(m.OutputDir, 0o755); err != nil {
+		if _, err := ensureDirReady(m.OutputDir, 0o755); err != nil {
 			return fmt.Errorf("创建输出目录失败 (%s): %w", m.OutputDir, err)
 		}
 	}
 	if m.OutputPath != "" {
 		outParent := filepath.Dir(m.OutputPath)
-		if err := os.MkdirAll(outParent, 0o755); err != nil {
+		if _, err := ensureDirReady(outParent, 0o755); err != nil {
 			return fmt.Errorf("创建输出父目录失败 (%s): %w", outParent, err)
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(m.UploadMode), "local_dir") && strings.TrimSpace(m.LocalCopyDir) != "" {
+		if _, err := ensureDirReady(m.LocalCopyDir, 0o755); err != nil {
+			return fmt.Errorf("创建归档目录失败 (%s): %w", m.LocalCopyDir, err)
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(m.UploadMode), "drive_mount") && strings.TrimSpace(m.DriveDest) != "" && isGoogleDriveMounted() {
+		if _, err := ensureDirReady(m.DriveDest, 0o755); err != nil {
+			return fmt.Errorf("创建 Drive 挂载目录失败 (%s): %w", m.DriveDest, err)
 		}
 	}
 	if _, err := syncRcloneConfig(m.JasnaRoot, m.RcloneConfig); err != nil {

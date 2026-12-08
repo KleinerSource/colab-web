@@ -8,6 +8,7 @@ import {
   Cloud,
   Copy,
   Cpu,
+  FolderOpen,
   HelpCircle,
   KeyRound,
   Loader2,
@@ -191,6 +192,13 @@ export const SettingsPage: React.FC<{
   const [localNode, setLocalNode] = useState<LocalNodeConfig | null>(null);
   const [localSupported, setLocalSupported] = useState(false);
   const [hostOS, setHostOS] = useState('');
+  const [jasnaDefaults, setJasnaDefaults] = useState({
+    work_dir: '~/jasna-work',
+    jasna_root: '/root/jasna-pipeline',
+    download_dir: 'inputs',
+    output_dir: 'outputs',
+    local_copy_dir: 'jasna-archive',
+  });
 
   // Telegram states
   const [tgAdvancedOpen, setTgAdvancedOpen] = useState(false);
@@ -211,6 +219,16 @@ export const SettingsPage: React.FC<{
       setMeta(sRes);
       setPersistedForm(sRes.persisted);
       setForm(sRes.persisted);
+      const jDef = sRes.persisted.jasna || sRes.config.jasna;
+      if (jDef) {
+        setJasnaDefaults({
+          work_dir: jDef.work_dir?.trim() || '~/jasna-work',
+          jasna_root: jDef.jasna_root?.trim() || '/root/jasna-pipeline',
+          download_dir: jDef.download_dir?.trim() || 'inputs',
+          output_dir: jDef.output_dir?.trim() || 'outputs',
+          local_copy_dir: jDef.local_copy_dir?.trim() || 'jasna-archive',
+        });
+      }
       if (lnRes) {
         setLocalNode(lnRes.node);
         setLocalSupported(lnRes.supported);
@@ -233,14 +251,22 @@ export const SettingsPage: React.FC<{
   }, []);
 
   const persistSection = async (
-    patch: Partial<AppConfig>,
+    patch: Partial<AppConfig> & {
+      jasna_defaults?: {
+        work_dir?: string;
+        jasna_root?: string;
+        download_dir?: string;
+        output_dir?: string;
+        local_copy_dir?: string;
+      };
+    },
     options: { shouldClearToken?: boolean; successTitle?: string } = {}
   ) => {
     const base = persistedForm || form;
     if (!base) return;
     setSaving(true);
     try {
-      const payload: AppConfig = {
+      const payload = {
         ...base,
         ...patch,
       };
@@ -277,6 +303,30 @@ export const SettingsPage: React.FC<{
       },
       { successTitle: '常规与代理配置已保存' }
     );
+  };
+
+  const handleSaveJasnaDefaults = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form) return;
+    await persistSection(
+      {
+        jasna_defaults: {
+          work_dir: jasnaDefaults.work_dir.trim() || '~/jasna-work',
+          jasna_root: jasnaDefaults.jasna_root.trim() || '/root/jasna-pipeline',
+          download_dir: jasnaDefaults.download_dir.trim() || 'inputs',
+          output_dir: jasnaDefaults.output_dir.trim() || 'outputs',
+          local_copy_dir: jasnaDefaults.local_copy_dir.trim() || 'jasna-archive',
+        },
+      },
+      { successTitle: '默认文件路径配置已保存' }
+    );
+  };
+
+  const resolvePreviewUnderWorkDir = (baseDir: string, rawVal: string, fallbackSub: string) => {
+    const val = (rawVal || '').trim() || fallbackSub;
+    if (val === '~' || val.startsWith('~/') || val.startsWith('/')) return val;
+    const base = (baseDir || '').trim().replace(/\/+$/, '') || '~/jasna-work';
+    return base === '~' ? `~/${val}` : `${base}/${val}`;
   };
 
   const handleSaveTelegram = async () => {
@@ -658,6 +708,111 @@ export const SettingsPage: React.FC<{
                     className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
                     {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />} 保存程序配置
+                  </button>
+                </div>
+              </form>
+
+              {/* Card 1.5: Global Jasna Default Directories */}
+              <form
+                onSubmit={handleSaveJasnaDefaults}
+                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5 space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+                  <div>
+                    <h3 className="text-base font-semibold flex items-center gap-2">
+                      <FolderOpen className="w-4 h-4 text-sky-500" /> 默认文件路径配置
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      作为所有算力节点与批量部署的默认目录基准。填写相对子目录名（如 <code className="font-mono">inputs</code>、<code className="font-mono">outputs</code>、<code className="font-mono">jasna-archive</code>）时，自动拼接到各节点的 <code className="font-mono">work_dir</code> 下。
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      默认节点工作目录 (work_dir)
+                    </label>
+                    <input
+                      value={jasnaDefaults.work_dir}
+                      onChange={(e) => setJasnaDefaults({ ...jasnaDefaults, work_dir: e.target.value })}
+                      placeholder="~/jasna-work"
+                      className={`${INPUT_CLASS} font-mono`}
+                    />
+                    <p className="mt-1 text-[11px] text-slate-500">本机与 SSH 默认工作区；Colab 固定为 /content</p>
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      Jasna 安装目录 (jasna_root)
+                    </label>
+                    <input
+                      value={jasnaDefaults.jasna_root}
+                      onChange={(e) => setJasnaDefaults({ ...jasnaDefaults, jasna_root: e.target.value })}
+                      placeholder="/root/jasna-pipeline"
+                      className={`${INPUT_CLASS} font-mono`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      默认下载 / 输入目录 (download_dir)
+                    </label>
+                    <input
+                      value={jasnaDefaults.download_dir}
+                      onChange={(e) => setJasnaDefaults({ ...jasnaDefaults, download_dir: e.target.value })}
+                      placeholder="inputs"
+                      className={`${INPUT_CLASS} font-mono`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      默认输出目录 (output_dir)
+                    </label>
+                    <input
+                      value={jasnaDefaults.output_dir}
+                      onChange={(e) => setJasnaDefaults({ ...jasnaDefaults, output_dir: e.target.value })}
+                      placeholder="outputs"
+                      className={`${INPUT_CLASS} font-mono`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      默认归档目录 (local_copy_dir)
+                    </label>
+                    <input
+                      value={jasnaDefaults.local_copy_dir}
+                      onChange={(e) => setJasnaDefaults({ ...jasnaDefaults, local_copy_dir: e.target.value })}
+                      placeholder="jasna-archive"
+                      className={`${INPUT_CLASS} font-mono`}
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 text-[11px] font-mono space-y-1 text-slate-600 dark:text-slate-300">
+                  <div>
+                    <span className="text-slate-500">本机 / SSH 实际生效预览：</span>
+                    输入 {resolvePreviewUnderWorkDir(jasnaDefaults.work_dir || '~/jasna-work', jasnaDefaults.download_dir, 'inputs')}
+                    {' · '}
+                    输出 {resolvePreviewUnderWorkDir(jasnaDefaults.work_dir || '~/jasna-work', jasnaDefaults.output_dir, 'outputs')}
+                    {' · '}
+                    归档 {resolvePreviewUnderWorkDir(jasnaDefaults.work_dir || '~/jasna-work', jasnaDefaults.local_copy_dir, 'jasna-archive')}
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Colab 实际生效预览：</span>
+                    输入 {resolvePreviewUnderWorkDir('/content', jasnaDefaults.download_dir, 'inputs')}
+                    {' · '}
+                    输出 {resolvePreviewUnderWorkDir('/content', jasnaDefaults.output_dir, 'outputs')}
+                    {' · '}
+                    归档 {resolvePreviewUnderWorkDir('/content', jasnaDefaults.local_copy_dir, 'jasna-archive')}
+                  </div>
+                </div>
+
+                <div className="pt-1">
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />} 保存默认路径
                   </button>
                 </div>
               </form>

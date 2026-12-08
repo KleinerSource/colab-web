@@ -2046,6 +2046,11 @@ func (s *Service) CheckUpdate(ctx context.Context) (VersionInfo, error) {
 
 // ListFiles lists directory contents via `colab ls`, optionally enriching file sizes via Python stat.
 func (s *Service) ListFiles(ctx context.Context, session, remotePath string, detail bool) ([]FileEntry, error) {
+	return s.ListFilesWithAutoCreate(ctx, session, remotePath, detail, false)
+}
+
+// ListFilesWithAutoCreate lists directory contents and, when autoCreate is true, creates missing safe target directories (never unmounted /content/drive paths).
+func (s *Service) ListFilesWithAutoCreate(ctx context.Context, session, remotePath string, detail, autoCreate bool) ([]FileEntry, error) {
 	ref, err := s.parseRef(session)
 	if err != nil {
 		return nil, err
@@ -2053,9 +2058,11 @@ func (s *Service) ListFiles(ctx context.Context, session, remotePath string, det
 	target := NormalizeRemotePath(remotePath)
 
 	if detail {
-		if enriched, ok := s.listFilesDetailed(ctx, ref, target); ok {
+		if enriched, ok := s.listFilesDetailed(ctx, ref, target, autoCreate); ok {
 			return enriched, nil
 		}
+	} else if autoCreate {
+		_ = s.EnsureDirs(ctx, session, []string{target})
 	}
 
 	res, err := s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, "ls", "-s", ref.SessionName, target)
@@ -2088,12 +2095,28 @@ func parseDetailedListOutput(stdout, sentinel string) ([]FileEntry, bool) {
 	return nil, false
 }
 
-func (s *Service) listFilesDetailed(ctx context.Context, ref SessionRef, target string) ([]FileEntry, bool) {
+func (s *Service) listFilesDetailed(ctx context.Context, ref SessionRef, target string, autoCreate bool) ([]FileEntry, bool) {
 	const sentinel = "__COLAB_WEB_LS__"
+	pyAutoCreate := "False"
+	if autoCreate {
+		pyAutoCreate = "True"
+	}
 	probe := fmt.Sprintf(`import json, os, datetime
 _target = %q
+_auto_create = %s
+def _is_drive_subpath(p):
+    p = (p or "").rstrip("/")
+    return p == "/content/drive" or p.startswith("/content/drive/")
+def _is_drive_mounted():
+    try:
+        return os.path.ismount("/content/drive") or os.stat("/content/drive").st_dev != os.stat("/content").st_dev
+    except Exception:
+        return False
 _out = []
 try:
+    if _auto_create and not os.path.isdir(_target):
+        if not _is_drive_subpath(_target) or _is_drive_mounted():
+            os.makedirs(_target, exist_ok=True)
     for _name in os.listdir(_target):
         _p = os.path.join(_target, _name)
         try:
@@ -2112,7 +2135,7 @@ try:
     print(%q + json.dumps(_out))
 except Exception as _e:
     print(%q + json.dumps({"error": str(_e)}))
-`, target, sentinel, sentinel)
+`, target, pyAutoCreate, sentinel, sentinel)
 
 	if s.sshExec != nil {
 		if stdout, _, sshErr := s.sshExec.Exec(ctx, ref.StorageKey(), "python3 -", strings.NewReader(probe)); sshErr == nil {
@@ -2169,7 +2192,61 @@ func (s *Service) UploadFile(ctx context.Context, session, remotePath, filename 
 		return err
 	}
 
+	if parent := path.Dir(target); parent != "" && parent != "." && parent != "/" {
+		_ = s.EnsureDirs(ctx, session, []string{parent})
+	}
 	_, err = s.runner.Run(ctx, RunOptions{AccountID: ref.AccountID}, "upload", "-s", ref.SessionName, tmpFile, target)
+	return err
+}
+
+// EnsureDirs creates any missing directories on a Colab session while refusing to create /content/drive subpaths unless mounted.
+func (s *Service) EnsureDirs(ctx context.Context, session string, dirs []string) error {
+	seen := make(map[string]struct{}, len(dirs))
+	cleaned := make([]string, 0, len(dirs))
+	for _, raw := range dirs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00") {
+			continue
+		}
+		norm := NormalizeRemotePath(trimmed)
+		if norm == "" || norm == "/" || norm == "." {
+			continue
+		}
+		if _, exists := seen[norm]; exists {
+			continue
+		}
+		seen[norm] = struct{}{}
+		cleaned = append(cleaned, norm)
+	}
+	if len(cleaned) == 0 {
+		return nil
+	}
+	reqJSON, _ := json.Marshal(map[string]any{"dirs": cleaned})
+	py := fmt.Sprintf(`import json, os
+_req = json.loads(%q)
+def _is_drive_subpath(p):
+    p = (p or "").rstrip("/")
+    return p == "/content/drive" or p.startswith("/content/drive/")
+def _is_drive_mounted():
+    try:
+        return os.path.ismount("/content/drive") or os.stat("/content/drive").st_dev != os.stat("/content").st_dev
+    except Exception:
+        return False
+try:
+    _mounted = _is_drive_mounted()
+    _created = []
+    for _d in _req.get("dirs", []):
+        if not _d or (_is_drive_subpath(_d) and not _mounted):
+            continue
+        if os.path.exists(_d) and not os.path.isdir(_d):
+            continue
+        os.makedirs(_d, exist_ok=True)
+        _created.append(_d)
+    print("__COLAB_WEB_FOP__" + json.dumps({"ok": True, "created": _created}))
+except Exception as _e:
+    print("__COLAB_WEB_FOP__" + json.dumps({"ok": False, "error": str(_e)}))
+`, string(reqJSON))
+	_, err := s.runFileOpPython(ctx, session, py, 20)
 	return err
 }
 

@@ -311,7 +311,7 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 		}
 		localWorkDir := ln.WorkDir
 		if localWorkDir == "" {
-			localWorkDir = "~/jasna-workspace"
+			localWorkDir = config.DefaultNonColabWorkDir
 		}
 		if b.store != nil {
 			jasnaRoot = b.store.ResolveLocalNodeJasnaConfig().JasnaRoot
@@ -334,7 +334,7 @@ func (b *Bridge) HandleWS(w http.ResponseWriter, r *http.Request, sessionName st
 		}
 		workDir = node.WorkDir
 		if workDir == "" {
-			workDir = "~/jasna-workspace"
+			workDir = config.DefaultNonColabWorkDir
 		}
 		if b.store != nil {
 			jasnaRoot = b.store.ResolveSSHNodeJasnaConfig(nk.ID).JasnaRoot

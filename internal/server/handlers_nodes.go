@@ -75,13 +75,12 @@ func (s *Server) ensureNodeConfiguredDirs(nodeKey string) {
 		if !ln.Enabled {
 			return
 		}
-		addDir(ln.WorkDir)
-		addDir(ln.JasnaRoot)
-		addDir(ln.DownloadDir)
-		addDir(ln.OutputDir)
-		if ln.WorkDir == "" {
-			addDir("~/jasna-workspace")
-		}
+		jCfg := s.store.ResolveLocalNodeJasnaConfig()
+		addDir(jCfg.WorkDir)
+		addDir(jCfg.JasnaRoot)
+		addDir(jCfg.DownloadDir)
+		addDir(jCfg.OutputDir)
+		addDir(jCfg.LocalCopyDir)
 		home, _ := os.UserHomeDir()
 		if home == "" {
 			home = "/root"
@@ -97,13 +96,12 @@ func (s *Server) ensureNodeConfiguredDirs(nodeKey string) {
 		if !ok || !node.Enabled || s.transport == nil {
 			return
 		}
-		addDir(node.WorkDir)
-		addDir(node.JasnaRoot)
-		addDir(node.DownloadDir)
-		addDir(node.OutputDir)
-		if node.WorkDir == "" {
-			addDir("~/jasna-workspace")
-		}
+		jCfg := s.store.ResolveSSHNodeJasnaConfig(nk.ID)
+		addDir(jCfg.WorkDir)
+		addDir(jCfg.JasnaRoot)
+		addDir(jCfg.DownloadDir)
+		addDir(jCfg.OutputDir)
+		addDir(jCfg.LocalCopyDir)
 		var args []string
 		for _, d := range rawDirs {
 			if arg := formatRemoteMkdirArg(d); arg != "" {
@@ -117,6 +115,21 @@ func (s *Server) ensureNodeConfiguredDirs(nodeKey string) {
 		defer cancel()
 		cmd := "mkdir -p -- " + strings.Join(args, " ") + " >/dev/null 2>&1 || true"
 		_, _, _ = s.transport.Exec(ctx, nk.Raw, cmd, nil)
+
+	case nodes.ProviderColab:
+		if s.colabSvc == nil {
+			return
+		}
+		jCfg := s.store.ResolveColabSessionJasnaConfig(nk.AccountID, nk.Raw)
+		addDir(jCfg.WorkDir)
+		addDir(jCfg.JasnaRoot)
+		addDir(jCfg.DownloadDir)
+		addDir(jCfg.OutputDir)
+		addDir(jCfg.LocalCopyDir)
+		addDir(jCfg.DriveMountDir)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_ = s.colabSvc.EnsureDirs(ctx, nk.Raw, rawDirs)
 	}
 }
 

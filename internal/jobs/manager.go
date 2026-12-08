@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -650,6 +651,7 @@ func (m *Manager) collectExecArtifacts(rec *jobRecord, plotPath string) {
 
 // StartNewSession starts an async `colab new` provisioning job with optional automatic retry.
 func (m *Manager) StartNewSession(req colab.CreateSessionRequest) (Job, error) {
+	req.Name = strings.TrimSpace(req.Name)
 	if req.Name != "" && !colab.IsValidSessionName(req.Name) {
 		return Job{}, errors.New("会话名称仅允许字母、数字、点、下划线和连字符，且需以字母或数字开头")
 	}
@@ -683,16 +685,12 @@ func (m *Manager) StartNewSession(req colab.CreateSessionRequest) (Job, error) {
 	} else if req.TPU != "" {
 		hw = strings.ToUpper(req.TPU)
 	}
-	nameLabel := req.Name
-	if nameLabel == "" {
-		nameLabel = "自动命名"
+	if req.Name == "" {
+		req.Name = m.generateDefaultSessionName(accID, hw)
 	}
-	title := fmt.Sprintf("创建设备 %s (%s)", nameLabel, hw)
+	title := fmt.Sprintf("创建设备 %s (%s)", req.Name, hw)
+	sessionKey := colab.FormatSessionRef(accID, req.Name)
 
-	sessionKey := ""
-	if req.Name != "" {
-		sessionKey = colab.FormatSessionRef(accID, req.Name)
-	}
 	rec, err := m.createRecord(JobNew, accID, accName, sessionKey, title)
 	if err != nil {
 		return Job{}, err
@@ -704,10 +702,7 @@ func (m *Manager) StartNewSession(req colab.CreateSessionRequest) (Job, error) {
 	rec.meta.MaxRetries = maxRetries
 	rec.mu.Unlock()
 
-	args := []string{"new"}
-	if req.Name != "" {
-		args = append(args, "-s", req.Name)
-	}
+	args := []string{"new", "-s", req.Name}
 	if req.GPU != "" {
 		args = append(args, "--gpu", strings.ToUpper(req.GPU))
 	}
@@ -1181,6 +1176,72 @@ func (r *jobRecord) detail() *JobDetail {
 		Job:  cp,
 		Logs: logs,
 	}
+}
+
+func defaultSessionNamePrefix(hw string) string {
+	low := strings.ToLower(strings.TrimSpace(hw))
+	var b strings.Builder
+	for i := 0; i < len(low); i++ {
+		ch := low[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+			b.WriteByte(ch)
+		}
+	}
+	if b.Len() == 0 {
+		return "cpu"
+	}
+	return b.String()
+}
+
+func (m *Manager) generateDefaultSessionName(accountID, hw string) string {
+	prefix := defaultSessionNamePrefix(hw)
+	used := make(map[string]struct{})
+
+	m.mu.RLock()
+	store := m.store
+	for _, rec := range m.jobs {
+		rec.mu.RLock()
+		isMatch := rec.meta.Type == JobNew && IsActiveStatus(rec.meta.Status) &&
+			strings.TrimSpace(rec.meta.AccountID) == accountID
+		sessKey := strings.TrimSpace(rec.meta.Session)
+		rec.mu.RUnlock()
+		if !isMatch || sessKey == "" {
+			continue
+		}
+		if ref, err := colab.ParseSessionRef(sessKey, accountID); err == nil && ref.SessionName != "" {
+			used[ref.SessionName] = struct{}{}
+		} else {
+			used[sessKey] = struct{}{}
+		}
+	}
+	m.mu.RUnlock()
+
+	if store != nil {
+		if sessPath := store.ResolveAccountSessionFilePath(accountID); sessPath != "" {
+			if raw, err := os.ReadFile(sessPath); err == nil && len(raw) > 0 {
+				var local map[string]json.RawMessage
+				if json.Unmarshal(raw, &local) == nil {
+					for k := range local {
+						if clean := strings.TrimSpace(k); clean != "" {
+							used[clean] = struct{}{}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	for attempt := 0; attempt < 32; attempt++ {
+		var b [2]byte
+		_, _ = rand.Read(b[:])
+		cand := fmt.Sprintf("%s-%s", prefix, hex.EncodeToString(b[:])[:3])
+		if _, exists := used[cand]; !exists && colab.IsValidSessionName(cand) {
+			return cand
+		}
+	}
+	var fallbackBytes [2]byte
+	_, _ = rand.Read(fallbackBytes[:])
+	return fmt.Sprintf("%s-%s", prefix, hex.EncodeToString(fallbackBytes[:]))
 }
 
 func randomID() string {

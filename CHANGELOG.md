@@ -2,6 +2,27 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.29] - 2026-12-08
+
+### 功能与体验优化
+
+- **调整 Colab 创建设备默认以设备类型开头命名（后端 + Web + iOS）**：
+  - **后端自动命名（[`manager.go`](internal/jobs/manager.go)、[`manager_test.go`](internal/jobs/manager_test.go)）**：`StartNewSession` 在未传入自定义名称时按所选硬件前缀（如 `g4-xxx`、`l4-xxx`、`t4-xxx`、`a100-xxx`、`v6e1-xxx`、`cpu-xxx`）结合随机短后缀生成名称并避开当前在线/活跃重名，显式传入名称则原样保留，并新增单元测试；
+  - **Web 端（[`ColabDeviceCreateForm.tsx`](web/src/components/ColabDeviceCreateForm.tsx)）**：设备会话名称提示与占位符随当前所选硬件规格动态显示（如 `g4-xxx`）；
+  - **iOS 端（[`ColabDeviceCreateFormView.swift`](ios/ColabManager/Features/Devices/ColabDeviceCreateFormView.swift)）**：`ColabDeviceCreateDraft` 初始默认名称与未手动修改前切换硬件规格时自动同步为 `<设备类型>-xxx`（如 `g4-a3f`），且不会覆盖用户手工输入的自定义名称。
+- **优化 Web 端 Google Drive 挂载就绪卡片单行布局（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）**：将「`/content/drive` 挂载盘直连挂载已就绪」提示条与「查看 / 重新挂载」按钮整合为紧凑单行左右对齐展示。
+
+## [0.9.28] - 2026-12-08
+
+### 功能优化与缺陷修复
+
+- **统一以节点工作目录（`work_dir`）为锚点的默认路径体系与系统设置默认路径入口（后端 + Worker + Web + iOS）**：
+  - 规范 `jasna_root` 默认值为 `/root/jasna-pipeline`，`work_dir` 默认值为 `~/jasna-work`（本机 / SSH）及固定 `/content`（Colab），`download_dir`（默认 `inputs`）、`output_dir`（默认 `outputs`）、`local_copy_dir`（默认 `jasna-archive`）默认保存为相对子目录以自动继承各节点 `work_dir`（自动将历史持久化配置中的 `~/jasna-work/inputs`、`~/jasna-work/outputs`、`~/jasna-archive`、`/content/jasna-inputs` 归一为对应相对子目录，保留用户自定义完整路径）；
+  - 在系统设置（「程序配置 → 默认文件路径配置」及 `PUT /api/settings` `jasna_defaults`）支持集中配置与实时预览全局默认路径，批量部署打开时同步读取系统设置作为默认值，节点环境管理按节点读取配置并在调整 `work_dir` 时实时预览派生路径（[`nodes.go`](internal/config/nodes.go)、[`config.go`](internal/config/config.go)、[`accounts.go`](internal/config/accounts.go)、[`registry.go`](internal/nodes/registry.go)、[`handlers_settings.go`](internal/server/handlers_settings.go)、[`handlers_jasna.go`](internal/server/handlers_jasna.go)、[`Settings.tsx`](web/src/pages/Settings.tsx)、[`JasnaBatchDeployModal.tsx`](web/src/components/JasnaBatchDeployModal.tsx)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)）。
+- **全链路主动目录检测与自动创建（含 Google Drive 挂载安全保护）**：
+  - 在 Google Drive 直连挂载完成后自动创建配置的输出子目录（[`handlers_sessions.go`](internal/server/handlers_sessions.go)、[`handlers_nodes.go`](internal/server/handlers_nodes.go)），并为 Colab 会话补齐 `EnsureDirs` / `ListFilesWithAutoCreate`（[`service.go`](internal/colab/service.go)、[`filesvc/service.go`](internal/filesvc/service.go)）；
+  - 在 `colab-worker` 新增 `ensureDirReady` 与挂载防护逻辑，涵盖部署、环境预检、批量下载、任务提交与推理解析、本地归档拷贝、Drive 直连拷贝及 rclone 拉取本地目录创建，禁止在 `/content/drive` 未挂载时向其下创建子目录，并修复普通文件同名路径导致 `checkDirWritable` 误判的问题（[`main.go`](cmd/colab-worker/main.go)、[`preflight.go`](cmd/colab-worker/preflight.go)、[`nvidia_jasna.go`](cmd/colab-worker/nvidia_jasna.go)、[`queue.go`](cmd/colab-worker/queue.go)、[`task.go`](cmd/colab-worker/task.go)、[`download.go`](cmd/colab-worker/download.go)、[`upload.go`](cmd/colab-worker/upload.go)、[`rclone_transfer.go`](cmd/colab-worker/rclone_transfer.go)）。
+
 ## [0.9.27] - 2026-12-08
 
 ### 新增功能

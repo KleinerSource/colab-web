@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -717,5 +718,102 @@ func TestNewSessionAutoRetryBroadcastsRunningOnListChange(t *testing.T) {
 	done := waitJobTerminal(t, mgr, job.ID, 2*time.Second)
 	if done.Status != StatusSucceeded || done.Attempt != 2 {
 		t.Fatalf("expected StatusSucceeded attempt=2, got status=%s attempt=%d", done.Status, done.Attempt)
+	}
+}
+
+func TestStartNewSessionDefaultNameUsesDeviceTypePrefix(t *testing.T) {
+	runner := &mockRetryRunner{}
+	mgr, err := NewManager(runner, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Shutdown()
+
+	cases := []struct {
+		name      string
+		req       colab.CreateSessionRequest
+		hwLabel   string
+		nameRegex string
+		exactName string
+	}{
+		{
+			name:      "gpu_g4",
+			req:       colab.CreateSessionRequest{GPU: "G4"},
+			hwLabel:   "G4",
+			nameRegex: `^g4-[0-9a-f]{3}$`,
+		},
+		{
+			name:      "gpu_l4",
+			req:       colab.CreateSessionRequest{GPU: "L4"},
+			hwLabel:   "L4",
+			nameRegex: `^l4-[0-9a-f]{3}$`,
+		},
+		{
+			name:      "tpu_v6e1",
+			req:       colab.CreateSessionRequest{TPU: "V6E1"},
+			hwLabel:   "V6E1",
+			nameRegex: `^v6e1-[0-9a-f]{3}$`,
+		},
+		{
+			name:      "cpu_default",
+			req:       colab.CreateSessionRequest{},
+			hwLabel:   "CPU",
+			nameRegex: `^cpu-[0-9a-f]{3}$`,
+		},
+		{
+			name:      "explicit_custom",
+			req:       colab.CreateSessionRequest{Name: "custom-box", GPU: "T4"},
+			hwLabel:   "T4",
+			exactName: "custom-box",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runner.mu.Lock()
+			prevCalls := len(runner.lastArgs)
+			runner.mu.Unlock()
+
+			job, err := mgr.StartNewSession(tc.req)
+			if err != nil {
+				t.Fatalf("StartNewSession failed: %v", err)
+			}
+			_ = waitJobTerminal(t, mgr, job.ID, 2*time.Second)
+
+			runner.mu.Lock()
+			var invokedArgs []string
+			if len(runner.lastArgs) > prevCalls {
+				invokedArgs = append([]string(nil), runner.lastArgs[prevCalls]...)
+			}
+			runner.mu.Unlock()
+
+			passedName := ""
+			for i := 0; i+1 < len(invokedArgs); i++ {
+				if invokedArgs[i] == "-s" {
+					passedName = invokedArgs[i+1]
+					break
+				}
+			}
+			if passedName == "" {
+				t.Fatalf("expected -s <name> in invoked args %v", invokedArgs)
+			}
+			if tc.exactName != "" {
+				if passedName != tc.exactName {
+					t.Fatalf("expected explicit name %q, got %q", tc.exactName, passedName)
+				}
+			} else {
+				re := regexp.MustCompile(tc.nameRegex)
+				if !re.MatchString(passedName) {
+					t.Fatalf("expected name matching %s, got %q", tc.nameRegex, passedName)
+				}
+			}
+			wantTitle := "创建设备 " + passedName + " (" + tc.hwLabel + ")"
+			if job.Title != wantTitle {
+				t.Fatalf("expected job title %q, got %q", wantTitle, job.Title)
+			}
+			if job.Session != passedName {
+				t.Fatalf("expected job.Session %q, got %q", passedName, job.Session)
+			}
+		})
 	}
 }

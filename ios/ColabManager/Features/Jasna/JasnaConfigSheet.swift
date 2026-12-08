@@ -24,18 +24,26 @@ struct JasnaConfigSheet: View {
     @State private var jasnaRoot = ""
     @State private var downloadDir = ""
     @State private var outputDir = ""
+    @State private var workDirCustom = false
+    @State private var jasnaRootCustom = false
+    @State private var downloadDirCustom = false
+    @State private var outputDirCustom = false
     @State private var releaseVersion = ""
     @State private var maxConcurrent = 0
     @State private var gpuIndex = ""
 
     @State private var uploadMode = ""
     @State private var localCopyDir = ""
+    @State private var localCopyDirCustom = false
     @State private var uploadSuffixOverridden = false
     @State private var uploadSuffix = ""
 
     @State private var driveDest = ""
     @State private var driveMountSubpath = ""
     @State private var driveChunkSize = ""
+    @State private var driveDestCustom = false
+    @State private var driveMountSubpathCustom = false
+    @State private var driveChunkSizeCustom = false
     @State private var driveTransfers = 0
 
     private enum ChannelWizardKind: String, Identifiable {
@@ -344,13 +352,58 @@ struct JasnaConfigSheet: View {
                 } else if let cfg = nodeCfg {
                     let eff = cfg.effective
                     Section {
+                        let previewWorkBase = effectiveSupportsWorkDir
+                            ? (workDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? effectiveOrFallback(eff.workDir, "~/jasna-work")
+                                : workDir.trimmingCharacters(in: .whitespacesAndNewlines))
+                            : "/content"
+                        let workDirBinding = Binding<String>(
+                            get: { workDir },
+                            set: { nextVal in
+                                let trimmed = nextVal.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let defEff = eff.workDir.isEmpty ? "~/jasna-work" : eff.workDir
+                                workDir = nextVal
+                                workDirCustom = !trimmed.isEmpty && (!cfg.config.workDir.isEmpty || trimmed != defEff)
+                                let nextBase = trimmed.isEmpty ? defEff : trimmed
+                                if !downloadDirCustom, let sub = Self.extractWorkSubdir(eff.downloadDir, from: eff.workDir) {
+                                    downloadDir = Self.joinPreviewWorkDir(nextBase, subdir: sub)
+                                }
+                                if !outputDirCustom, let sub = Self.extractWorkSubdir(eff.outputDir, from: eff.workDir) {
+                                    outputDir = Self.joinPreviewWorkDir(nextBase, subdir: sub)
+                                }
+                                if !localCopyDirCustom, let sub = Self.extractWorkSubdir(eff.localCopyDir, from: eff.workDir) {
+                                    localCopyDir = Self.joinPreviewWorkDir(nextBase, subdir: sub)
+                                }
+                            }
+                        )
+                        let jasnaRootBinding = Binding<String>(
+                            get: { jasnaRoot },
+                            set: { nextVal in
+                                jasnaRoot = nextVal
+                                jasnaRootCustom = !nextVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            }
+                        )
+                        let downloadDirBinding = Binding<String>(
+                            get: { downloadDir },
+                            set: { nextVal in
+                                downloadDir = nextVal
+                                downloadDirCustom = !nextVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            }
+                        )
+                        let outputDirBinding = Binding<String>(
+                            get: { outputDir },
+                            set: { nextVal in
+                                outputDir = nextVal
+                                outputDirCustom = !nextVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            }
+                        )
                         if effectiveSupportsWorkDir {
                             JasnaLabeledField(
                                 title: "节点工作目录",
                                 keyTag: "work_dir",
                                 icon: "folder.badge.gearshape",
                                 placeholder: "默认: \(effectiveOrFallback(eff.workDir, "~/jasna-work"))",
-                                text: $workDir
+                                text: workDirBinding
                             )
                         } else {
                             VStack(alignment: .leading, spacing: 6) {
@@ -389,22 +442,22 @@ struct JasnaConfigSheet: View {
                             title: "Jasna 安装目录",
                             keyTag: "jasna_root",
                             icon: "shippingbox",
-                            placeholder: "默认: \(effectiveOrFallback(eff.jasnaRoot, "~/jasna"))",
-                            text: $jasnaRoot
+                            placeholder: "默认: \(effectiveOrFallback(eff.jasnaRoot, "/root/jasna-pipeline"))",
+                            text: jasnaRootBinding
                         )
                         JasnaLabeledField(
                             title: "默认下载 / 输入目录",
                             keyTag: "download_dir",
                             icon: "arrow.down.doc",
-                            placeholder: "默认: \(effectiveOrFallback(eff.downloadDir, "跟随工作目录"))",
-                            text: $downloadDir
+                            placeholder: "默认: \(Self.joinPreviewWorkDir(previewWorkBase, subdir: "inputs"))",
+                            text: downloadDirBinding
                         )
                         JasnaLabeledField(
                             title: "默认输出目录",
                             keyTag: "output_dir",
                             icon: "film.stack",
-                            placeholder: "默认: \(effectiveOrFallback(eff.outputDir, "跟随工作目录"))",
-                            text: $outputDir
+                            placeholder: "默认: \(Self.joinPreviewWorkDir(previewWorkBase, subdir: "outputs"))",
+                            text: outputDirBinding
                         )
                         JasnaLabeledField(
                             title: "指定 Jasna 版本",
@@ -447,18 +500,25 @@ struct JasnaConfigSheet: View {
                             }
                         }
                         if effectiveUploadMode == "local_dir" {
+                            let localCopyBinding = Binding<String>(
+                                get: { localCopyDir },
+                                set: { nextVal in
+                                    localCopyDir = nextVal
+                                    localCopyDirCustom = !nextVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                }
+                            )
                             JasnaLabeledField(
                                 title: "本地归档目录",
                                 keyTag: "local_copy_dir",
                                 icon: "externaldrive",
-                                placeholder: effectiveOrFallback(eff.localCopyDir, "输入节点本地归档目录"),
-                                text: $localCopyDir
+                                placeholder: effectiveOrFallback(eff.localCopyDir, "jasna-archive"),
+                                text: localCopyBinding
                             )
                             HStack(spacing: 8) {
                                 Text("常用预设")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
-                                ForEach(effectiveSupportsDriveMount ? ["/content/jasna-archive", "~/jasna-archive"] : ["~/jasna-archive"], id: \.self) { preset in
+                                ForEach(effectiveSupportsDriveMount ? ["/content/jasna-archive", "jasna-archive"] : ["jasna-archive", "~/jasna-work/jasna-archive"], id: \.self) { preset in
                                     ActionPillButton(
                                         title: preset,
                                         tint: localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines) == preset ? .accentColor : .secondary,
@@ -466,6 +526,7 @@ struct JasnaConfigSheet: View {
                                         size: .compact
                                     ) {
                                         localCopyDir = preset
+                                        localCopyDirCustom = true
                                     }
                                 }
                             }
@@ -934,6 +995,7 @@ struct JasnaConfigSheet: View {
                         let curSub = Self.splitRcloneDest(driveDest).subpath
                         let sub = curSub.isEmpty ? activeRcloneSubpathPlaceholder : curSub
                         driveDest = Self.joinRcloneDest(remote: nextRemote, subpath: sub)
+                        driveDestCustom = true
                     }
                 )
                 let subpathBinding = Binding<String>(
@@ -942,9 +1004,18 @@ struct JasnaConfigSheet: View {
                         let hadRemote = !Self.splitRcloneDest(driveDest).remote.isEmpty
                         if nextSub.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hadRemote {
                             driveDest = ""
+                            driveDestCustom = false
                         } else {
                             driveDest = Self.joinRcloneDest(remote: activeRcloneRemote, subpath: nextSub)
+                            driveDestCustom = true
                         }
+                    }
+                )
+                let chunkSizeBinding = Binding<String>(
+                    get: { driveChunkSize },
+                    set: { nextVal in
+                        driveChunkSize = nextVal
+                        driveChunkSizeCustom = !nextVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     }
                 )
                 Picker("远端名称", selection: remoteBinding) {
@@ -970,6 +1041,7 @@ struct JasnaConfigSheet: View {
                                 size: .compact
                             ) {
                                 driveDest = Self.joinRcloneDest(remote: activeRcloneRemote, subpath: preset)
+                                driveDestCustom = true
                             }
                         }
                     }
@@ -983,7 +1055,7 @@ struct JasnaConfigSheet: View {
                     keyTag: "drive_chunk_size",
                     icon: "square.split.2x2",
                     placeholder: effectiveOrFallback(eff.driveChunkSize, "如 64M"),
-                    text: $driveChunkSize
+                    text: chunkSizeBinding
                 )
                 Stepper(
                     driveTransfers == 0 ? "rclone 并发传输：跟随默认 (\(eff.driveTransfers))" : "rclone 并发传输：\(driveTransfers)",
@@ -1018,12 +1090,19 @@ struct JasnaConfigSheet: View {
                     .background(AppTheme.insetBackground)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
+            let mountBinding = Binding<String>(
+                get: { driveMountSubpath },
+                set: { nextVal in
+                    driveMountSubpath = nextVal
+                    driveMountSubpathCustom = !nextVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+            )
             JasnaLabeledField(
                 title: "挂载盘扩展目录",
                 keyTag: "drive_mount_dir",
                 icon: "folder.fill",
                 placeholder: effSub.isEmpty ? "/MyDrive/Jasna/output" : effSub,
-                text: $driveMountSubpath
+                text: mountBinding
             )
             .disabled(!isDriveMountedNow)
             .opacity(isDriveMountedNow ? 1.0 : 0.55)
@@ -1040,6 +1119,7 @@ struct JasnaConfigSheet: View {
                                 size: .compact
                             ) {
                                 driveMountSubpath = preset
+                                driveMountSubpathCustom = true
                             }
                         }
                     }
@@ -1057,22 +1137,53 @@ struct JasnaConfigSheet: View {
         }
     }
 
+    private static func extractWorkSubdir(_ effectivePath: String, from effectiveWorkDir: String) -> String? {
+        let wd = effectiveWorkDir.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let ep = effectivePath.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let rawWD = effectiveWorkDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawEP = effectivePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanWD = rawWD.hasSuffix("/") && rawWD.count > 1 ? String(rawWD.dropLast()) : rawWD
+        let cleanEP = rawEP.hasSuffix("/") && rawEP.count > 1 ? String(rawEP.dropLast()) : rawEP
+        guard !cleanWD.isEmpty, !cleanEP.isEmpty, !wd.isEmpty, !ep.isEmpty else { return nil }
+        let prefix = cleanWD == "/" ? "/" : "\(cleanWD)/"
+        guard cleanEP.hasPrefix(prefix) else { return nil }
+        let sub = String(cleanEP.dropFirst(prefix.count))
+        return sub.isEmpty ? nil : sub
+    }
+
+    private static func joinPreviewWorkDir(_ workBase: String, subdir: String) -> String {
+        let raw = workBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = raw.hasSuffix("/") && raw.count > 1 ? String(raw.dropLast()) : raw
+        if stripped.isEmpty { return subdir }
+        return stripped == "~" ? "~/\(subdir)" : "\(stripped)/\(subdir)"
+    }
+
     private func applyResponse(_ res: SessionJasnaConfigResponse) {
         nodeCfg = res
-        workDir = res.config.workDir
-        jasnaRoot = res.config.jasnaRoot
-        downloadDir = res.config.downloadDir
-        outputDir = res.config.outputDir
+        workDir = res.config.workDir.isEmpty ? res.effective.workDir : res.config.workDir
+        workDirCustom = !res.config.workDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        jasnaRoot = res.config.jasnaRoot.isEmpty ? res.effective.jasnaRoot : res.config.jasnaRoot
+        jasnaRootCustom = !res.config.jasnaRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        downloadDir = res.config.downloadDir.isEmpty ? res.effective.downloadDir : res.config.downloadDir
+        downloadDirCustom = !res.config.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        outputDir = res.config.outputDir.isEmpty ? res.effective.outputDir : res.config.outputDir
+        outputDirCustom = !res.config.outputDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         releaseVersion = res.config.releaseVersion
         maxConcurrent = res.config.maxConcurrent
         gpuIndex = res.config.gpuIndex
         uploadMode = res.config.uploadMode
-        localCopyDir = res.config.localCopyDir
+        localCopyDir = res.config.localCopyDir.isEmpty ? res.effective.localCopyDir : res.config.localCopyDir
+        localCopyDirCustom = !res.config.localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         uploadSuffixOverridden = res.config.uploadSuffixOverridden
         uploadSuffix = res.config.uploadSuffix
-        driveDest = res.config.driveDest
-        driveMountSubpath = res.supportsDriveMount ? Self.extractDriveMountSubpath(res.config.driveMountDir) : ""
-        driveChunkSize = res.config.driveChunkSize
+        driveDest = res.config.driveDest.isEmpty ? res.effective.driveDest : res.config.driveDest
+        driveDestCustom = !res.config.driveDest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        driveMountSubpath = res.supportsDriveMount
+            ? Self.extractDriveMountSubpath(res.config.driveMountDir.isEmpty ? res.effective.driveMountDir : res.config.driveMountDir)
+            : ""
+        driveMountSubpathCustom = !res.config.driveMountDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        driveChunkSize = res.config.driveChunkSize.isEmpty ? res.effective.driveChunkSize : res.config.driveChunkSize
+        driveChunkSizeCustom = !res.config.driveChunkSize.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         driveTransfers = res.config.driveTransfers
     }
 
@@ -1143,20 +1254,20 @@ struct JasnaConfigSheet: View {
         let effModeAfterSave = (resolvedUploadMode.isEmpty ? cur.effective.uploadMode : resolvedUploadMode).lowercased()
         let trimmedLocalCopy = localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines)
         var body = SessionJasnaConfigUpdateBody(
-            workDir: cur.supportsWorkDir ? workDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
-            jasnaRoot: jasnaRoot.trimmingCharacters(in: .whitespacesAndNewlines),
-            downloadDir: downloadDir.trimmingCharacters(in: .whitespacesAndNewlines),
-            outputDir: outputDir.trimmingCharacters(in: .whitespacesAndNewlines),
+            workDir: cur.supportsWorkDir ? (workDirCustom ? workDir.trimmingCharacters(in: .whitespacesAndNewlines) : "") : nil,
+            jasnaRoot: jasnaRootCustom ? jasnaRoot.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            downloadDir: downloadDirCustom ? downloadDir.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            outputDir: outputDirCustom ? outputDir.trimmingCharacters(in: .whitespacesAndNewlines) : "",
             releaseVersion: releaseVersion.trimmingCharacters(in: .whitespacesAndNewlines),
             maxConcurrent: maxConcurrent,
             gpuIndex: cur.supportsGPUIndex ? gpuIndex.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             uploadMode: resolvedUploadMode,
-            localCopyDir: !trimmedLocalCopy.isEmpty ? trimmedLocalCopy : (effModeAfterSave == "local_dir" && cur.effective.localCopyDir.isEmpty ? "~/jasna-archive" : ""),
+            localCopyDir: localCopyDirCustom ? trimmedLocalCopy : "",
             uploadSuffix: uploadSuffixOverridden ? uploadSuffix.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             clearUploadSuffix: uploadSuffixOverridden ? false : true,
-            driveDest: driveDest.trimmingCharacters(in: .whitespacesAndNewlines),
-            driveMountDir: resolvedMountDir,
-            driveChunkSize: driveChunkSize.trimmingCharacters(in: .whitespacesAndNewlines),
+            driveDest: driveDestCustom ? driveDest.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            driveMountDir: driveMountSubpathCustom ? resolvedMountDir : (cur.supportsDriveMount ? "" : nil),
+            driveChunkSize: driveChunkSizeCustom ? driveChunkSize.trimmingCharacters(in: .whitespacesAndNewlines) : "",
             driveTransfers: driveTransfers,
             rcloneConfig: (effModeAfterSave == "rclone" && rcloneConfigDirty) ? rcloneConfigText : "",
             clearRcloneConfig: clearRclone

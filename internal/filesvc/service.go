@@ -71,7 +71,7 @@ func (s *Service) DefaultWorkDir(ctx context.Context, nodeKey string) string {
 			if ln.WorkDir != "" {
 				return config.ExpandUnixTilde(ln.WorkDir, home)
 			}
-			return filepath.Join(home, "jasna-workspace")
+			return filepath.Clean(config.ExpandUnixTilde(config.DefaultNonColabWorkDir, home))
 		}
 		return "/root"
 	}
@@ -85,7 +85,7 @@ func (s *Service) DefaultWorkDir(ctx context.Context, nodeKey string) string {
 				if ok && node.WorkDir != "" {
 					return config.ExpandUnixTilde(node.WorkDir, home)
 				}
-				return path.Join(strings.TrimRight(home, "/"), "jasna-workspace")
+				return config.ExpandUnixTilde(config.DefaultNonColabWorkDir, home)
 			}
 		}
 	}
@@ -142,18 +142,14 @@ func (s *Service) configuredNodeDirs(ctx context.Context, nk nodes.NodeKey) []st
 	var rawDirs []string
 	switch nk.Provider {
 	case nodes.ProviderLocal:
-		ln := s.store.GetLocalNode()
-		rawDirs = []string{ln.WorkDir, ln.JasnaRoot, ln.DownloadDir, ln.OutputDir}
-		if strings.TrimSpace(ln.WorkDir) == "" {
-			rawDirs = append(rawDirs, "~/jasna-workspace")
-		}
+		jCfg := s.store.ResolveLocalNodeJasnaConfig()
+		rawDirs = []string{jCfg.WorkDir, jCfg.JasnaRoot, jCfg.DownloadDir, jCfg.OutputDir, jCfg.LocalCopyDir}
 	case nodes.ProviderSSH:
-		if node, ok := s.store.GetSSHNode(nk.ID); ok {
-			rawDirs = []string{node.WorkDir, node.JasnaRoot, node.DownloadDir, node.OutputDir}
-			if strings.TrimSpace(node.WorkDir) == "" {
-				rawDirs = append(rawDirs, "~/jasna-workspace")
-			}
-		}
+		jCfg := s.store.ResolveSSHNodeJasnaConfig(nk.ID)
+		rawDirs = []string{jCfg.WorkDir, jCfg.JasnaRoot, jCfg.DownloadDir, jCfg.OutputDir, jCfg.LocalCopyDir}
+	case nodes.ProviderColab:
+		jCfg := s.store.ResolveColabSessionJasnaConfig(nk.AccountID, nk.Raw)
+		rawDirs = []string{jCfg.WorkDir, jCfg.JasnaRoot, jCfg.DownloadDir, jCfg.OutputDir, jCfg.LocalCopyDir, jCfg.DriveMountDir}
 	}
 	seen := make(map[string]struct{}, len(rawDirs))
 	out := make([]string, 0, len(rawDirs))
@@ -176,7 +172,7 @@ func (s *Service) configuredNodeDirs(ctx context.Context, nk nodes.NodeKey) []st
 }
 
 func (s *Service) shouldAutoCreateDir(ctx context.Context, nk nodes.NodeKey, rawPath, target string) bool {
-	if nk.Provider != nodes.ProviderLocal && nk.Provider != nodes.ProviderSSH {
+	if nk.Provider != nodes.ProviderLocal && nk.Provider != nodes.ProviderSSH && nk.Provider != nodes.ProviderColab {
 		return false
 	}
 	if strings.TrimSpace(rawPath) == "" {
@@ -220,7 +216,9 @@ func (s *Service) ListFiles(ctx context.Context, session, remotePath string, det
 		if s.colabSvc == nil {
 			return nil, errors.New("Colab 服务未初始化")
 		}
-		return s.colabSvc.ListFiles(ctx, nk.Raw, remotePath, detail)
+		target := s.resolvePath(ctx, nk, remotePath)
+		autoCreate := s.shouldAutoCreateDir(ctx, nk, remotePath, target)
+		return s.colabSvc.ListFilesWithAutoCreate(ctx, nk.Raw, remotePath, detail, autoCreate)
 	}
 
 	target := s.resolvePath(ctx, nk, remotePath)

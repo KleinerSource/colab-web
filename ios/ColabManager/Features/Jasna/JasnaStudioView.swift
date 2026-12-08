@@ -465,7 +465,7 @@ struct JasnaStudioView: View {
     private var contentWithActionSheets: some View {
         contentWithLifecycle
             .sheet(isPresented: $showCreateDownload) {
-                let fallbackDL = selectedSessionObj?.effectiveDownloadDir ?? "/content/jasna-inputs"
+                let fallbackDL = selectedSessionObj?.effectiveDownloadDir ?? "/content/inputs"
                 JasnaCreateDownloadSheet(
                     session: selectedSession,
                     defaultDir: fallbackDL,

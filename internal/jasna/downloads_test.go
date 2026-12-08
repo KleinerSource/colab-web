@@ -68,7 +68,7 @@ func TestResolveDownloadItems(t *testing.T) {
 	if _, err := ResolveDownloadItems(&reqDefault); err != nil {
 		t.Fatalf("expected default target_dir/concurrency request to pass, got %v", err)
 	}
-	if reqDefault.TargetDir != "/content/jasna-inputs" || reqDefault.Concurrency != 2 {
+	if reqDefault.TargetDir != "/content/inputs" || reqDefault.Concurrency != 2 {
 		t.Fatalf("unexpected defaults: dir=%q conc=%d", reqDefault.TargetDir, reqDefault.Concurrency)
 	}
 

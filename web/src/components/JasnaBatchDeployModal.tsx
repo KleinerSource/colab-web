@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Loader2,
   Rocket,
@@ -30,6 +30,16 @@ function normalizeInitialUploadMode(raw?: string): AllowedBatchUploadMode {
   return 'none';
 }
 
+function normalizeDefaultSubdirInput(
+  raw: string | undefined,
+  legacyPaths: string[],
+  fallbackSubdir: string
+): string {
+  const s = (raw || '').trim().replace(/\/+$/, '');
+  if (!s || legacyPaths.includes(s)) return fallbackSubdir;
+  return s;
+}
+
 export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
   nodes,
   initialConfig,
@@ -49,18 +59,30 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
 
   const [applyConfig, setApplyConfig] = useState(true);
   const [workDir, setWorkDir] = useState(initialConfig?.work_dir || '~/jasna-work');
-  const [jasnaRoot, setJasnaRoot] = useState(initialConfig?.jasna_root || '~/jasna-pipeline');
-  const [downloadDir, setDownloadDir] = useState(
-    initialConfig?.download_dir && initialConfig.download_dir !== '/content/jasna-inputs'
-      ? initialConfig.download_dir
-      : '~/jasna-work/inputs'
+  const [jasnaRoot, setJasnaRoot] = useState(initialConfig?.jasna_root || '/root/jasna-pipeline');
+  const [downloadDir, setDownloadDir] = useState(() =>
+    normalizeDefaultSubdirInput(
+      initialConfig?.download_dir,
+      ['/content/jasna-inputs', '~/jasna-work/inputs', '~/jasna-workspace/inputs'],
+      'inputs'
+    )
   );
-  const [outputDir, setOutputDir] = useState(initialConfig?.output_dir || '~/jasna-work/outputs');
+  const [outputDir, setOutputDir] = useState(() =>
+    normalizeDefaultSubdirInput(
+      initialConfig?.output_dir,
+      ['~/jasna-work/outputs', '~/jasna-workspace/outputs'],
+      'outputs'
+    )
+  );
   const [uploadMode, setUploadMode] = useState<AllowedBatchUploadMode>(
     normalizeInitialUploadMode(initialConfig?.upload_mode)
   );
-  const [localCopyDir, setLocalCopyDir] = useState(
-    initialConfig?.local_copy_dir || ''
+  const [localCopyDir, setLocalCopyDir] = useState(() =>
+    normalizeDefaultSubdirInput(
+      initialConfig?.local_copy_dir,
+      ['~/jasna-archive', '~/jasna-work/jasna-archive', '~/jasna-workspace/jasna-archive'],
+      'jasna-archive'
+    )
   );
   const [releaseVersion, setReleaseVersion] = useState(initialConfig?.release_version || '');
   const [maxConcurrent, setMaxConcurrent] = useState<number>(
@@ -72,6 +94,49 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
   const [autoUpgradeWorker, setAutoUpgradeWorker] = useState<boolean>(
     initialConfig?.auto_upgrade_worker ?? true
   );
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getJasnaConfig()
+      .then((res) => {
+        if (!active || !res?.config) return;
+        const c = res.config;
+        setWorkDir(c.work_dir?.trim() || '~/jasna-work');
+        setJasnaRoot(c.jasna_root?.trim() || '/root/jasna-pipeline');
+        setDownloadDir(
+          normalizeDefaultSubdirInput(
+            c.download_dir,
+            ['/content/jasna-inputs', '~/jasna-work/inputs', '~/jasna-workspace/inputs'],
+            'inputs'
+          )
+        );
+        setOutputDir(
+          normalizeDefaultSubdirInput(
+            c.output_dir,
+            ['~/jasna-work/outputs', '~/jasna-workspace/outputs'],
+            'outputs'
+          )
+        );
+        setUploadMode(normalizeInitialUploadMode(c.upload_mode));
+        setLocalCopyDir(
+          normalizeDefaultSubdirInput(
+            c.local_copy_dir,
+            ['~/jasna-archive', '~/jasna-work/jasna-archive', '~/jasna-workspace/jasna-archive'],
+            'jasna-archive'
+          )
+        );
+        setReleaseVersion(c.release_version || '');
+        setMaxConcurrent(Math.max(1, Math.min(3, c.max_concurrent || 3)));
+        setAutoUpgradeWorker(c.auto_upgrade_worker ?? true);
+      })
+      .catch(() => {
+        // fallback to initialConfig
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [downloadWeights, setDownloadWeights] = useState(true);
   const [weightDownloadMethod, setWeightDownloadMethod] = useState<
     'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official'
@@ -128,7 +193,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
     try {
       const effectiveGlobalUploadMode = uploadMode === 'rclone' ? 'none' : uploadMode;
       const base: JasnaConfig = {
-        jasna_root: jasnaRoot.trim() || '~/jasna-pipeline',
+        jasna_root: jasnaRoot.trim() || '/root/jasna-pipeline',
         work_dir: workDir.trim() || '~/jasna-work',
         release_version: releaseVersion.trim(),
         license_code: '',
@@ -150,14 +215,14 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         upload_suffix: initialConfig?.upload_suffix ?? '.bin',
         drive_dest: initialConfig?.drive_dest || 'gdrive:Jasna/output',
         drive_mount_dir: initialConfig?.drive_mount_dir || '/content/drive/MyDrive/Jasna/output',
-        local_copy_dir: effectiveGlobalUploadMode === 'local_dir' ? localCopyDir.trim() || '~/jasna-archive' : '',
-        output_dir: outputDir.trim(),
+        local_copy_dir: effectiveGlobalUploadMode === 'local_dir' ? localCopyDir.trim() || 'jasna-archive' : '',
+        output_dir: outputDir.trim() || 'outputs',
         rclone_config: '',
         drive_chunk_size: initialConfig?.drive_chunk_size || '64M',
         drive_transfers: initialConfig?.drive_transfers ?? 4,
         max_concurrent: maxConcurrent,
         gpu_index: initialConfig?.gpu_index || '',
-        download_dir: downloadDir.trim() || '~/jasna-work/inputs',
+        download_dir: downloadDir.trim() || 'inputs',
         download_concurrency: initialConfig?.download_concurrency ?? 2,
         auto_upgrade_worker: autoUpgradeWorker,
         default_dispatch_mode: initialConfig?.default_dispatch_mode || 'auto',
@@ -213,7 +278,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         download_dir: applyConfig ? downloadDir.trim() : undefined,
         output_dir: applyConfig ? outputDir.trim() : undefined,
         upload_mode: applyConfig ? uploadMode : undefined,
-        local_copy_dir: applyConfig && uploadMode === 'local_dir' ? localCopyDir.trim() || '~/jasna-archive' : undefined,
+        local_copy_dir: applyConfig && uploadMode === 'local_dir' ? localCopyDir.trim() || undefined : undefined,
         release_version: applyConfig ? releaseVersion.trim() : undefined,
         max_concurrent: applyConfig ? maxConcurrent : undefined,
         auto_upgrade_worker: applyConfig ? autoUpgradeWorker : undefined,
@@ -423,7 +488,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                     <input
                       value={jasnaRoot}
                       onChange={(e) => setJasnaRoot(e.target.value)}
-                      placeholder="~/jasna-pipeline"
+                      placeholder="/root/jasna-pipeline"
                       className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono"
                     />
                   </div>
@@ -434,7 +499,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                     <input
                       value={downloadDir}
                       onChange={(e) => setDownloadDir(e.target.value)}
-                      placeholder="~/jasna-work/inputs"
+                      placeholder="inputs (默认基于节点 work_dir)"
                       className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono"
                     />
                   </div>
@@ -443,7 +508,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                     <input
                       value={outputDir}
                       onChange={(e) => setOutputDir(e.target.value)}
-                      placeholder="~/jasna-work/outputs"
+                      placeholder="outputs (默认基于节点 work_dir)"
                       className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono"
                     />
                   </div>
@@ -474,7 +539,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                       <input
                         value={localCopyDir}
                         onChange={(e) => setLocalCopyDir(e.target.value)}
-                        placeholder="默认: ~/jasna-archive（例如 /mnt/nas/output）"
+                        placeholder="默认: jasna-archive（相对 work_dir 或绝对路径）"
                         className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono"
                       />
                     </div>

@@ -42,6 +42,13 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		ColabAutoReleaseIdleDevicesPro          *map[string]bool `json:"colab_auto_release_idle_devices_pro"`
 		ColabAutoReleaseIdleDevicesProPlus      *map[string]bool `json:"colab_auto_release_idle_devices_pro_plus"`
 		ClearTelegramToken                      bool             `json:"clear_telegram_token"`
+		JasnaDefaults                           *struct {
+			WorkDir      *string `json:"work_dir"`
+			JasnaRoot    *string `json:"jasna_root"`
+			DownloadDir  *string `json:"download_dir"`
+			OutputDir    *string `json:"output_dir"`
+			LocalCopyDir *string `json:"local_copy_dir"`
+		} `json:"jasna_defaults,omitempty"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "无效的配置 JSON", "")
@@ -105,6 +112,33 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "HTTPS 代理配置无效: "+err.Error(), "")
 		return
 	}
+	var (
+		hasDefWorkDir, hasDefJasnaRoot, hasDefDownloadDir, hasDefOutputDir, hasDefLocalCopyDir bool
+		defWorkDir, defJasnaRoot, defDownloadDir, defOutputDir, defLocalCopyDir               string
+	)
+	if body.JasnaDefaults != nil {
+		var valErr error
+		if defWorkDir, hasDefWorkDir, valErr = validateOptionalNodeDir(body.JasnaDefaults.WorkDir, "默认节点工作目录"); valErr != nil {
+			writeError(w, http.StatusBadRequest, valErr.Error(), "")
+			return
+		}
+		if defJasnaRoot, hasDefJasnaRoot, valErr = validateOptionalNodeDir(body.JasnaDefaults.JasnaRoot, "默认 Jasna 安装目录"); valErr != nil {
+			writeError(w, http.StatusBadRequest, valErr.Error(), "")
+			return
+		}
+		if defDownloadDir, hasDefDownloadDir, valErr = validateOptionalNodeSubdirOrUnixDir(body.JasnaDefaults.DownloadDir, "默认下载 / 输入目录"); valErr != nil {
+			writeError(w, http.StatusBadRequest, valErr.Error(), "")
+			return
+		}
+		if defOutputDir, hasDefOutputDir, valErr = validateOptionalNodeSubdirOrUnixDir(body.JasnaDefaults.OutputDir, "默认输出目录"); valErr != nil {
+			writeError(w, http.StatusBadRequest, valErr.Error(), "")
+			return
+		}
+		if defLocalCopyDir, hasDefLocalCopyDir, valErr = validateOptionalNodeSubdirOrUnixDir(body.JasnaDefaults.LocalCopyDir, "默认本地归档目录"); valErr != nil {
+			writeError(w, http.StatusBadRequest, valErr.Error(), "")
+			return
+		}
+	}
 	updated, err := s.store.Update(func(c *config.AppConfig) {
 		if body.ColabEnabled != nil {
 			v := *body.ColabEnabled
@@ -148,7 +182,24 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		} else if body.Telegram.BotToken == "" {
 			c.Telegram.BotToken = prevToken
 		}
-		// Keep c.Jasna untouched when saving general/Telegram settings.
+		// Keep other c.Jasna fields untouched when saving general/Telegram settings; update explicit default paths when provided.
+		if body.JasnaDefaults != nil {
+			if hasDefWorkDir {
+				c.Jasna.WorkDir = defWorkDir
+			}
+			if hasDefJasnaRoot {
+				c.Jasna.JasnaRoot = defJasnaRoot
+			}
+			if hasDefDownloadDir {
+				c.Jasna.DownloadDir = defDownloadDir
+			}
+			if hasDefOutputDir {
+				c.Jasna.OutputDir = defOutputDir
+			}
+			if hasDefLocalCopyDir {
+				c.Jasna.LocalCopyDir = defLocalCopyDir
+			}
+		}
 	})
 	if err != nil {
 		s.recordAccountEvent(eventlog.LevelError, eventlog.CategorySystem, "settings.save_failed", "保存系统设置失败", err.Error(), "", "", "settings")
@@ -163,6 +214,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.jasna != nil {
 		s.jasna.NotifyNodesChanged()
+		if body.JasnaDefaults != nil {
+			s.broadcastEnrichedSessions()
+		}
 	}
 	bin, binErr := s.store.ResolveColabBin()
 	persisted := s.store.GetPersisted()

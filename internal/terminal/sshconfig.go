@@ -32,7 +32,7 @@ func BuildSSHConfig(store *config.Store, rawSession string) SSHConfigBundle {
 			ln := store.GetLocalNode()
 			workDir := ln.WorkDir
 			if workDir == "" {
-				workDir = "~/jasna-workspace"
+				workDir = config.DefaultNonColabWorkDir
 			}
 			return SSHConfigBundle{
 				Session:        nk.Raw,
@@ -50,7 +50,7 @@ func BuildSSHConfig(store *config.Store, rawSession string) SSHConfigBundle {
 			host := "<host>"
 			port := 22
 			user := "root"
-			workDir := "~/jasna-workspace"
+			workDir := config.DefaultNonColabWorkDir
 			keyPath := ""
 			if ok {
 				host = node.Host

@@ -38,7 +38,8 @@ private enum RemoteQuickDirStore {
         }
         return [
             QuickDirEntry(label: "/content", path: "/content"),
-            QuickDirEntry(label: "/content/jasna-inputs", path: "/content/jasna-inputs"),
+            QuickDirEntry(label: "/content/inputs", path: "/content/inputs"),
+            QuickDirEntry(label: "/content/outputs", path: "/content/outputs"),
             QuickDirEntry(label: "Google Drive", path: "/content/drive/MyDrive"),
             QuickDirEntry(label: "根目录 /", path: "/")
         ]

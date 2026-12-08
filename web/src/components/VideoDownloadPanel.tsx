@@ -42,7 +42,7 @@ interface VideoDownloadPanelProps {
 
 const DEFAULT_PRESET_DIRS = [
   '~/jasna-work/inputs',
-  '/content/jasna-inputs',
+  '/content/inputs',
   '/content/videos',
   '/content/drive/MyDrive/Jasna/input',
 ];
@@ -437,7 +437,7 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
   const confirm = useConfirm();
 
   const [rawURLs, setRawURLs] = useState('');
-  const [targetDir, setTargetDir] = useState(defaultDir || '/content/jasna-inputs');
+  const [targetDir, setTargetDir] = useState(defaultDir || '/content/inputs');
   const presetDirs = useMemo(() => {
     const set = new Set<string>();
     if (defaultDir?.trim()) set.add(defaultDir.trim());
@@ -831,7 +831,7 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
               <input
                 value={targetDir}
                 onChange={(e) => setTargetDir(e.target.value)}
-                placeholder="/content/jasna-inputs"
+                placeholder="/content/inputs"
                 required
                 className="flex-1 min-w-0 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono text-xs"
               />

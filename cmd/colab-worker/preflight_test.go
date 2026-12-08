@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -155,5 +157,34 @@ func TestBuildWeightsPreflightCheck(t *testing.T) {
 	}, true)
 	if chkNone.Status != "warn" || !strings.Contains(chkNone.Summary, "未激活状态单独预下载") {
 		t.Fatalf("expected warn mentioning unactivated pre-download, got %+v", chkNone)
+	}
+}
+
+func TestEnsureDirReadyAndCheckDirWritable(t *testing.T) {
+	tmp := t.TempDir()
+	nested := filepath.Join(tmp, "a", "b", "outputs")
+	created, err := ensureDirReady(nested, 0o755)
+	if err != nil || created != nested {
+		t.Fatalf("ensureDirReady(%q) failed: created=%q err=%v", nested, created, err)
+	}
+	if !dirExists(nested) || !checkDirWritable(nested) {
+		t.Fatalf("expected %q to exist and be writable", nested)
+	}
+
+	regularFile := filepath.Join(tmp, "not_a_dir")
+	if err := os.WriteFile(regularFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureDirReady(regularFile, 0o755); err == nil {
+		t.Fatalf("expected ensureDirReady to reject regular file %q", regularFile)
+	}
+	if checkDirWritable(regularFile) {
+		t.Fatalf("expected checkDirWritable(%q) to return false for regular file", regularFile)
+	}
+	if _, err := ensureDirReady("/content/drive/MyDrive/Jasna/output", 0o755); err == nil {
+		t.Fatalf("expected unmounted /content/drive subpath creation to be rejected")
+	}
+	if checkDirWritable("/content/drive/MyDrive/Jasna/output") {
+		t.Fatalf("expected checkDirWritable on unmounted /content/drive subpath to return false")
 	}
 }

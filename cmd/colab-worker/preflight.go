@@ -21,6 +21,10 @@ const preflightSentinel = "__JASNA_PREFLIGHT__"
 type PreflightRequest struct {
 	JasnaRoot     string `json:"jasna_root,omitempty"`
 	WorkDir       string `json:"work_dir,omitempty"`
+	DownloadDir   string `json:"download_dir,omitempty"`
+	OutputDir     string `json:"output_dir,omitempty"`
+	LocalCopyDir  string `json:"local_copy_dir,omitempty"`
+	DriveMountDir string `json:"drive_mount_dir,omitempty"`
 	UploadMode    string `json:"upload_mode,omitempty"`
 	Model         string `json:"model,omitempty"`
 	LTXFast       bool   `json:"ltx_fast,omitempty"`
@@ -531,7 +535,17 @@ func existingWritableAnchor(targetPath string) string {
 }
 
 func checkDirWritable(targetPath string) bool {
-	anchor := existingWritableAnchor(targetPath)
+	expanded := expandHomeTilde(targetPath)
+	if expanded == "" {
+		return false
+	}
+	if isDriveMountSubpath(expanded) && !isGoogleDriveMounted() {
+		return false
+	}
+	if st, err := os.Stat(expanded); err == nil && !st.IsDir() {
+		return false
+	}
+	anchor := existingWritableAnchor(expanded)
 	f, err := os.CreateTemp(anchor, ".jasna-perm-*")
 	if err != nil {
 		return false
@@ -617,6 +631,14 @@ func cmdPreflight() error {
 	}
 	jasnaWritable := checkDirWritable(jasnaRoot)
 	workWritable := checkDirWritable(workDir)
+	for _, cfgDir := range []string{workDir, req.DownloadDir, req.OutputDir, req.LocalCopyDir} {
+		if strings.TrimSpace(cfgDir) != "" && checkDirWritable(cfgDir) {
+			_, _ = ensureDirReady(cfgDir, 0o755)
+		}
+	}
+	if strings.TrimSpace(req.DriveMountDir) != "" && isGoogleDriveMounted() && checkDirWritable(req.DriveMountDir) {
+		_, _ = ensureDirReady(req.DriveMountDir, 0o755)
+	}
 
 	jasnaInstalled := isExecFile(filepath.Join(jasnaRoot, "current", "jasna"))
 	jasnaVer := ""

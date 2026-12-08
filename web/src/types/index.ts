@@ -1042,6 +1042,7 @@ export interface AppConfig {
   auto_refresh_sec: number;
   language: string;
   telegram: TelegramConfig;
+  jasna?: JasnaConfig;
   local_node?: LocalNodeConfig;
   ssh_nodes?: SSHNodeConfig[];
 }

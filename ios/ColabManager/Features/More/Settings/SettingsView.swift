@@ -81,6 +81,7 @@ struct SettingsView: View {
                 case .app:
                     localPreferencesSection
                     proxySection
+                    jasnaDefaultPathsSection
                     telegramSection
                 case .ssh:
                     sshKeysSection
@@ -198,6 +199,55 @@ struct SettingsView: View {
                 Text("用于 Telegram 推送与 Colab 通信；私有 SSH / 本机节点可在各自编辑页单独覆盖出口代理。")
             }
         }
+    }
+
+    @ViewBuilder
+    private var jasnaDefaultPathsSection: some View {
+        if let cfg = Binding($draftConfig) {
+            let previewBase = cfg.wrappedValue.jasna.workDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "~/jasna-work"
+                : cfg.wrappedValue.jasna.workDir.trimmingCharacters(in: .whitespacesAndNewlines)
+            Section {
+                TextField("工作目录 work_dir（默认 ~/jasna-work）", text: cfg.jasna.workDir)
+                    .font(.callout.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("Jasna 目录 jasna_root（默认 /root/jasna-pipeline）", text: cfg.jasna.jasnaRoot)
+                    .font(.callout.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("下载/输入子目录 download_dir（默认 inputs）", text: cfg.jasna.downloadDir)
+                    .font(.callout.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("输出子目录 output_dir（默认 outputs）", text: cfg.jasna.outputDir)
+                    .font(.callout.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("归档子目录 local_copy_dir（默认 jasna-archive）", text: cfg.jasna.localCopyDir)
+                    .font(.callout.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            } header: {
+                Text("默认文件路径配置")
+            } footer: {
+                Text("作为节点与批量部署的默认路径基准。相对子目录自动拼接到 work_dir 下（本机/SSH: \(previewResolvedPath(base: previewBase, val: cfg.wrappedValue.jasna.outputDir, fallback: "outputs")) · Colab: \(previewResolvedPath(base: "/content", val: cfg.wrappedValue.jasna.outputDir, fallback: "outputs"))）。")
+            }
+        }
+    }
+
+    private func previewResolvedPath(base: String, val: String, fallback: String) -> String {
+        let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sub = trimmed.isEmpty ? fallback : trimmed
+        if sub == "~" || sub.hasPrefix("~/") || sub.hasPrefix("/") {
+            return sub
+        }
+        let b = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        if b == "~" {
+            return "~/\(sub)"
+        }
+        let stripped = b.hasSuffix("/") ? String(b.dropLast()) : b
+        return stripped.isEmpty ? sub : "\(stripped)/\(sub)"
     }
 
     @ViewBuilder

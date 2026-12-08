@@ -624,7 +624,18 @@ export const api = {
   },
 
   getSettings: () => request<SettingsResponse>('/api/settings'),
-  updateSettings: (cfg: AppConfig & { clear_telegram_token?: boolean }) =>
+  updateSettings: (
+    cfg: AppConfig & {
+      clear_telegram_token?: boolean;
+      jasna_defaults?: {
+        work_dir?: string;
+        jasna_root?: string;
+        download_dir?: string;
+        output_dir?: string;
+        local_copy_dir?: string;
+      };
+    }
+  ) =>
     request<{
       config: AppConfig;
       persisted: AppConfig;

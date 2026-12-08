@@ -25,6 +25,9 @@ func copyToDriveMount(src, dst string, logFn func(string)) error {
 		return err
 	}
 	total := info.Size()
+	if _, err := ensureDirReady(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
 	tmpDst := dst + ".part"
 
 	rf, err := os.Open(src)
@@ -368,21 +371,22 @@ func uploadOneFile(
 	// Validate destination readiness BEFORE any rename so failed preconditions never alter local filenames.
 	switch mode {
 	case "drive_mount":
-		if !isMountPoint("/content/drive") && !dirExists("/content/drive/MyDrive") {
+		if !isGoogleDriveMounted() {
 			return "", errors.New("/content/drive 未挂载，无法拷贝到 Google Drive")
 		}
 		if driveDest == "" {
 			driveDest = "/content/drive/MyDrive/Jasna/output"
 		}
-		if err := os.MkdirAll(driveDest, 0o755); err != nil {
+		var err error
+		if driveDest, err = ensureDirReady(driveDest, 0o755); err != nil {
 			return "", err
 		}
 	case "local_dir":
-		driveDest = expandHomeTilde(driveDest)
 		if strings.TrimSpace(driveDest) == "" {
 			return "", errors.New("未指定本地归档拷贝目录 (local_copy_dir)")
 		}
-		if err := os.MkdirAll(driveDest, 0o755); err != nil {
+		var err error
+		if driveDest, err = ensureDirReady(driveDest, 0o755); err != nil {
 			return "", err
 		}
 	default:
@@ -452,6 +456,9 @@ func uploadOneFile(
 }
 
 func copySimpleFile(src, dst string) error {
+	if _, err := ensureDirReady(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
 	rf, err := os.Open(src)
 	if err != nil {
 		return err

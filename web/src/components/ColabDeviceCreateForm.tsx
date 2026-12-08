@@ -117,6 +117,7 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
   const enabledAccounts = accounts.filter((a) => a.enabled);
   const selectableAccounts = readyAccounts.length > 0 ? readyAccounts : enabledAccounts;
   const preset = getHardwarePreset(values.hardware);
+  const defaultNamePrefix = (preset.gpu || preset.tpu || 'cpu').toLowerCase();
   const selectedAccount = accounts.find((a) => a.id === values.accountId);
   const matchedAccountUsage = usage?.accounts?.find((item) => item.account_id === values.accountId);
   const effectiveBalance =
@@ -230,13 +231,16 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
 
       <div>
         <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-          设备会话名称 <span className="font-normal text-slate-400">(建议指定，留空自动生成)</span>
+          设备会话名称{' '}
+          <span className="font-normal text-slate-400">
+            (可选，留空默认 {defaultNamePrefix}-xxx)
+          </span>
         </label>
         <input
           type="text"
           value={values.name}
           onChange={(e) => onChange((prev) => ({ ...prev, name: e.target.value }))}
-          placeholder="例如：jasna-t4、gpu-01"
+          placeholder={`例如：${defaultNamePrefix}-01（留空自动生成 ${defaultNamePrefix}-xxx）`}
           disabled={submitting}
           className={INPUT_CLASS}
         />

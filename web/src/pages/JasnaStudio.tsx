@@ -49,6 +49,7 @@ import type {
   HealthInfo,
   ManagedTask,
   TaskPoolSnapshot,
+  JasnaConfig,
   JasnaConfigResponse,
   JasnaOverview,
   JasnaStreamMode,
@@ -4356,6 +4357,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           key={session}
           session={session}
           sessionExists={sessionExists}
+          globalConfig={cfgMeta?.config}
           initialSessionConfig={sessionCfgMeta?.session === session ? sessionCfgMeta : null}
           supportsDriveMount={supportsDriveMount}
           env={overview?.env}
@@ -4675,9 +4677,26 @@ function buildDriveMountFullPath(subpath: string): string {
   return `${DRIVE_MOUNT_ROOT}/${segments.join('/')}`;
 }
 
+function joinPreviewWorkDir(workBase: string, subdir: string): string {
+  const base = (workBase || '').trim().replace(/\/+$/, '');
+  if (!base) return subdir;
+  return base === '~' ? `~/${subdir}` : `${base}/${subdir}`;
+}
+
+function resolveGlobalPathUnderWorkDir(
+  workBase: string,
+  rawGlobal: string | undefined,
+  fallbackSubdir: string
+): string {
+  const val = (rawGlobal || '').trim() || fallbackSubdir;
+  if (val === '~' || val.startsWith('~/') || val.startsWith('/')) return val;
+  return joinPreviewWorkDir(workBase, val);
+}
+
 interface JasnaConfigModalProps {
   session: string;
   sessionExists: boolean;
+  globalConfig?: JasnaConfig | null;
   initialSessionConfig?: SessionJasnaConfigResponse | null;
   supportsDriveMount?: boolean;
   env?: JasnaOverview['env'];
@@ -4693,6 +4712,7 @@ interface JasnaConfigModalProps {
 const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   session,
   sessionExists,
+  globalConfig = null,
   initialSessionConfig = null,
   supportsDriveMount = true,
   env,
@@ -4705,30 +4725,63 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   onSaved,
 }) => {
   const { pushToast } = useToast();
+  const [globalCfg, setGlobalCfg] = useState<JasnaConfig | null>(globalConfig ?? null);
   const [nodeCfg, setNodeCfg] = useState<SessionJasnaConfigResponse | null>(initialSessionConfig);
   const [loadingNodeCfg, setLoadingNodeCfg] = useState(!initialSessionConfig);
   const [loadError, setLoadError] = useState('');
 
-  const [workDir, setWorkDir] = useState(initialSessionConfig?.config.work_dir || '');
-  const [jasnaRoot, setJasnaRoot] = useState(initialSessionConfig?.config.jasna_root || '');
-  const [downloadDir, setDownloadDir] = useState(initialSessionConfig?.config.download_dir || '');
-  const [outputDir, setOutputDir] = useState(initialSessionConfig?.config.output_dir || '');
+  const [workDir, setWorkDir] = useState(
+    initialSessionConfig?.config.work_dir || initialSessionConfig?.effective.work_dir || ''
+  );
+  const [jasnaRoot, setJasnaRoot] = useState(
+    initialSessionConfig?.config.jasna_root || initialSessionConfig?.effective.jasna_root || ''
+  );
+  const [downloadDir, setDownloadDir] = useState(
+    initialSessionConfig?.config.download_dir || initialSessionConfig?.effective.download_dir || ''
+  );
+  const [outputDir, setOutputDir] = useState(
+    initialSessionConfig?.config.output_dir || initialSessionConfig?.effective.output_dir || ''
+  );
+  const [workDirCustom, setWorkDirCustom] = useState(Boolean(initialSessionConfig?.config.work_dir));
+  const [jasnaRootCustom, setJasnaRootCustom] = useState(Boolean(initialSessionConfig?.config.jasna_root));
+  const [downloadDirCustom, setDownloadDirCustom] = useState(Boolean(initialSessionConfig?.config.download_dir));
+  const [outputDirCustom, setOutputDirCustom] = useState(Boolean(initialSessionConfig?.config.output_dir));
   const [releaseVersion, setReleaseVersion] = useState(initialSessionConfig?.config.release_version || '');
   const [maxConcurrent, setMaxConcurrent] = useState<number>(initialSessionConfig?.config.max_concurrent ?? 0);
   const [gpuIndex, setGpuIndex] = useState(initialSessionConfig?.config.gpu_index || '');
   const [uploadMode, setUploadMode] = useState(initialSessionConfig?.config.upload_mode || '');
-  const [localCopyDir, setLocalCopyDir] = useState(initialSessionConfig?.config.local_copy_dir || '');
+  const [localCopyDir, setLocalCopyDir] = useState(
+    initialSessionConfig?.config.local_copy_dir || initialSessionConfig?.effective.local_copy_dir || ''
+  );
+  const [localCopyDirCustom, setLocalCopyDirCustom] = useState(
+    Boolean(initialSessionConfig?.config.local_copy_dir)
+  );
   const [uploadSuffixOverridden, setUploadSuffixOverridden] = useState(
     Boolean(initialSessionConfig?.config.upload_suffix_overridden)
   );
   const [uploadSuffix, setUploadSuffix] = useState(initialSessionConfig?.config.upload_suffix || '');
-  const [driveDest, setDriveDest] = useState(initialSessionConfig?.config.drive_dest || '');
+  const [driveDest, setDriveDest] = useState(
+    initialSessionConfig?.config.drive_dest || initialSessionConfig?.effective.drive_dest || ''
+  );
+  const [driveDestCustom, setDriveDestCustom] = useState(Boolean(initialSessionConfig?.config.drive_dest));
   const [driveMountSubpath, setDriveMountSubpath] = useState(
     initialSessionConfig?.supports_drive_mount
-      ? extractDriveMountSubpath(initialSessionConfig?.config.drive_mount_dir || '')
+      ? extractDriveMountSubpath(
+          initialSessionConfig?.config.drive_mount_dir ||
+            initialSessionConfig?.effective.drive_mount_dir ||
+            ''
+        )
       : ''
   );
-  const [driveChunkSize, setDriveChunkSize] = useState(initialSessionConfig?.config.drive_chunk_size || '');
+  const [driveMountSubpathCustom, setDriveMountSubpathCustom] = useState(
+    Boolean(initialSessionConfig?.config.drive_mount_dir)
+  );
+  const [driveChunkSize, setDriveChunkSize] = useState(
+    initialSessionConfig?.config.drive_chunk_size || initialSessionConfig?.effective.drive_chunk_size || ''
+  );
+  const [driveChunkSizeCustom, setDriveChunkSizeCustom] = useState(
+    Boolean(initialSessionConfig?.config.drive_chunk_size)
+  );
   const [driveTransfers, setDriveTransfers] = useState<number>(initialSessionConfig?.config.drive_transfers ?? 0);
 
   const [rcloneConfigText, setRcloneConfigText] = useState('');
@@ -4787,20 +4840,32 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
 
   const applyResponseToForm = useCallback((res: SessionJasnaConfigResponse) => {
     setNodeCfg(res);
-    setWorkDir(res.config.work_dir || '');
-    setJasnaRoot(res.config.jasna_root || '');
-    setDownloadDir(res.config.download_dir || '');
-    setOutputDir(res.config.output_dir || '');
+    setWorkDir(res.config.work_dir || res.effective.work_dir || '');
+    setWorkDirCustom(Boolean(res.config.work_dir));
+    setJasnaRoot(res.config.jasna_root || res.effective.jasna_root || '');
+    setJasnaRootCustom(Boolean(res.config.jasna_root));
+    setDownloadDir(res.config.download_dir || res.effective.download_dir || '');
+    setDownloadDirCustom(Boolean(res.config.download_dir));
+    setOutputDir(res.config.output_dir || res.effective.output_dir || '');
+    setOutputDirCustom(Boolean(res.config.output_dir));
     setReleaseVersion(res.config.release_version || '');
     setMaxConcurrent(res.config.max_concurrent ?? 0);
     setGpuIndex(res.config.gpu_index || '');
     setUploadMode(res.config.upload_mode || '');
-    setLocalCopyDir(res.config.local_copy_dir || '');
+    setLocalCopyDir(res.config.local_copy_dir || res.effective.local_copy_dir || '');
+    setLocalCopyDirCustom(Boolean(res.config.local_copy_dir));
     setUploadSuffixOverridden(Boolean(res.config.upload_suffix_overridden));
     setUploadSuffix(res.config.upload_suffix || '');
-    setDriveDest(res.config.drive_dest || '');
-    setDriveMountSubpath(res.supports_drive_mount ? extractDriveMountSubpath(res.config.drive_mount_dir || '') : '');
-    setDriveChunkSize(res.config.drive_chunk_size || '');
+    setDriveDest(res.config.drive_dest || res.effective.drive_dest || '');
+    setDriveDestCustom(Boolean(res.config.drive_dest));
+    setDriveMountSubpath(
+      res.supports_drive_mount
+        ? extractDriveMountSubpath(res.config.drive_mount_dir || res.effective.drive_mount_dir || '')
+        : ''
+    );
+    setDriveMountSubpathCustom(Boolean(res.config.drive_mount_dir));
+    setDriveChunkSize(res.config.drive_chunk_size || res.effective.drive_chunk_size || '');
+    setDriveChunkSizeCustom(Boolean(res.config.drive_chunk_size));
     setDriveTransfers(res.config.drive_transfers ?? 0);
   }, []);
 
@@ -4808,7 +4873,13 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     setLoadingNodeCfg(true);
     setLoadError('');
     try {
-      const res = await api.getSessionJasnaConfig(session);
+      const [res, gRes] = await Promise.all([
+        api.getSessionJasnaConfig(session),
+        api.getJasnaConfig().catch(() => null),
+      ]);
+      if (gRes?.config) {
+        setGlobalCfg(gRes.config);
+      }
       applyResponseToForm(res);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
@@ -4824,6 +4895,23 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
   const effectiveSupportsDriveMount = nodeCfg ? nodeCfg.supports_drive_mount : supportsDriveMount;
   const effectiveSupportsGPUIndex = nodeCfg ? nodeCfg.supports_gpu_index : false;
   const effectiveSupportsWorkDir = nodeCfg ? nodeCfg.supports_work_dir : false;
+  const sysDefaultWorkDir = effectiveSupportsWorkDir
+    ? globalCfg?.work_dir?.trim() || '~/jasna-work'
+    : '/content';
+  const sysDefaultJasnaRoot = globalCfg?.jasna_root?.trim() || '/root/jasna-pipeline';
+  const activeWorkDirBase = effectiveSupportsWorkDir
+    ? (workDirCustom ? workDir.trim() : workDir.trim() || sysDefaultWorkDir) || sysDefaultWorkDir
+    : '/content';
+  const sysDefaultDownloadDir = (base: string) =>
+    resolveGlobalPathUnderWorkDir(base, globalCfg?.download_dir, 'inputs');
+  const sysDefaultOutputDir = (base: string) =>
+    resolveGlobalPathUnderWorkDir(base, globalCfg?.output_dir, 'outputs');
+  const sysDefaultLocalCopyDir = (base: string) =>
+    resolveGlobalPathUnderWorkDir(base, globalCfg?.local_copy_dir, 'jasna-archive');
+  const sysDefaultDriveDest = globalCfg?.drive_dest?.trim() || 'gdrive:Jasna/output';
+  const sysDefaultDriveMountSubpath =
+    extractDriveMountSubpath(globalCfg?.drive_mount_dir || '') || '/MyDrive/Jasna/output';
+  const sysDefaultDriveChunkSize = globalCfg?.drive_chunk_size?.trim() || '64M';
   const rcloneInstalled = Boolean(env?.rclone_installed);
   const rcloneReady = Boolean(env?.rclone_configured);
   const rcloneConfiguredNow = Boolean(
@@ -4954,32 +5042,34 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
     const resolvedUploadMode = !effectiveSupportsDriveMount && uploadMode === 'drive_mount' ? '' : uploadMode;
     const effModeAfterSave = (resolvedUploadMode || nodeCfg.effective.upload_mode || '').toLowerCase();
     const payload: SessionJasnaConfigUpdate = {
-      jasna_root: jasnaRoot.trim(),
-      download_dir: downloadDir.trim(),
-      output_dir: outputDir.trim(),
+      jasna_root: jasnaRootCustom ? jasnaRoot.trim() : '',
+      download_dir: downloadDirCustom ? downloadDir.trim() : '',
+      output_dir: outputDirCustom ? outputDir.trim() : '',
       release_version: releaseVersion.trim(),
       max_concurrent: maxConcurrent,
       upload_mode: resolvedUploadMode,
-      local_copy_dir:
-        localCopyDir.trim() ||
-        (effModeAfterSave === 'local_dir' && !nodeCfg.effective.local_copy_dir ? '~/jasna-archive' : ''),
-      drive_dest: driveDest.trim(),
-      drive_chunk_size: driveChunkSize.trim(),
+      local_copy_dir: localCopyDirCustom ? localCopyDir.trim() : '',
+      drive_dest: driveDestCustom ? driveDest.trim() : '',
+      drive_chunk_size: driveChunkSizeCustom ? driveChunkSize.trim() : '',
       drive_transfers: driveTransfers,
       rclone_config: effModeAfterSave === 'rclone' && rcloneConfigDirty ? rcloneConfigText : '',
       clear_rclone_config: clearRclone,
     };
     if (effectiveSupportsWorkDir) {
-      payload.work_dir = workDir.trim();
+      payload.work_dir = workDirCustom ? workDir.trim() : '';
     }
     if (effectiveSupportsGPUIndex) {
       payload.gpu_index = gpuIndex.trim();
     }
     if (effectiveSupportsDriveMount) {
-      if (driveMountSubpath.trim() !== '' && buildDriveMountFullPath(driveMountSubpath) === '') {
+      if (
+        driveMountSubpathCustom &&
+        driveMountSubpath.trim() !== '' &&
+        buildDriveMountFullPath(driveMountSubpath) === ''
+      ) {
         throw new Error('Drive 挂载盘扩展目录格式无效（禁止包含 .. 路径）');
       }
-      payload.drive_mount_dir = buildDriveMountFullPath(driveMountSubpath);
+      payload.drive_mount_dir = driveMountSubpathCustom ? buildDriveMountFullPath(driveMountSubpath) : '';
     }
     if (uploadSuffixOverridden) {
       payload.upload_suffix = uploadSuffix.trim();
@@ -5287,95 +5377,190 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-semibold text-sm">Jasna 环境与文件路径</div>
-                  <span className="text-[11px] text-slate-500">支持 / 绝对路径或 ~/ 用户目录路径；留空则沿用默认配置</span>
+                  <span className="text-[11px] text-slate-500">支持相对子目录（自动继承 work_dir）、/ 绝对路径或 ~/ 路径；留空沿用系统设置默认值</span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {effectiveSupportsWorkDir ? (
-                    <div>
-                      <label className="block font-semibold mb-1">节点工作目录 (work_dir)</label>
-                      <input
-                        value={workDir}
-                        onChange={(e) => setWorkDir(e.target.value)}
-                        placeholder={nodeCfg?.effective.work_dir || '~/jasna-work'}
-                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                      />
-                    </div>
-                  ) : (
-                    <div>
-                      <label className="block font-semibold mb-1">节点工作目录 (work_dir)</label>
-                      <div className="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-950/60 px-3 py-2 font-mono text-slate-500">
-                        /content（Colab 固定工作目录）
+                {(() => {
+                  const previewWorkDir = activeWorkDirBase;
+                  const handleWorkDirChange = (nextVal: string) => {
+                    const trimmed = nextVal.trim();
+                    const isCustom =
+                      trimmed !== '' &&
+                      (Boolean(nodeCfg?.config.work_dir) || trimmed !== sysDefaultWorkDir);
+                    setWorkDir(nextVal);
+                    setWorkDirCustom(isCustom);
+                    const nextBase = trimmed || sysDefaultWorkDir;
+                    if (!downloadDirCustom) {
+                      setDownloadDir(sysDefaultDownloadDir(nextBase));
+                    }
+                    if (!outputDirCustom) {
+                      setOutputDir(sysDefaultOutputDir(nextBase));
+                    }
+                    if (!localCopyDirCustom) {
+                      setLocalCopyDir(sysDefaultLocalCopyDir(nextBase));
+                    }
+                  };
+                  const renderPathBadge = (isCustom: boolean, onReset: () => void) =>
+                    isCustom ? (
+                      <button
+                        type="button"
+                        onClick={onReset}
+                        className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 cursor-pointer"
+                        title="点击恢复继承系统默认"
+                      >
+                        已自定义 · 恢复默认
+                      </button>
+                    ) : (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-500">
+                        默认
+                      </span>
+                    );
+                  const renderRelativePreview = (typed: string, isCustom: boolean) => {
+                    if (!isCustom) return null;
+                    const s = (typed || '').trim();
+                    if (!s || s === '~' || s.startsWith('~/') || s.startsWith('/')) return null;
+                    return (
+                      <div className="mt-1 text-[10px] font-mono text-sky-600 dark:text-sky-400">
+                        生效路径：{joinPreviewWorkDir(previewWorkDir, s)}
                       </div>
+                    );
+                  };
+                  return (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {effectiveSupportsWorkDir ? (
+                        <div>
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <label className="font-semibold">节点工作目录 (work_dir)</label>
+                            {renderPathBadge(workDirCustom, () => {
+                              setWorkDirCustom(false);
+                              setWorkDir(sysDefaultWorkDir);
+                              if (!downloadDirCustom) {
+                                setDownloadDir(sysDefaultDownloadDir(sysDefaultWorkDir));
+                              }
+                              if (!outputDirCustom) {
+                                setOutputDir(sysDefaultOutputDir(sysDefaultWorkDir));
+                              }
+                              if (!localCopyDirCustom) {
+                                setLocalCopyDir(sysDefaultLocalCopyDir(sysDefaultWorkDir));
+                              }
+                            })}
+                          </div>
+                          <input
+                            value={workDir}
+                            onChange={(e) => handleWorkDirChange(e.target.value)}
+                            placeholder={sysDefaultWorkDir}
+                            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                          />
+                        </div>
+                      ) : (
+                        <div>
+                          <label className="block font-semibold mb-1">节点工作目录 (work_dir)</label>
+                          <div className="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-950/60 px-3 py-2 font-mono text-slate-500">
+                            /content（Colab 固定工作目录）
+                          </div>
+                        </div>
+                      )}
+
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label className="font-semibold">Jasna 安装目录 (jasna_root)</label>
+                          {renderPathBadge(jasnaRootCustom, () => {
+                            setJasnaRootCustom(false);
+                            setJasnaRoot(sysDefaultJasnaRoot);
+                          })}
+                        </div>
+                        <input
+                          value={jasnaRoot}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setJasnaRoot(val);
+                            setJasnaRootCustom(val.trim() !== '');
+                          }}
+                          placeholder={sysDefaultJasnaRoot}
+                          className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label className="font-semibold">默认下载 / 输入目录 (download_dir)</label>
+                          {renderPathBadge(downloadDirCustom, () => {
+                            setDownloadDirCustom(false);
+                            setDownloadDir(sysDefaultDownloadDir(activeWorkDirBase));
+                          })}
+                        </div>
+                        <input
+                          value={downloadDir}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setDownloadDir(val);
+                            setDownloadDirCustom(val.trim() !== '');
+                          }}
+                          placeholder={sysDefaultDownloadDir(previewWorkDir)}
+                          className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                        />
+                        {renderRelativePreview(downloadDir, downloadDirCustom)}
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label className="font-semibold">默认输出目录 (output_dir)</label>
+                          {renderPathBadge(outputDirCustom, () => {
+                            setOutputDirCustom(false);
+                            setOutputDir(sysDefaultOutputDir(activeWorkDirBase));
+                          })}
+                        </div>
+                        <input
+                          value={outputDir}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setOutputDir(val);
+                            setOutputDirCustom(val.trim() !== '');
+                          }}
+                          placeholder={sysDefaultOutputDir(previewWorkDir)}
+                          className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                        />
+                        {renderRelativePreview(outputDir, outputDirCustom)}
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold mb-1">指定 Jasna 版本 (release_version)</label>
+                        <input
+                          value={releaseVersion}
+                          onChange={(e) => setReleaseVersion(e.target.value)}
+                          placeholder={nodeCfg?.effective.release_version || '留空跟随全局或最新 Release，如 v2.3.0'}
+                          className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold mb-1">单节点手动并行上限 (max_concurrent)</label>
+                        <select
+                          value={maxConcurrent}
+                          onChange={(e) => setMaxConcurrent(Number(e.target.value))}
+                          className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
+                        >
+                          <option value={0}>跟随默认 / 自动 (当前生效：{nodeCfg?.effective.max_concurrent || 1})</option>
+                          <option value={1}>1 个并发槽位</option>
+                          <option value={2}>2 个并发槽位</option>
+                          <option value={3}>3 个并发槽位</option>
+                        </select>
+                      </div>
+
+                      {effectiveSupportsGPUIndex && (
+                        <div className="sm:col-span-2">
+                          <label className="block font-semibold mb-1">默认 CUDA GPU (gpu_index，仅当前节点生效)</label>
+                          <input
+                            value={gpuIndex}
+                            onChange={(e) => setGpuIndex(e.target.value)}
+                            placeholder="留空 = 自动挑选显存最充裕空闲卡；多卡可填 0 或 1"
+                            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
+                          />
+                        </div>
+                      )}
                     </div>
-                  )}
-
-                  <div>
-                    <label className="block font-semibold mb-1">Jasna 安装目录 (jasna_root)</label>
-                    <input
-                      value={jasnaRoot}
-                      onChange={(e) => setJasnaRoot(e.target.value)}
-                      placeholder={nodeCfg?.effective.jasna_root || '~/jasna-pipeline'}
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold mb-1">默认下载 / 输入目录 (download_dir)</label>
-                    <input
-                      value={downloadDir}
-                      onChange={(e) => setDownloadDir(e.target.value)}
-                      placeholder={nodeCfg?.effective.download_dir || '~/jasna-work/inputs'}
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold mb-1">默认输出目录 (output_dir)</label>
-                    <input
-                      value={outputDir}
-                      onChange={(e) => setOutputDir(e.target.value)}
-                      placeholder={nodeCfg?.effective.output_dir || '留空跟随任务默认输出目录'}
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold mb-1">指定 Jasna 版本 (release_version)</label>
-                    <input
-                      value={releaseVersion}
-                      onChange={(e) => setReleaseVersion(e.target.value)}
-                      placeholder={nodeCfg?.effective.release_version || '留空跟随全局或最新 Release，如 v2.3.0'}
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold mb-1">单节点手动并行上限 (max_concurrent)</label>
-                    <select
-                      value={maxConcurrent}
-                      onChange={(e) => setMaxConcurrent(Number(e.target.value))}
-                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
-                    >
-                      <option value={0}>跟随默认 / 自动 (当前生效：{nodeCfg?.effective.max_concurrent || 1})</option>
-                      <option value={1}>1 个并发槽位</option>
-                      <option value={2}>2 个并发槽位</option>
-                      <option value={3}>3 个并发槽位</option>
-                    </select>
-                  </div>
-
-                  {effectiveSupportsGPUIndex && (
-                    <div className="sm:col-span-2">
-                      <label className="block font-semibold mb-1">默认 CUDA GPU (gpu_index，仅当前节点生效)</label>
-                      <input
-                        value={gpuIndex}
-                        onChange={(e) => setGpuIndex(e.target.value)}
-                        placeholder="留空 = 自动挑选显存最充裕空闲卡；多卡可填 0 或 1"
-                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
-                      />
-                    </div>
-                  )}
-                </div>
+                  );
+                })()}
               </div>
 
               {/* Section 2: Upload & Output Suffix */}
@@ -5483,23 +5668,48 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
 
                   {effectiveUploadMode === 'local_dir' && (
                     <div className="sm:col-span-2 space-y-1.5">
-                      <label className="block font-semibold">本地归档目录 (local_copy_dir)</label>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="font-semibold">本地归档目录 (local_copy_dir)</label>
+                        {localCopyDirCustom ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLocalCopyDirCustom(false);
+                              setLocalCopyDir(sysDefaultLocalCopyDir(activeWorkDirBase));
+                            }}
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 cursor-pointer"
+                          >
+                            已自定义 · 恢复默认
+                          </button>
+                        ) : (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-500">
+                            默认
+                          </span>
+                        )}
+                      </div>
                       <input
                         value={localCopyDir}
-                        onChange={(e) => setLocalCopyDir(e.target.value)}
-                        placeholder={nodeCfg?.effective.local_copy_dir || '~/jasna-archive'}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setLocalCopyDir(val);
+                          setLocalCopyDirCustom(val.trim() !== '');
+                        }}
+                        placeholder={nodeCfg?.effective.local_copy_dir || 'jasna-archive'}
                         className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono"
                       />
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                         <span className="text-slate-500">常用预设：</span>
                         {(effectiveSupportsDriveMount
-                          ? ['/content/jasna-archive', '~/jasna-archive']
-                          : ['~/jasna-archive']
+                          ? ['/content/jasna-archive', 'jasna-archive']
+                          : ['jasna-archive', '~/jasna-work/jasna-archive']
                         ).map((preset) => (
                           <button
                             key={preset}
                             type="button"
-                            onClick={() => setLocalCopyDir(preset)}
+                            onClick={() => {
+                              setLocalCopyDir(preset);
+                              setLocalCopyDirCustom(true);
+                            }}
                             className={`px-2 py-0.5 rounded-md font-mono border cursor-pointer ${
                               localCopyDir.trim() === preset
                                 ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
@@ -5588,7 +5798,25 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                         <div className="font-semibold">远端目标路径与传输参数</div>
 
                         <div className="space-y-1.5">
-                          <label className="block font-semibold">Google Drive 目标路径 (选择远端 + 目录)</label>
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="font-semibold">Google Drive 目标路径 (选择远端 + 目录)</label>
+                            {driveDestCustom ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDriveDestCustom(false);
+                                  setDriveDest(sysDefaultDriveDest);
+                                }}
+                                className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 cursor-pointer"
+                              >
+                                已自定义 · 恢复默认
+                              </button>
+                            ) : (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-500">
+                                默认
+                              </span>
+                            )}
+                          </div>
                           <div className="flex flex-col sm:flex-row gap-2">
                             <select
                               value={activeRcloneRemote}
@@ -5596,6 +5824,7 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                                 const nextRemote = e.target.value;
                                 const sub = parsedRcloneDest.subpath || activeRcloneSubpathPlaceholder;
                                 setDriveDest(joinRcloneDest(nextRemote, sub));
+                                setDriveDestCustom(true);
                               }}
                               className="sm:w-44 shrink-0 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono"
                             >
@@ -5611,8 +5840,10 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                                 const nextSub = e.target.value;
                                 if (nextSub.trim() === '' && !parsedRcloneDest.remote) {
                                   setDriveDest('');
+                                  setDriveDestCustom(false);
                                 } else {
                                   setDriveDest(joinRcloneDest(activeRcloneRemote, nextSub));
+                                  setDriveDestCustom(true);
                                 }
                               }}
                               placeholder={`子目录，留空默认 ${activeRcloneSubpathPlaceholder}`}
@@ -5625,7 +5856,10 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                               <button
                                 key={preset}
                                 type="button"
-                                onClick={() => setDriveDest(joinRcloneDest(activeRcloneRemote || 'gdrive', preset))}
+                                onClick={() => {
+                                  setDriveDest(joinRcloneDest(activeRcloneRemote || 'gdrive', preset));
+                                  setDriveDestCustom(true);
+                                }}
                                 className={`px-2 py-0.5 rounded-md font-mono border cursor-pointer ${
                                   parsedRcloneDest.subpath === preset
                                     ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
@@ -5643,10 +5877,32 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
-                            <label className="block font-semibold mb-1">rclone 分块大小 (drive_chunk_size)</label>
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <label className="font-semibold">rclone 分块大小 (drive_chunk_size)</label>
+                              {driveChunkSizeCustom ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDriveChunkSizeCustom(false);
+                                    setDriveChunkSize(sysDefaultDriveChunkSize);
+                                  }}
+                                  className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 cursor-pointer"
+                                >
+                                  已自定义 · 恢复默认
+                                </button>
+                              ) : (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-500">
+                                  默认
+                                </span>
+                              )}
+                            </div>
                             <input
                               value={driveChunkSize}
-                              onChange={(e) => setDriveChunkSize(e.target.value)}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setDriveChunkSize(val);
+                                setDriveChunkSizeCustom(val.trim() !== '');
+                              }}
                               placeholder={nodeCfg?.effective.drive_chunk_size || '64M'}
                               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono"
                             />
@@ -5713,30 +5969,50 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                     </div>
                   ) : (
                     <>
-                      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 space-y-2">
-                        <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 flex items-center justify-between gap-2">
+                        <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 truncate min-w-0">
                           /content/drive 挂载盘直连挂载已就绪
                         </div>
-                        <div className="flex flex-wrap items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setActiveWizard('drive_mount')}
-                            className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium cursor-pointer shrink-0"
-                          >
-                            查看 / 重新挂载
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveWizard('drive_mount')}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          查看 / 重新挂载
+                        </button>
                       </div>
 
                       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2">
-                        <label className="block font-semibold">挂载盘扩展输出目录（固定根路径 {DRIVE_MOUNT_ROOT}）</label>
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="font-semibold">挂载盘扩展输出目录（固定根路径 {DRIVE_MOUNT_ROOT}）</label>
+                          {driveMountSubpathCustom ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDriveMountSubpathCustom(false);
+                                setDriveMountSubpath(sysDefaultDriveMountSubpath);
+                              }}
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 cursor-pointer"
+                            >
+                              已自定义 · 恢复默认
+                            </button>
+                          ) : (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-500">
+                              默认
+                            </span>
+                          )}
+                        </div>
                         <div className="flex items-stretch rounded-xl border border-slate-300 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-950">
                           <span className="inline-flex items-center px-3 py-2 bg-slate-100 dark:bg-slate-800/90 text-slate-600 dark:text-slate-300 font-mono border-r border-slate-300 dark:border-slate-700 select-none shrink-0">
                             {DRIVE_MOUNT_ROOT}
                           </span>
                           <input
                             value={driveMountSubpath}
-                            onChange={(e) => setDriveMountSubpath(e.target.value)}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setDriveMountSubpath(val);
+                              setDriveMountSubpathCustom(val.trim() !== '');
+                            }}
                             placeholder={effectiveDriveMountSubpath || '/MyDrive/Jasna/output'}
                             className="flex-1 min-w-0 bg-transparent px-3 py-2 font-mono outline-none"
                           />
@@ -5747,7 +6023,10 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                             <button
                               key={preset}
                               type="button"
-                              onClick={() => setDriveMountSubpath(preset)}
+                              onClick={() => {
+                                setDriveMountSubpath(preset);
+                                setDriveMountSubpathCustom(true);
+                              }}
                               className={`px-2 py-0.5 rounded-md font-mono border cursor-pointer ${
                                 driveMountSubpath.trim() === preset
                                   ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'

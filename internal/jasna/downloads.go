@@ -53,7 +53,7 @@ func ResolveDownloadItems(req *SubmitDownloadRequest) ([]DownloadItemStatus, err
 
 	dir := strings.TrimSpace(req.TargetDir)
 	if dir == "" {
-		dir = "/content/jasna-inputs"
+		dir = path.Join(config.DefaultColabWorkDir, config.DefaultDownloadSubdir)
 	}
 	dir = strings.ReplaceAll(dir, "\\", "/")
 	isTilde := dir == "~" || strings.HasPrefix(dir, "~/")
@@ -212,6 +212,22 @@ func (m *Manager) SubmitDownloadBatchWithMeta(ctx context.Context, session strin
 	if err := m.requireOnlineSession(session); err != nil {
 		return nil, err
 	}
+	rawTarget := strings.TrimSpace(req.TargetDir)
+	if rawTarget == "" {
+		workDir, _, dlDir, _ := m.sessionNodePaths(session)
+		if strings.TrimSpace(dlDir) != "" {
+			req.TargetDir = dlDir
+		} else if strings.TrimSpace(workDir) != "" {
+			req.TargetDir = path.Join(strings.TrimRight(workDir, "/"), config.DefaultDownloadSubdir)
+		}
+	} else if !strings.HasPrefix(rawTarget, "/") && rawTarget != "~" && !strings.HasPrefix(rawTarget, "~/") {
+		if rel := config.CleanOptionalSubdirOrUnixDir(rawTarget); rel != "" {
+			workDir, _, _, _ := m.sessionNodePaths(session)
+			if strings.TrimSpace(workDir) != "" {
+				req.TargetDir = config.JoinWorkSubdir(workDir, rel)
+			}
+		}
+	}
 	items, err := ResolveDownloadItems(&req)
 	if err != nil {
 		return nil, err
@@ -290,7 +306,6 @@ func (m *Manager) SubmitDownloadBatchWithMeta(ctx context.Context, session strin
 
 	if m.store != nil {
 		_, _ = m.store.Update(func(c *config.AppConfig) {
-			c.Jasna.DownloadDir = req.TargetDir
 			c.Jasna.DownloadConcurrency = req.Concurrency
 		})
 	}

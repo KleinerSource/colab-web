@@ -108,8 +108,9 @@ func TestRegistryListsSSHNodesWithoutColab(t *testing.T) {
 	if item.Capabilities == nil || item.Capabilities.HasRuntimeLimit || !item.Capabilities.SupportsMultiGPU {
 		t.Fatalf("unexpected ssh node capabilities: %+v", item.Capabilities)
 	}
-	if item.WorkDir != "/data/jasna" || item.JasnaRoot != "/home/jasna/jasna-pipeline" {
-		t.Fatalf("unexpected resolved paths: work_dir=%q jasna_root=%q", item.WorkDir, item.JasnaRoot)
+	if item.WorkDir != "/data/jasna" || item.JasnaRoot != "/root/jasna-pipeline" ||
+		item.DownloadDir != "/data/jasna/inputs" || item.OutputDir != "/data/jasna/outputs" {
+		t.Fatalf("unexpected resolved paths: work_dir=%q jasna_root=%q download_dir=%q output_dir=%q", item.WorkDir, item.JasnaRoot, item.DownloadDir, item.OutputDir)
 	}
 
 	// Filtering by colab when disabled returns empty list.
@@ -258,7 +259,7 @@ func TestResolveNodePathsAndHomeExpandsTildeForColab(t *testing.T) {
 	if _, err := store.Update(func(c *config.AppConfig) {
 		c.Jasna.JasnaRoot = "~/jasna-pipeline"
 		c.Jasna.DownloadDir = "~/jasna-inputs"
-		c.Jasna.OutputDir = "~/jasna-work/outputs"
+		c.Jasna.OutputDir = "~/custom-work/outputs"
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +285,7 @@ func TestResolveNodePathsAndHomeExpandsTildeForColab(t *testing.T) {
 	}
 
 	wd, jr, dl, od := reg.ResolveNodePathsFull("acc_a::T4-1")
-	if wd != "/content" || jr != "/root/jasna-pipeline" || dl != "/root/jasna-inputs" || od != "/root/jasna-work/outputs" {
+	if wd != "/content" || jr != "/root/jasna-pipeline" || dl != "/root/jasna-inputs" || od != "/root/custom-work/outputs" {
 		t.Fatalf("expected Colab tilde paths expanded under /root, got wd=%q jr=%q dl=%q od=%q", wd, jr, dl, od)
 	}
 }

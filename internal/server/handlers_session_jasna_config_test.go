@@ -328,4 +328,42 @@ func TestSessionJasnaConfigEndpoints(t *testing.T) {
 			t.Fatalf("expected new Colab session acc_work::T4-2 not to inherit T4-1 or global rclone config, got resp=%+v eff=%+v", got2, effSession2)
 		}
 	}
+
+	// 4. Relative subdirs resolve under node work_dir, while traversal subdirs return 400.
+	{
+		badSubReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/sessions/ssh::gpu_a/jasna/config", strings.NewReader(`{"download_dir":"../escape"}`))
+		badSubResp, err := client.Do(badSubReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = badSubResp.Body.Close()
+		if badSubResp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for ../escape download_dir, got %d", badSubResp.StatusCode)
+		}
+
+		subReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/sessions/ssh::gpu_a/jasna/config", strings.NewReader(`{
+			"work_dir": "/mnt/jasna-work",
+			"download_dir": "my-in",
+			"output_dir": "my-out",
+			"local_copy_dir": "my-archive"
+		}`))
+		subResp, err := client.Do(subReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var gotSub sessionJasnaConfigResponse
+		if err := json.NewDecoder(subResp.Body).Decode(&gotSub); err != nil {
+			t.Fatal(err)
+		}
+		_ = subResp.Body.Close()
+		if subResp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for relative subdirs, got %d", subResp.StatusCode)
+		}
+		if gotSub.Effective.WorkDir != "/mnt/jasna-work" ||
+			gotSub.Effective.DownloadDir != "/mnt/jasna-work/my-in" ||
+			gotSub.Effective.OutputDir != "/mnt/jasna-work/my-out" ||
+			gotSub.Effective.LocalCopyDir != "/mnt/jasna-work/my-archive" {
+			t.Fatalf("unexpected resolved relative subdirs: %+v", gotSub.Effective)
+		}
+	}
 }

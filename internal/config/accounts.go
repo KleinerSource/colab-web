@@ -149,8 +149,14 @@ func normalizeColabJasnaOverride(raw *AccountJasnaOverride) *AccountJasnaOverrid
 	}
 	ov := cloneJasnaOverride(raw)
 	ov.JasnaRoot = cleanOptionalUnixDir(ov.JasnaRoot)
-	ov.DownloadDir = cleanOptionalUnixDir(ov.DownloadDir)
-	ov.OutputDir = cleanOptionalUnixDir(ov.OutputDir)
+	ov.DownloadDir = CleanOptionalSubdirOrUnixDir(ov.DownloadDir)
+	if isLegacyDefaultDownloadDir(ov.DownloadDir) {
+		ov.DownloadDir = ""
+	}
+	ov.OutputDir = CleanOptionalSubdirOrUnixDir(ov.OutputDir)
+	if isLegacyDefaultOutputDir(ov.OutputDir) {
+		ov.OutputDir = ""
+	}
 	ov.ReleaseVersion = strings.TrimSpace(ov.ReleaseVersion)
 	if ov.MaxConcurrent < 0 {
 		ov.MaxConcurrent = 0
@@ -158,7 +164,10 @@ func normalizeColabJasnaOverride(raw *AccountJasnaOverride) *AccountJasnaOverrid
 		ov.MaxConcurrent = 3
 	}
 	ov.UploadMode = normalizeUploadMode(ov.UploadMode, true)
-	ov.LocalCopyDir = strings.TrimSpace(ov.LocalCopyDir)
+	ov.LocalCopyDir = CleanOptionalSubdirOrUnixDir(ov.LocalCopyDir)
+	if isLegacyDefaultArchiveDir(ov.LocalCopyDir) {
+		ov.LocalCopyDir = ""
+	}
 	ov.DriveDest = strings.TrimSpace(ov.DriveDest)
 	ov.DriveMountDir = strings.TrimSpace(ov.DriveMountDir)
 	ov.RcloneConfig = ""
@@ -747,6 +756,13 @@ func (s *Store) ResolveColabSessionJasnaConfig(accountID, sessionKey string) Jas
 		sessOv = cfg.ColabSessionOverrides[key]
 		j = applyJasnaOverride(j, sessOv)
 	}
+	j.WorkDir = DefaultColabWorkDir
+	if strings.TrimSpace(j.JasnaRoot) == "" {
+		j.JasnaRoot = DefaultJasnaRoot
+	}
+	j.DownloadDir = ResolveUnderWorkDir(j.DownloadDir, DefaultColabWorkDir, DefaultDownloadSubdir)
+	j.OutputDir = ResolveUnderWorkDir(j.OutputDir, DefaultColabWorkDir, DefaultOutputSubdir)
+	j.LocalCopyDir = ResolveUnderWorkDir(j.LocalCopyDir, DefaultColabWorkDir, DefaultArchiveSubdir)
 	if (sessOv == nil || sessOv.UploadMode == "") && strings.EqualFold(strings.TrimSpace(j.UploadMode), "rclone") && strings.TrimSpace(j.RcloneConfig) == "" {
 		j.UploadMode = "none"
 		j.AutoUpload = false

@@ -14,9 +14,9 @@ struct JasnaBatchDeploySheet: View {
 
     @State private var applyConfig = true
     @State private var workDir = "~/jasna-work"
-    @State private var jasnaRoot = "~/jasna-pipeline"
-    @State private var downloadDir = "~/jasna-work/inputs"
-    @State private var outputDir = "~/jasna-work/outputs"
+    @State private var jasnaRoot = "/root/jasna-pipeline"
+    @State private var downloadDir = "inputs"
+    @State private var outputDir = "outputs"
     @State private var uploadMode = "none"
     @State private var localCopyDir = ""
     @State private var releaseVersion = ""
@@ -242,7 +242,7 @@ struct JasnaBatchDeploySheet: View {
                     title: "Jasna 安装目录",
                     keyTag: "jasna_root",
                     icon: "shippingbox",
-                    placeholder: "默认: ~/jasna-pipeline",
+                    placeholder: "默认: /root/jasna-pipeline",
                     text: $jasnaRoot,
                     showInheritedBadge: false
                 )
@@ -250,7 +250,7 @@ struct JasnaBatchDeploySheet: View {
                     title: "默认下载 / 输入目录",
                     keyTag: "download_dir",
                     icon: "arrow.down.doc",
-                    placeholder: "默认: ~/jasna-work/inputs",
+                    placeholder: "默认: inputs (基于 work_dir)",
                     text: $downloadDir,
                     showInheritedBadge: false
                 )
@@ -258,7 +258,7 @@ struct JasnaBatchDeploySheet: View {
                     title: "默认输出目录",
                     keyTag: "output_dir",
                     icon: "film.stack",
-                    placeholder: "默认: ~/jasna-work/outputs",
+                    placeholder: "默认: outputs (基于 work_dir)",
                     text: $outputDir,
                     showInheritedBadge: false
                 )
@@ -272,7 +272,7 @@ struct JasnaBatchDeploySheet: View {
                         title: "本地归档目录",
                         keyTag: "local_copy_dir",
                         icon: "externaldrive",
-                        placeholder: "默认: ~/jasna-archive",
+                        placeholder: "默认: jasna-archive (基于 work_dir)",
                         text: $localCopyDir,
                         showInheritedBadge: false
                     )
@@ -392,6 +392,35 @@ struct JasnaBatchDeploySheet: View {
         }
     }
 
+    private func applyGlobalDefaults(_ cfg: JasnaConfig) {
+        if !cfg.workDir.isEmpty { workDir = cfg.workDir }
+        if !cfg.jasnaRoot.isEmpty { jasnaRoot = cfg.jasnaRoot }
+        let dl = cfg.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !dl.isEmpty && !["/content/jasna-inputs", "~/jasna-work/inputs", "~/jasna-workspace/inputs"].contains(dl) {
+            downloadDir = dl
+        } else {
+            downloadDir = "inputs"
+        }
+        let od = cfg.outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !od.isEmpty && !["~/jasna-work/outputs", "~/jasna-workspace/outputs"].contains(od) {
+            outputDir = od
+        } else {
+            outputDir = "outputs"
+        }
+        if ["none", "local_dir", "rclone"].contains(cfg.uploadMode) {
+            uploadMode = cfg.uploadMode
+        }
+        let lc = cfg.localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !lc.isEmpty && !["~/jasna-archive", "~/jasna-work/jasna-archive", "~/jasna-workspace/jasna-archive"].contains(lc) {
+            localCopyDir = lc
+        } else {
+            localCopyDir = "jasna-archive"
+        }
+        releaseVersion = cfg.releaseVersion
+        maxConcurrent = max(1, min(3, cfg.maxConcurrent))
+        autoUpgradeWorker = cfg.autoUpgradeWorker
+    }
+
     private func hydrateOnce() {
         guard !initializedSelection else { return }
         initializedSelection = true
@@ -404,21 +433,15 @@ struct JasnaBatchDeploySheet: View {
         }
 
         if let cfg = cfgMeta?.config {
-            if !cfg.workDir.isEmpty { workDir = cfg.workDir }
-            if !cfg.jasnaRoot.isEmpty { jasnaRoot = cfg.jasnaRoot }
-            if !cfg.downloadDir.isEmpty && cfg.downloadDir != "/content/jasna-inputs" {
-                downloadDir = cfg.downloadDir
-            }
-            if !cfg.outputDir.isEmpty { outputDir = cfg.outputDir }
-            if ["none", "local_dir", "rclone"].contains(cfg.uploadMode) {
-                uploadMode = cfg.uploadMode
-            }
-            if !cfg.localCopyDir.isEmpty { localCopyDir = cfg.localCopyDir }
-            releaseVersion = cfg.releaseVersion
-            maxConcurrent = max(1, min(3, cfg.maxConcurrent))
-            autoUpgradeWorker = cfg.autoUpgradeWorker
+            applyGlobalDefaults(cfg)
         }
         syncRcloneConfig = false
+        Task {
+            if let latest = try? await store.api.getJasnaConfig() {
+                cfgMeta = latest
+                applyGlobalDefaults(latest.config)
+            }
+        }
     }
 
     private func saveDefaultsOnly() async {
@@ -429,14 +452,15 @@ struct JasnaBatchDeploySheet: View {
         payload.workDir = workDir.trimmingCharacters(in: .whitespacesAndNewlines)
         if payload.workDir.isEmpty { payload.workDir = "~/jasna-work" }
         payload.jasnaRoot = jasnaRoot.trimmingCharacters(in: .whitespacesAndNewlines)
-        if payload.jasnaRoot.isEmpty { payload.jasnaRoot = "~/jasna-pipeline" }
+        if payload.jasnaRoot.isEmpty { payload.jasnaRoot = "/root/jasna-pipeline" }
         payload.downloadDir = downloadDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        if payload.downloadDir.isEmpty { payload.downloadDir = "~/jasna-work/inputs" }
+        if payload.downloadDir.isEmpty { payload.downloadDir = "inputs" }
         payload.outputDir = outputDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if payload.outputDir.isEmpty { payload.outputDir = "outputs" }
         payload.uploadMode = globalMode
         payload.autoUpload = globalMode != "none"
         let trimmedLocalCopy = localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines)
-        payload.localCopyDir = globalMode == "local_dir" ? (trimmedLocalCopy.isEmpty ? "~/jasna-archive" : trimmedLocalCopy) : ""
+        payload.localCopyDir = globalMode == "local_dir" ? (trimmedLocalCopy.isEmpty ? "jasna-archive" : trimmedLocalCopy) : ""
         payload.releaseVersion = releaseVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         payload.maxConcurrent = maxConcurrent
         payload.autoUpgradeWorker = autoUpgradeWorker
@@ -475,7 +499,7 @@ struct JasnaBatchDeploySheet: View {
             downloadDir: applyConfig ? downloadDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             outputDir: applyConfig ? outputDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             uploadMode: applyConfig ? uploadMode : nil,
-            localCopyDir: (applyConfig && uploadMode == "local_dir") ? (trimmedLocalCopy.isEmpty ? "~/jasna-archive" : trimmedLocalCopy) : nil,
+            localCopyDir: (applyConfig && uploadMode == "local_dir") ? (trimmedLocalCopy.isEmpty ? nil : trimmedLocalCopy) : nil,
             releaseVersion: applyConfig ? releaseVersion.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             maxConcurrent: applyConfig ? maxConcurrent : nil,
             autoUpgradeWorker: applyConfig ? autoUpgradeWorker : nil,

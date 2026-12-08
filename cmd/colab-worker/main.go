@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -258,6 +259,38 @@ func fileExists(p string) bool {
 func dirExists(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.IsDir()
+}
+
+func isDriveMountSubpath(p string) bool {
+	norm := strings.TrimRight(path.Clean(filepath.ToSlash(strings.TrimSpace(p))), "/")
+	return norm == "/content/drive" || strings.HasPrefix(norm, "/content/drive/")
+}
+
+func isGoogleDriveMounted() bool {
+	return isMountPoint("/content/drive") || dirExists("/content/drive/MyDrive")
+}
+
+func ensureDirReady(raw string, perm os.FileMode) (string, error) {
+	dir := expandHomeTilde(raw)
+	if dir == "" {
+		return "", nil
+	}
+	if isDriveMountSubpath(dir) && !isGoogleDriveMounted() {
+		return "", errors.New("/content/drive 尚未挂载，拒绝在未挂载目录中自动创建路径: " + dir)
+	}
+	if st, err := os.Stat(dir); err == nil {
+		if !st.IsDir() {
+			return "", fmt.Errorf("路径已存在但不是目录: %s", dir)
+		}
+		return dir, nil
+	}
+	if perm == 0 {
+		perm = 0o755
+	}
+	if err := os.MkdirAll(dir, perm); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 func isExecFile(p string) bool {

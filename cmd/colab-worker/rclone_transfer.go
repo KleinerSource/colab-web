@@ -288,8 +288,9 @@ func prepareAndValidateTransferManifest(m *RcloneTransferManifest, st *RcloneTra
 		if absDest, absErr := filepath.Abs(destLocal); absErr == nil {
 			destLocal = absDest
 		}
-		if info, stErr := os.Stat(destLocal); stErr == nil && !info.IsDir() {
-			return fmt.Errorf("目标路径是已存在的文件而非目录: %s", destLocal)
+		var ensureErr error
+		if destLocal, ensureErr = ensureDirReady(destLocal, 0o755); ensureErr != nil {
+			return ensureErr
 		}
 		m.DestDir = destLocal
 		st.DestDir = destLocal

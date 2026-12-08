@@ -1512,7 +1512,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                       <input
                         value={inputDir}
                         onChange={(e) => setInputDir(e.target.value)}
-                        placeholder="/content/jasna-inputs"
+                        placeholder="/content/inputs"
                         className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono"
                       />
                       <button

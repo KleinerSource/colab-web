@@ -43,9 +43,13 @@ type DeployStageStep struct {
 }
 
 type DeployManifest struct {
-	JasnaRoot       string `json:"jasna_root"`
-	WorkDir         string `json:"work_dir,omitempty"`
-	Version         string `json:"version,omitempty"`
+	JasnaRoot            string `json:"jasna_root"`
+	WorkDir              string `json:"work_dir,omitempty"`
+	DownloadDir          string `json:"download_dir,omitempty"`
+	OutputDir            string `json:"output_dir,omitempty"`
+	LocalCopyDir         string `json:"local_copy_dir,omitempty"`
+	DriveMountDir        string `json:"drive_mount_dir,omitempty"`
+	Version              string `json:"version,omitempty"`
 	Update          bool   `json:"update,omitempty"`
 	Stage           string `json:"stage,omitempty"` // "" | all | resume | runtime | rclone | weights
 	Model           string `json:"model,omitempty"`
@@ -289,9 +293,9 @@ func resolveDefaultWorkDir(raw string) string {
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, "jasna-workspace")
+		return filepath.Join(home, "jasna-work")
 	}
-	return "/tmp/jasna-workspace"
+	return "/tmp/jasna-work"
 }
 
 func hasStdLibcuda() bool {
@@ -1552,9 +1556,17 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 	releasesDir := filepath.Join(jasnaRoot, "releases")
 	downloadsDir := filepath.Join(jasnaRoot, "downloads")
 	for _, d := range []string{jasnaRoot, cfgOnline, releasesDir, downloadsDir} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
+		if _, err := ensureDirReady(d, 0o700); err != nil {
 			return false, "", "", err
 		}
+	}
+	for _, d := range []string{m.WorkDir, m.DownloadDir, m.OutputDir, m.LocalCopyDir} {
+		if strings.TrimSpace(d) != "" {
+			_, _ = ensureDirReady(d, 0o755)
+		}
+	}
+	if strings.TrimSpace(m.DriveMountDir) != "" && isGoogleDriveMounted() {
+		_, _ = ensureDirReady(m.DriveMountDir, 0o755)
 	}
 	ensureJasnaCLIWrapper(jasnaRoot)
 
@@ -1942,11 +1954,11 @@ func cmdTestUpload() error {
 	}
 
 	if uploadMode == "local_dir" {
-		targetDir := expandHomeTilde(req.LocalCopyDir)
-		if targetDir == "" {
+		if strings.TrimSpace(req.LocalCopyDir) == "" {
 			return respond(false, "请先填写本地/NAS 归档拷贝目录路径")
 		}
-		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		targetDir, err := ensureDirReady(req.LocalCopyDir, 0o755)
+		if err != nil {
 			return respond(false, "创建目标目录失败: "+err.Error())
 		}
 		if !checkDirWritable(targetDir) {
@@ -1960,13 +1972,14 @@ func cmdTestUpload() error {
 		if targetDir == "" {
 			targetDir = "/content/drive/MyDrive/Jasna/output"
 		}
-		if !isMountPoint("/content/drive") && !dirExists("/content/drive/MyDrive") {
+		if !isGoogleDriveMounted() {
 			return respond(false, "尚未挂载 /content/drive。请点击「凭证与配置」→ 选择「/content/drive 挂载盘」→ 点击「一键挂载 Drive 到当前设备」直接为当前虚拟机挂载，或切换为 rclone 无头上传模式。")
 		}
-		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		createdDir, err := ensureDirReady(targetDir, 0o755)
+		if err != nil {
 			return respond(false, "创建 Drive 挂载目录失败: "+err.Error())
 		}
-		return respond(true, "Google Drive 本地挂载目录可用: "+targetDir)
+		return respond(true, "Google Drive 本地挂载目录可用: "+createdDir)
 	}
 
 	jasnaRoot := resolveJasnaRoot(req.JasnaRoot)

@@ -120,6 +120,7 @@ struct AppConfig: Codable, Equatable {
     var autoRefreshSec: Int
     var language: String
     var telegram: TelegramConfig
+    var jasna: JasnaConfig
 
     enum CodingKeys: String, CodingKey {
         case colabEnabled = "colab_enabled"
@@ -142,6 +143,7 @@ struct AppConfig: Codable, Equatable {
         case autoRefreshSec = "auto_refresh_sec"
         case language
         case telegram
+        case jasna
     }
 
     init(
@@ -164,7 +166,8 @@ struct AppConfig: Codable, Equatable {
         colabAutoReleaseIdleDevicesProPlus: [String: Bool] = [:],
         autoRefreshSec: Int = 15,
         language: String = "zh",
-        telegram: TelegramConfig = TelegramConfig()
+        telegram: TelegramConfig = TelegramConfig(),
+        jasna: JasnaConfig = JasnaConfig()
     ) {
         self.colabEnabled = colabEnabled
         self.colabBin = colabBin
@@ -186,6 +189,7 @@ struct AppConfig: Codable, Equatable {
         self.autoRefreshSec = autoRefreshSec
         self.language = language
         self.telegram = telegram
+        self.jasna = jasna
     }
 
     init(from decoder: Decoder) throws {
@@ -212,6 +216,23 @@ struct AppConfig: Codable, Equatable {
         autoRefreshSec = try c.decodeIfPresent(Int.self, forKey: .autoRefreshSec) ?? 15
         language = try c.decodeIfPresent(String.self, forKey: .language) ?? "zh"
         telegram = try c.decodeIfPresent(TelegramConfig.self, forKey: .telegram) ?? TelegramConfig()
+        jasna = try c.decodeIfPresent(JasnaConfig.self, forKey: .jasna) ?? JasnaConfig()
+    }
+}
+
+struct JasnaPathDefaultsBody: Encodable {
+    let workDir: String
+    let jasnaRoot: String
+    let downloadDir: String
+    let outputDir: String
+    let localCopyDir: String
+
+    enum CodingKeys: String, CodingKey {
+        case workDir = "work_dir"
+        case jasnaRoot = "jasna_root"
+        case downloadDir = "download_dir"
+        case outputDir = "output_dir"
+        case localCopyDir = "local_copy_dir"
     }
 }
 
@@ -237,6 +258,7 @@ struct AppConfigUpdateBody: Encodable {
     let language: String
     let telegram: TelegramConfig
     let clearTelegramToken: Bool
+    let jasnaDefaults: JasnaPathDefaultsBody?
 
     init(config: AppConfig, clearTelegramToken: Bool = false) {
         self.colabEnabled = config.colabEnabled
@@ -266,6 +288,23 @@ struct AppConfigUpdateBody: Encodable {
         self.language = config.language
         self.telegram = config.telegram
         self.clearTelegramToken = clearTelegramToken
+        self.jasnaDefaults = JasnaPathDefaultsBody(
+            workDir: config.jasna.workDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "~/jasna-work"
+                : config.jasna.workDir.trimmingCharacters(in: .whitespacesAndNewlines),
+            jasnaRoot: config.jasna.jasnaRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "/root/jasna-pipeline"
+                : config.jasna.jasnaRoot.trimmingCharacters(in: .whitespacesAndNewlines),
+            downloadDir: config.jasna.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "inputs"
+                : config.jasna.downloadDir.trimmingCharacters(in: .whitespacesAndNewlines),
+            outputDir: config.jasna.outputDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "outputs"
+                : config.jasna.outputDir.trimmingCharacters(in: .whitespacesAndNewlines),
+            localCopyDir: config.jasna.localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "jasna-archive"
+                : config.jasna.localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
     }
 
     private static func sanitizeMinutes(_ raw: [String: Int]) -> [String: Int] {
@@ -306,6 +345,7 @@ struct AppConfigUpdateBody: Encodable {
         case language
         case telegram
         case clearTelegramToken = "clear_telegram_token"
+        case jasnaDefaults = "jasna_defaults"
     }
 }
 

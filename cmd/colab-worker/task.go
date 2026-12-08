@@ -828,14 +828,14 @@ func runJasnaProcessWithHook(m *TaskManifest, taskID, inputPath, outputPath stri
 		if outputPath == inputPath || fileExists(outputPath) {
 			return nil, "", 1, errors.New("输出目录不能与输入目录相同，且不能是已存在的普通文件。")
 		}
-		if err := os.MkdirAll(outputPath, 0o755); err != nil {
+		if _, err := ensureDirReady(outputPath, 0o755); err != nil {
 			return nil, "", 1, err
 		}
 	} else {
 		if outputPath == inputPath {
 			return nil, "", 1, errors.New("输出与输入指向同一文件。")
 		}
-		if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
+		if _, err := ensureDirReady(filepath.Dir(outputPath), 0o755); err != nil {
 			return nil, "", 1, err
 		}
 	}
@@ -2125,10 +2125,15 @@ func stageTaskInputWithLease(
 		stageRoot := resolveTaskStageRoot(m, stageDir)
 		downloadDir := resolveTaskDownloadDir(m, stageRoot)
 		cleanFileName := resolveStageFileName(item, idxHint)
+		if strings.TrimSpace(downloadDir) != "" {
+			if _, dlErr := ensureDirReady(downloadDir, 0o755); dlErr != nil {
+				return "", false, release, dlErr
+			}
+		}
 
 		sourceSHA := computeSHA256Hex(canonicalSource)
 		cacheEntryDir := filepath.Join(stageRoot, "cache", stageSourceKey(canonicalSource))
-		if err := os.MkdirAll(cacheEntryDir, 0o755); err != nil {
+		if _, err := ensureDirReady(cacheEntryDir, 0o755); err != nil {
 			return "", false, release, err
 		}
 		// Guard against an improbable 16-hex-prefix collision by checking .source.sha256 before using cacheEntryDir.
@@ -2449,7 +2454,7 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 	stageDir := resolveTaskStageDir(m)
 	if outputFile != "" {
 		outParent := filepath.Dir(outputFile)
-		if err := os.MkdirAll(outParent, 0o755); err != nil {
+		if _, err := ensureDirReady(outParent, 0o755); err != nil {
 			errMsg := fmt.Sprintf("创建输出目录失败 (%s): %v", outParent, err)
 			logBoth("[jasna-studio] " + errMsg)
 			setStage("failed", 1, errMsg, "", "")
@@ -2614,14 +2619,14 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 	m.OutputDir = expandHomeTilde(m.OutputDir)
 	m.WorkDir = expandHomeTilde(m.WorkDir)
 	if m.OutputDir != "" {
-		if err := os.MkdirAll(m.OutputDir, 0o755); err != nil {
+		if _, err := ensureDirReady(m.OutputDir, 0o755); err != nil {
 			errMsg := fmt.Sprintf("创建批量输出目录失败 (%s): %v", m.OutputDir, err)
 			logBoth("[jasna-studio] " + errMsg)
 			setStage("failed", 1, errMsg, "", "")
 			return errors.New(errMsg)
 		}
 	}
-	if err := os.MkdirAll(m.WorkDir, 0o700); err != nil {
+	if _, err := ensureDirReady(m.WorkDir, 0o700); err != nil {
 		errMsg := fmt.Sprintf("创建工作目录失败 (%s): %v", m.WorkDir, err)
 		logBoth("[jasna-studio] " + errMsg)
 		setStage("failed", 1, errMsg, "", "")
@@ -2868,7 +2873,7 @@ func runDirMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage f
 	m.OutputDir = expandHomeTilde(m.OutputDir)
 	m.InputDir = expandHomeTilde(m.InputDir)
 	if m.OutputDir != "" {
-		if err := os.MkdirAll(m.OutputDir, 0o755); err != nil {
+		if _, err := ensureDirReady(m.OutputDir, 0o755); err != nil {
 			errMsg := fmt.Sprintf("创建批量输出目录失败 (%s): %v", m.OutputDir, err)
 			logBoth("[jasna-studio] " + errMsg)
 			setStage("failed", 1, errMsg, "", m.OutputDir)

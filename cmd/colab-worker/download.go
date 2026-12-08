@@ -333,6 +333,15 @@ func submitDownloadLocked(
 
 	req.Manifest.TargetDir = expandHomeTilde(req.Manifest.TargetDir)
 	req.Status.TargetDir = expandHomeTilde(req.Status.TargetDir)
+	targetDir := strings.TrimSpace(req.Manifest.TargetDir)
+	if targetDir == "" {
+		targetDir = strings.TrimSpace(req.Status.TargetDir)
+	}
+	if targetDir != "" {
+		if _, err := ensureDirReady(targetDir, 0o755); err != nil {
+			return nil, fmt.Errorf("创建目标下载目录失败 (%s): %w", targetDir, err)
+		}
+	}
 	for i := range req.Manifest.Items {
 		req.Manifest.Items[i].OutputPath = expandHomeTilde(req.Manifest.Items[i].OutputPath)
 	}
@@ -500,7 +509,7 @@ func runDownloadBatch(ctx context.Context, batchID string) error {
 	}
 
 	if manifest.TargetDir != "" {
-		if err := os.MkdirAll(manifest.TargetDir, 0o755); err != nil {
+		if _, err := ensureDirReady(manifest.TargetDir, 0o755); err != nil {
 			return err
 		}
 	}
@@ -722,7 +731,7 @@ func runOneDownload(
 		mu.Unlock()
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+	if _, err := ensureDirReady(filepath.Dir(outPath), 0o755); err != nil {
 		it.Stage = "failed"
 		it.Error = truncateStr(err.Error(), 240)
 		it.Detail = it.Error
@@ -823,7 +832,7 @@ func downloadFileHTTP(
 	if err == nil {
 		outPath = absOut
 	}
-	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+	if _, err := ensureDirReady(filepath.Dir(outPath), 0o755); err != nil {
 		return err
 	}
 

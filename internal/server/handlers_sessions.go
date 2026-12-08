@@ -504,6 +504,7 @@ func (s *Server) handleDriveMountStart(w http.ResponseWriter, r *http.Request) {
 		_ = decodeJSON(r, &req)
 	}
 	st, err := s.colabSvc.StartDriveMount(name, req.MountPath, func() {
+		s.ensureNodeConfiguredDirs(name)
 		if s.jasna != nil {
 			s.jasna.RefreshOverview(name)
 		}

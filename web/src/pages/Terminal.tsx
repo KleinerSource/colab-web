@@ -240,7 +240,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   const activeColabUrl = getColabConnectURL(activeSessionObj);
   const connected = activeTab?.status === 'connected';
   const connecting = activeTab?.status === 'connecting';
-  const filesSession = session || selectedNode;
+  const filesSession = session;
   const filesSessionObj = activeSessions.find((s) => getSessionKey(s) === filesSession) || null;
   const filesSessionExists = Boolean(filesSessionObj);
 
@@ -926,7 +926,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
           )}
         </div>
 
-        {showFilesPane && (
+        {showFilesPane && tabs.length > 0 && (
           <>
             <div
               onMouseDown={startResizeDrag}

@@ -605,14 +605,19 @@ const AppInner: React.FC = () => {
   const navigate = useCallback((nextTab: NavTab, session?: string) => {
     const nextSess = session !== undefined ? session : targetSession;
     if (session !== undefined) setTargetSession(session);
+    if (nextTab === 'files' && session !== undefined && session.trim() !== '') {
+      setFilesSubTabReq({ seq: Date.now(), subTab: 'files', session });
+    }
     setTab(nextTab);
     pushRoute(nextTab, nextSess);
   }, [targetSession]);
 
   const openRcloneFiles = useCallback((sess: string) => {
     setFilesSubTabReq({ seq: Date.now(), subTab: 'rclone', session: sess });
-    navigate('files', sess);
-  }, [navigate]);
+    setTargetSession(sess);
+    setTab('files');
+    pushRoute('files', sess);
+  }, []);
 
   const scopedSessions = React.useMemo(() => {
     if (accountScope === 'all') return sessions;

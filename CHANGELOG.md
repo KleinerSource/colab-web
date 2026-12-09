@@ -14,6 +14,9 @@
 
 ### 功能与体验优化
 
+- **Web 与 iOS「文件管理」改为与实时终端一致的默认不加载设备模式（[`App.tsx`](web/src/App.tsx)、[`Files.tsx`](web/src/pages/Files.tsx)、[`Terminal.tsx`](web/src/pages/Terminal.tsx)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)）**：
+  - 直接进入文件管理页面时默认不自动连接或拉取任何节点目录，而是展示选节点启动卡片（「打开文件 / 打开文件管理」）；从设备卡片、总览或 Jasna 面板显式点击进入指定节点文件/云盘时仍自动直达加载；
+  - Web 端同步提供「关闭」当前设备视图按钮，并限制实时终端在未打开任何子终端标签时不提前通过右侧文件分屏触发目录请求。
 - **清理 Web 硬件遥测冗余「Colab 官网直达」卡片并紧凑化总览预警横幅与终端空状态（[`Devices.tsx`](web/src/pages/Devices.tsx)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`NodeSelect.tsx`](web/src/components/NodeSelect.tsx)、[`Terminal.tsx`](web/src/pages/Terminal.tsx)）**：
   - 移除「设备硬件遥测」右侧面板与左侧设备卡片重复的「Colab 官网直达」区块；
   - 将总览页「设备剩余使用时间预警」及低余额预警横幅收紧为同行横向布局，设备明细展示为紧凑胶囊，右侧操作按钮与内容同行垂直居中对齐；

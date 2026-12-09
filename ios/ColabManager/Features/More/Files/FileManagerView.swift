@@ -26,6 +26,7 @@ struct FileManagerView: View {
     @State private var initializedSource = false
     @State private var rcloneRefreshToken = 0
     @State private var selectedSession = ""
+    @State private var pickerSession = ""
     @State private var currentPath = "/content"
     @State private var entries: [FileEntry] = []
     @State private var searchText = ""
@@ -281,6 +282,8 @@ struct FileManagerView: View {
                     )
                 }
                 .background(AppTheme.canvasBackground)
+            } else if selectedSession.isEmpty || selectedSessionObj == nil {
+                emptyFilesLaunchView
             } else {
                 VStack(spacing: 0) {
                     if !embedded && onCloseModal == nil {
@@ -430,7 +433,7 @@ struct FileManagerView: View {
                     }
                     ToolbarItem(placement: .navigationBarTrailing) {
                         HStack(spacing: 12) {
-                            if !activeSessions.isEmpty {
+                            if !activeSessions.isEmpty && !selectedSession.isEmpty && selectedSessionObj != nil {
                                 if rcloneConfigured || !transfers.isEmpty {
                                     Button {
                                         showTransferQueueSheet = true
@@ -627,6 +630,7 @@ struct FileManagerView: View {
                 capability: .all,
                 emptyPlaceholder: "选择节点"
             ) { newSession in
+                pickerSession = newSession
                 if let sess = activeSessions.first(where: { $0.apiKey == newSession }) {
                     let workDir = sess.effectiveWorkDir
                     currentPath = workDir
@@ -1027,6 +1031,69 @@ struct FileManagerView: View {
         }
     }
 
+    private var emptyFilesLaunchView: some View {
+        RefreshableEmptyScrollView(onRefresh: { await store.refreshAll() }) {
+            VStack(spacing: 14) {
+                IconBadgeTile(icon: "folder.fill", color: .accentColor, size: 52, cornerRadius: 14)
+
+                Text("当前未加载节点文件")
+                    .font(.headline)
+
+                Text("选择目标算力节点后手动打开文件工作台，进入页面不会自动连接设备。")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+
+                NodePickerMenu(
+                    sessions: activeSessions,
+                    allSessions: store.sessions,
+                    selection: $pickerSession,
+                    capability: .all,
+                    emptyPlaceholder: "请选择算力节点",
+                    fullWidth: true
+                ) { newKey in
+                    pickerSession = newKey
+                }
+
+                ActionPillButton(
+                    title: "打开文件管理",
+                    icon: "folder",
+                    tint: .accentColor,
+                    variant: .primary,
+                    size: .regular,
+                    fullWidth: true
+                ) {
+                    openSession(pickerSession)
+                }
+                .disabled(pickerSession.isEmpty)
+            }
+            .padding(20)
+            .appCard(padding: 0)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 24)
+        }
+        .background(AppTheme.canvasBackground)
+    }
+
+    private func openSession(_ key: String) {
+        guard let matched = activeSessions.first(where: { $0.apiKey == key }) else { return }
+        let activeSource = embedded ? .local : (initializedSource ? source : initialSource)
+        let trimmedDefault = defaultPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        pickerSession = key
+        selectedSession = key
+        selection.removeAll()
+        editMode = .inactive
+        let startPath = (trimmedDefault?.isEmpty == false) ? trimmedDefault! : matched.effectiveWorkDir
+        currentPath = startPath
+        batchDestInput = startPath
+        if activeSource == .local {
+            Task { await loadDir(startPath) }
+        } else {
+            entries = []
+            rcloneRefreshToken += 1
+        }
+    }
+
     private func consumePendingFileManagerOpen() {
         guard !embedded, initialSession == nil else { return }
         guard let req = store.pendingFileManagerOpen else { return }
@@ -1035,6 +1102,7 @@ struct FileManagerView: View {
         source = req.source
         if let matched = activeSessions.first(where: { $0.apiKey == req.session }) {
             let sessionChanged = (selectedSession != req.session)
+            pickerSession = req.session
             selectedSession = req.session
             let startPath = matched.effectiveWorkDir
             if sessionChanged {
@@ -1051,9 +1119,13 @@ struct FileManagerView: View {
     }
 
     private func syncSession() {
+        if pickerSession.isEmpty || !activeSessions.contains(where: { $0.apiKey == pickerSession }) {
+            pickerSession = activeSessions.first?.apiKey ?? ""
+        }
         let activeSource = embedded ? .local : (initializedSource ? source : initialSource)
         let trimmedDefault = defaultPath?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let initS = initialSession, let matched = activeSessions.first(where: { $0.apiKey == initS }) {
+            pickerSession = initS
             if selectedSession != initS {
                 selectedSession = initS
                 let startPath = (trimmedDefault?.isEmpty == false) ? trimmedDefault! : matched.effectiveWorkDir
@@ -1067,17 +1139,10 @@ struct FileManagerView: View {
             }
             return
         }
-        if selectedSession.isEmpty || !activeSessions.contains(where: { $0.apiKey == selectedSession }),
-           let first = activeSessions.first {
-            selectedSession = first.apiKey
-            let startPath = (trimmedDefault?.isEmpty == false) ? trimmedDefault! : first.effectiveWorkDir
-            currentPath = startPath
-            batchDestInput = startPath
-            if activeSource == .local {
-                Task { await loadDir(startPath) }
-            } else {
-                entries = []
-            }
+        if !selectedSession.isEmpty, !activeSessions.contains(where: { $0.apiKey == selectedSession }) {
+            selectedSession = ""
+            entries = []
+            rcloneConfigured = false
         }
     }
 

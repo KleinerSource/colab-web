@@ -283,25 +283,8 @@ struct JasnaEnvCardView: View {
                             bordered: false
                         )
                     }
-                    if let osName = overview.env.osPrettyName ?? overview.env.osId, !osName.isEmpty, nodeProvider != "colab" {
-                        StatusBadge(
-                            text: osName,
-                            color: .blue,
-                            compact: true,
-                            bordered: false
-                        )
-                    }
                     if hasRuntimeLimit, let createdAt = sessionCreatedAt, !createdAt.isEmpty {
                         ColabReclaimTimeBadge(createdAt: createdAt, maxRuntimeHours: sessionMaxRuntimeHours)
-                    }
-                    if dispatchDisabled {
-                        StatusBadge(
-                            text: "已停用派发",
-                            color: .red,
-                            icon: "pause.circle.fill",
-                            compact: true,
-                            bordered: false
-                        )
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -854,13 +837,30 @@ struct JasnaEnvCardView: View {
     private var dispatchDisabledBanner: some View {
         HStack(alignment: .center, spacing: 8) {
             Image(systemName: "pause.circle.fill")
-                .font(.caption.weight(.semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundColor(.red)
-            Text("当前节点已手动停用，暂停接收新任务下发（运行中任务不受影响）")
-                .font(.caption2)
-                .foregroundColor(AppTheme.readableTint(.red, for: colorScheme))
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("已停用派发")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(AppTheme.readableTint(.red, for: colorScheme))
+                Text("暂停接收新任务下发，运行中任务不受影响")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 6)
+            if let onToggleDispatch {
+                ActionPillButton(
+                    title: "启用",
+                    icon: "play.fill",
+                    tint: .green,
+                    variant: .tinted,
+                    size: .compact,
+                    isLoading: togglingDispatch,
+                    action: onToggleDispatch
+                )
+                .disabled(togglingDispatch)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -873,13 +873,13 @@ struct JasnaEnvCardView: View {
     }
 
     @ViewBuilder
-    private func dispatchToggleButton(fullWidth: Bool = false) -> some View {
-        if let onToggleDispatch {
+    private func dispatchDisableButton(fullWidth: Bool = false) -> some View {
+        if !dispatchDisabled, let onToggleDispatch {
             ActionPillButton(
-                title: dispatchDisabled ? "启用节点" : "停用节点",
-                icon: dispatchDisabled ? "play.circle.fill" : "pause.circle",
-                tint: dispatchDisabled ? .green : .red,
-                variant: dispatchDisabled ? .primary : .tinted,
+                title: "停用节点",
+                icon: "pause.circle",
+                tint: .red,
+                variant: .tinted,
                 size: .compact,
                 isLoading: togglingDispatch,
                 fullWidth: fullWidth,
@@ -924,12 +924,13 @@ struct JasnaEnvCardView: View {
                             action: onPreflight
                         )
                     }
-                    dispatchToggleButton()
+                    dispatchDisableButton()
                 }
             } else if !overview.env.jasnaInstalled {
                 let needsWorkerUpgrade = overview.env.workerUpgradePending == true && onUpgradeWorker != nil
-                if !needsWorkerUpgrade, let onPreflight {
-                    HStack(spacing: 8) {
+                let canShowDisable = !dispatchDisabled && onToggleDispatch != nil
+                if !needsWorkerUpgrade {
+                    if canShowDisable {
                         ActionPillButton(
                             title: deploying ? "启动部署中..." : "一键部署 Jasna LTX",
                             icon: "arrow.down.circle.fill",
@@ -942,14 +943,55 @@ struct JasnaEnvCardView: View {
                         )
                         .disabled(deploying || isLoadingOverview)
 
+                        HStack(spacing: 8) {
+                            if let onPreflight {
+                                ActionPillButton(
+                                    title: "环境预检",
+                                    icon: "checkmark.shield",
+                                    tint: .teal,
+                                    variant: .tinted,
+                                    size: .compact,
+                                    fullWidth: true,
+                                    action: onPreflight
+                                )
+                            }
+                            dispatchDisableButton(fullWidth: true)
+                        }
+                    } else if let onPreflight {
+                        HStack(spacing: 8) {
+                            ActionPillButton(
+                                title: deploying ? "启动部署中..." : "一键部署 Jasna LTX",
+                                icon: "arrow.down.circle.fill",
+                                tint: .accentColor,
+                                variant: .primary,
+                                size: .regular,
+                                isLoading: deploying,
+                                fullWidth: true,
+                                action: onDeploy
+                            )
+                            .disabled(deploying || isLoadingOverview)
+
+                            ActionPillButton(
+                                title: "环境预检",
+                                icon: "checkmark.shield",
+                                tint: .teal,
+                                variant: .tinted,
+                                size: .regular,
+                                action: onPreflight
+                            )
+                        }
+                    } else {
                         ActionPillButton(
-                            title: "环境预检",
-                            icon: "checkmark.shield",
-                            tint: .teal,
-                            variant: .tinted,
+                            title: deploying ? "启动部署中..." : "一键部署 Jasna LTX",
+                            icon: "arrow.down.circle.fill",
+                            tint: .accentColor,
+                            variant: .primary,
                             size: .regular,
-                            action: onPreflight
+                            isLoading: deploying,
+                            fullWidth: true,
+                            action: onDeploy
                         )
+                        .disabled(deploying || isLoadingOverview)
                     }
                 } else {
                     ActionPillButton(
@@ -964,32 +1006,8 @@ struct JasnaEnvCardView: View {
                     )
                     .disabled(deploying || isLoadingOverview)
 
-                    if needsWorkerUpgrade, let onUpgradeWorker {
-                        if let onPreflight {
-                            HStack(spacing: 8) {
-                                ActionPillButton(
-                                    title: "升级 Worker",
-                                    icon: "arrow.up.circle.fill",
-                                    tint: .indigo,
-                                    variant: .tinted,
-                                    size: .compact,
-                                    isLoading: upgradingWorker,
-                                    fullWidth: true,
-                                    action: onUpgradeWorker
-                                )
-                                .disabled(upgradingWorker || isLoadingOverview)
-
-                                ActionPillButton(
-                                    title: "环境预检",
-                                    icon: "checkmark.shield",
-                                    tint: .teal,
-                                    variant: .tinted,
-                                    size: .compact,
-                                    fullWidth: true,
-                                    action: onPreflight
-                                )
-                            }
-                        } else {
+                    FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                        if let onUpgradeWorker {
                             ActionPillButton(
                                 title: "升级 Worker",
                                 icon: "arrow.up.circle.fill",
@@ -997,14 +1015,23 @@ struct JasnaEnvCardView: View {
                                 variant: .tinted,
                                 size: .compact,
                                 isLoading: upgradingWorker,
-                                fullWidth: true,
                                 action: onUpgradeWorker
                             )
                             .disabled(upgradingWorker || isLoadingOverview)
                         }
+                        if let onPreflight {
+                            ActionPillButton(
+                                title: "环境预检",
+                                icon: "checkmark.shield",
+                                tint: .teal,
+                                variant: .tinted,
+                                size: .compact,
+                                action: onPreflight
+                            )
+                        }
+                        dispatchDisableButton()
                     }
                 }
-                dispatchToggleButton(fullWidth: true)
             } else {
                 FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                     if overview.env.workerUpgradePending == true, let onUpgradeWorker {
@@ -1040,7 +1067,7 @@ struct JasnaEnvCardView: View {
                             action: onPreflight
                         )
                     }
-                    dispatchToggleButton()
+                    dispatchDisableButton()
                 }
             }
         }

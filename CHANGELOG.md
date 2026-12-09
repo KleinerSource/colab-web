@@ -17,6 +17,9 @@
 
 ### 功能与体验优化
 
+- **优化 iOS 节点环境卡片停用状态与底部操作栏布局并移除操作系统徽章（[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)）**：
+  - 移除状态标签区中冗余的操作系统版本徽章（如 `Ubuntu 24.04.3 LTS`）及重复的「已停用派发」小胶囊；
+  - 将「启用」绿色快捷操作内聚到「已停用派发」提示条右侧同行，消除底部的通栏大绿按钮与多行主次按钮冲突；未部署且启用状态下平衡排版「一键部署 Jasna LTX」与次级操作行（`环境预检` + `停用节点`）。
 - **统一优化 Web「历史推理与下载记录」列表项视觉一致性与亮暗色对比度（[`VideoDownloadPanel.tsx`](web/src/components/VideoDownloadPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）**：
   - 为 `DownloadBatchRow` 新增扁平 `list` 视图模式并移除历史列表外层冗余内边距与卡片框，对齐左右边界及操作按钮基线；
   - 为下载行补齐与推理行一致的「下载 / 并发 N」前置标签、任务 ID、完成计数、`MM-DD HH:MM:SS · 用时` 及着色目标目录行，收敛已结束下载记录的静态满条进度条（仅运行中展示），并修复浅色模式下部分文字与标签对比度偏淡的问题。

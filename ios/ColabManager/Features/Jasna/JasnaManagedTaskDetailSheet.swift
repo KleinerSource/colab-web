@@ -233,6 +233,9 @@ struct JasnaManagedTaskDetailSheet: View {
         guard liveTask.spec.autoUpload && effMode != "none" && liveTask.state != .succeeded else {
             return ("上传目录: 仅保留本地（未上传云端）", false, false, true)
         }
+        if effMode.isEmpty && effDest.isEmpty && liveTask.assignedNode.isEmpty && liveTask.dispatch.mode != "pinned" {
+            return ("上传策略: 按执行节点配置（派发后随分配设备生效）", true, false, false)
+        }
         let modeLabel: String
         switch effMode {
         case "rclone": modeLabel = "rclone"
@@ -249,7 +252,7 @@ struct JasnaManagedTaskDetailSheet: View {
         )
         let destText = resolvedDest.isEmpty ? "未配置路径" : resolvedDest
         let suffix = modeLabel.isEmpty ? "" : " (\(modeLabel))"
-        let pendingNote = (liveTask.assignedNode.isEmpty && liveTask.dispatch.mode == "auto") ? " · 派发后按执行节点生效" : ""
+        let pendingNote = (liveTask.assignedNode.isEmpty && liveTask.dispatch.mode != "pinned") ? " · 派发后按执行节点生效" : ""
         return ("当前上传路径: \(destText)\(suffix)\(pendingNote)", true, false, false)
     }
 
@@ -311,7 +314,12 @@ struct JasnaManagedTaskDetailSheet: View {
                 }
                 GridRow {
                     Text("超分").foregroundColor(.secondary)
-                    Text("\(s.upscale)\(s.upscaleHeight > 0 ? " (\(s.upscaleHeight)p)" : "")").font(.caption.monospaced())
+                    let upscaleMode = s.upscale.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if upscaleMode.isEmpty || upscaleMode == "none" {
+                        Text("none (原分辨率)").font(.caption.monospaced())
+                    } else {
+                        Text("\(s.upscale)\(s.upscaleHeight > 0 ? " (\(s.upscaleHeight)p)" : "")").font(.caption.monospaced())
+                    }
                 }
                 GridRow {
                     Text("LTX 参数").foregroundColor(.secondary)

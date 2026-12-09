@@ -529,9 +529,6 @@ func (s *Server) handleDriveMountStatus(w http.ResponseWriter, r *http.Request) 
 		})
 		return
 	}
-	if r.URL.Query().Get("probe") == "1" {
-		s.colabSvc.TriggerDriveAuthProbe(name)
-	}
 	st := s.colabSvc.GetDriveMountStatus(name)
 	writeJSON(w, http.StatusOK, map[string]any{"state": st})
 }

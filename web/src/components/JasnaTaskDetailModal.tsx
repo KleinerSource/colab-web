@@ -255,6 +255,13 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
       effectiveUploadMode && effectiveUploadMode !== 'none'
         ? formatUploadModeLabel(effectiveUploadMode)
         : '';
+    const isPendingDynamicNodeUpload =
+      !task &&
+      !managedTask.assigned_node &&
+      managedTask.dispatch.mode !== 'pinned' &&
+      effectiveAutoUpload &&
+      !effectiveUploadMode &&
+      !effectiveUploadDisplayPath;
     const activeStepDetail =
       (liveDisplayTask.stages || []).find((s) => s.status === 'active')?.detail ||
       liveDisplayTask.progress_text;
@@ -573,14 +580,21 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   </div>
                 ) : spec.mode === 'run' ? (
                   effectiveAutoUpload && managedTask.state !== 'succeeded' ? (
-                    <div className="text-sky-600 dark:text-sky-400">
-                      <span className="text-slate-500">当前上传路径: </span>
-                      {effectiveUploadDisplayPath || '未配置路径'}
-                      {uploadChannelLabel ? ` (${uploadChannelLabel})` : ''}
-                      {!managedTask.assigned_node && managedTask.dispatch.mode === 'auto'
-                        ? ' · 派发后按执行节点生效'
-                        : ''}
-                    </div>
+                    isPendingDynamicNodeUpload ? (
+                      <div className="text-sky-600 dark:text-sky-400">
+                        <span className="text-slate-500">上传策略: </span>
+                        按执行节点配置（派发后随分配设备生效）
+                      </div>
+                    ) : (
+                      <div className="text-sky-600 dark:text-sky-400">
+                        <span className="text-slate-500">当前上传路径: </span>
+                        {effectiveUploadDisplayPath || '未配置路径'}
+                        {uploadChannelLabel ? ` (${uploadChannelLabel})` : ''}
+                        {!managedTask.assigned_node && managedTask.dispatch.mode !== 'pinned'
+                          ? ' · 派发后按执行节点生效'
+                          : ''}
+                      </div>
+                    )
                   ) : (
                     <div>
                       <span className="text-slate-500">上传目录: </span>
@@ -630,8 +644,13 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
                   <div className="text-slate-500">超分设定</div>
                   <div className="font-mono text-slate-800 dark:text-slate-200">
-                    {spec.upscale || 'none'}
-                    {spec.upscale_height ? ` (${spec.upscale_height}p)` : ''}
+                    {(() => {
+                      const upscaleMode = (spec.upscale || 'none').trim().toLowerCase();
+                      if (!upscaleMode || upscaleMode === 'none') {
+                        return 'none (原分辨率)';
+                      }
+                      return `${spec.upscale}${spec.upscale_height ? ` (${spec.upscale_height}p)` : ''}`;
+                    })()}
                   </div>
                 </div>
                 <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">

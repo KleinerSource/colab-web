@@ -234,6 +234,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createModalPresetId, setCreateModalPresetId] = useState<string | null>(null);
   const [createModalGpuIndex, setCreateModalGpuIndex] = useState<string>('');
+  const [createModalLockedToNode, setCreateModalLockedToNode] = useState(false);
   const [detailTaskId, setDetailTaskId] = useState<string>('');
   const [detailManagedTaskId, setDetailManagedTaskId] = useState<string>('');
   const [cloneManagedTask, setCloneManagedTask] = useState<ManagedTask | null>(null);
@@ -940,6 +941,23 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     });
   }, [serverWaitingTasks, effectiveQueueOrder]);
 
+  const nodePendingPoolTasks = useMemo(() => {
+    const poolTasks = effectiveTaskPool?.tasks || [];
+    const seenRemoteIds = new Set<string>();
+    for (const t of activeTasks) {
+      if (t.id) seenRemoteIds.add(t.id);
+    }
+    for (const t of waitingTasks) {
+      if (t.id) seenRemoteIds.add(t.id);
+    }
+    return poolTasks.filter((mt) => {
+      if (mt.state !== 'pending' && mt.state !== 'paused') return false;
+      if (mt.dispatch.mode !== 'pinned' || mt.dispatch.target_node !== session) return false;
+      if (mt.remote_task_id && seenRemoteIds.has(mt.remote_task_id)) return false;
+      return true;
+    });
+  }, [effectiveTaskPool?.tasks, session, activeTasks, waitingTasks]);
+
   const finishedInferenceTasks = useMemo(() => {
     const list = (overview?.tasks || []).filter(
       (t) => !ACTIVE_TASK_STAGES.has(t.stage) && t.stage !== 'waiting'
@@ -1107,17 +1125,19 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     setLogsOpen(true);
   };
 
-  const openCreateModal = (presetId: string | null = null, gpuIdx = '') => {
+  const openCreateModal = (presetId: string | null = null, gpuIdx = '', lockToCurrentNode = false) => {
     setCloneManagedTask(null);
     setEditManagedTask(null);
     setCreateModalPresetId(presetId);
     setCreateModalGpuIndex(gpuIdx);
+    setCreateModalLockedToNode(lockToCurrentNode);
     setCreateModalOpen(true);
   };
 
   const openCloneManagedModal = (mt: ManagedTask) => {
     setEditManagedTask(null);
     setCloneManagedTask(mt);
+    setCreateModalLockedToNode(false);
     setCreateModalOpen(true);
   };
 
@@ -1125,6 +1145,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     setDetailManagedTaskId('');
     setCloneManagedTask(null);
     setEditManagedTask(mt);
+    setCreateModalLockedToNode(false);
     setCreateModalOpen(true);
   };
 
@@ -2249,24 +2270,24 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     </button>
                     <button
                       type="button"
-                      disabled
-                      title="请先在当前节点完成 Jasna LTX 环境部署"
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-400 opacity-50 cursor-not-allowed"
+                      onClick={() => openCreateModal(null, '', true)}
+                      title="当前节点尚未部署 Jasna，新建任务将暂存在本节点队列中，待部署激活完成后自动启动"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" />
+                      <Plus className="w-4 h-4" />
                       新建任务
                     </button>
                   </>
                 ) : (
                   <button
                     type="button"
-                    onClick={() => openCreateModal(null)}
-                    disabled={initialProbing || !jasnaReady}
+                    onClick={() => openCreateModal(null, '', true)}
+                    disabled={initialProbing}
                     title={
                       initialProbing
                         ? '正在检测设备环境，请稍候...'
                         : !jasnaReady
-                        ? '正在部署或尚未完成 Jasna 环境部署'
+                        ? '当前节点正在部署或尚未完成部署，新建任务将暂存在本节点队列中，待就绪后自动启动'
                         : undefined
                     }
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
@@ -2291,7 +2312,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           busyTaskId={busyPoolTaskId}
           togglingNodeKey={togglingNodeKey}
           onRefresh={() => void fetchTaskPool(false, true)}
-          onOpenCreate={() => openCreateModal(null)}
+          onOpenCreate={() => openCreateModal(null, '', false)}
           onOpenBatchDeploy={() => setBatchDeployOpen(true)}
           onOpenNodeManage={(nodeKey) => selectNodeSession(nodeKey, true)}
           onToggleNodeDispatch={handleToggleNodeDispatch}
@@ -3133,9 +3154,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             </div>
                             <button
                               type="button"
-                              disabled={!overview?.env.jasna_installed}
-                              onClick={() => openCreateModal(null, gpuIdxStr)}
-                              className="px-1.5 py-0.5 rounded border border-emerald-500/35 text-emerald-400 hover:bg-emerald-500/15 disabled:opacity-40 text-[10px] font-medium shrink-0 cursor-pointer"
+                              onClick={() => openCreateModal(null, gpuIdxStr, true)}
+                              className="px-1.5 py-0.5 rounded border border-emerald-500/35 text-emerald-400 hover:bg-emerald-500/15 text-[10px] font-medium shrink-0 cursor-pointer"
                               title={`使用 GPU #${gpuIdxStr} 创建新任务`}
                             >
                               用此卡创建
@@ -3375,7 +3395,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   <Rocket className="w-4 h-4 shrink-0" /> 前置步骤：部署 Jasna LTX 环境
                 </div>
                 <div className="text-xs text-slate-600 dark:text-slate-300">
-                  ① 算力节点已连接 ✓ → ② 环境预检（可选） → ③ 一键部署 Jasna LTX → ④ 在线激活后节点即就绪，可新建推理任务（「批量下载」可提前使用）。
+                  ① 算力节点已连接 ✓ → ② 环境预检（可选） → ③ 一键部署 Jasna LTX → ④ 在线激活后将自动启动已排队任务（可提前「新建任务」或「批量下载」）。
                 </div>
               </div>
               <div className="flex flex-wrap items-center justify-end gap-2">
@@ -3668,7 +3688,79 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               );
             })()}
 
-            {activeTasks.length === 0 && waitingTasks.length === 0 && (
+            {nodePendingPoolTasks.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-amber-400" />
+                    本节点待派发队列 ({nodePendingPoolTasks.length})
+                  </h3>
+                  <span className="text-[11px] text-slate-500">节点就绪后自动按序派发</span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {nodePendingPoolTasks.map((mt) => {
+                    const isPaused = mt.state === 'paused';
+                    return (
+                      <div
+                        key={mt.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setDetailManagedTaskId(mt.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setDetailManagedTaskId(mt.id);
+                          }
+                        }}
+                        className="rounded-xl border border-amber-500/25 bg-white dark:bg-slate-900/70 hover:border-amber-500/50 p-3 space-y-1.5 cursor-pointer transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex items-center gap-2">
+                            <span className="text-xs font-semibold truncate">{mt.title || mt.id}</span>
+                            <span
+                              className={`shrink-0 text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                                mt.spec.mode === 'trial'
+                                  ? 'bg-sky-500/15 text-sky-400'
+                                  : 'bg-emerald-500/15 text-emerald-400'
+                              }`}
+                            >
+                              {mt.spec.mode === 'trial' ? '试用测速' : '正式修复'}
+                            </span>
+                          </div>
+                          <span
+                            className={`shrink-0 text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                              isPaused
+                                ? 'bg-slate-500/20 text-slate-400'
+                                : 'bg-amber-500/15 text-amber-400'
+                            }`}
+                          >
+                            {isPaused ? '已暂停' : '排队等待'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono text-slate-500">
+                          <span>{mt.spec.model}</span>
+                          <span>·</span>
+                          <span>.{mt.spec.output_format || 'mp4'}</span>
+                          {mt.dispatch.target_gpu && (
+                            <>
+                              <span>·</span>
+                              <span>GPU #{mt.dispatch.target_gpu}</span>
+                            </>
+                          )}
+                        </div>
+                        {mt.wait_reason && (
+                          <div className="text-[11px] text-amber-500 dark:text-amber-300 truncate" title={mt.wait_reason}>
+                            {mt.wait_reason}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {activeTasks.length === 0 && waitingTasks.length === 0 && nodePendingPoolTasks.length === 0 && (
               <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-800 bg-white/50 dark:bg-slate-900/40 p-6 flex flex-col sm:flex-row items-center justify-between gap-3">
                 <div className="space-y-0.5 text-center sm:text-left">
                   <div className="text-sm font-semibold">当前暂无运行中或排队中的推理任务</div>
@@ -3678,7 +3770,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => openCreateModal(null)}
+                  onClick={() => openCreateModal(null, '', true)}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold shrink-0 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" /> 新建任务
@@ -4157,9 +4249,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         initialGpuIndex={createModalGpuIndex}
         initialCloneTask={cloneManagedTask}
         editTask={editManagedTask}
+        lockedToNode={createModalLockedToNode}
         activeTasks={activeTasks}
         onClose={() => {
           setCreateModalOpen(false);
+          setCreateModalLockedToNode(false);
           setCloneManagedTask(null);
           setEditManagedTask(null);
         }}

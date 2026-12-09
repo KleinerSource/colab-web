@@ -7,6 +7,7 @@ struct JasnaPublishTaskSheet: View {
     @Binding var cfgMeta: JasnaConfigResponse?
     let initialSession: String
     var initialDispatchMode: DispatchMode? = nil
+    var lockedToNode: Bool = false
     var initialCloneTask: ManagedTask? = nil
     var editTask: ManagedTask? = nil
     var onPublished: (([ManagedTask]) -> Void)? = nil
@@ -116,7 +117,20 @@ struct JasnaPublishTaskSheet: View {
     }
 
     private var activeCompanionPreset: JasnaAdvancedCompanionPreset? {
-        JasnaAdvancedCompanionPreset.all.first { $0.params == currentAdvancedParamValues }
+        let cur = currentAdvancedParamValues
+        return JasnaAdvancedCompanionPreset.all.first { preset in
+            let p = preset.params
+            return p.codec == cur.codec &&
+                p.cq == cur.cq &&
+                p.ltxOverlap == cur.ltxOverlap &&
+                p.ltxVaeEncoder == cur.ltxVaeEncoder &&
+                p.ltxVaeDecoder == cur.ltxVaeDecoder &&
+                p.ltxFast == cur.ltxFast &&
+                p.ltxLargeCanvas == cur.ltxLargeCanvas &&
+                p.upscale == cur.upscale &&
+                (p.upscale == "none" || p.upscaleHeight == cur.upscaleHeight) &&
+                p.encoderSettings == cur.encoderSettings
+        }
     }
 
     private func applyCompanionPreset(_ preset: JasnaAdvancedCompanionPreset) {
@@ -134,6 +148,7 @@ struct JasnaPublishTaskSheet: View {
     }
 
     private var isEditing: Bool { editTask != nil }
+    private var isLockedToNode: Bool { lockedToNode && !isEditing }
     private var editingNodeLocal: Bool { editTask?.usesNodeLocalInput == true }
 
     private var candidates: [NodeScheduleCandidate] {
@@ -168,7 +183,7 @@ struct JasnaPublishTaskSheet: View {
 
     private var availableNodesList: [(key: String, name: String, badge: String, gpus: [JasnaGPUStatus])] {
         if !candidates.isEmpty {
-            let list = editingNodeLocal
+            let list = (editingNodeLocal || isEditing)
                 ? sortedCandidates.filter { $0.jasnaInstalled || $0.nodeKey == targetNode }
                 : installedCandidates
             return list.map { c in
@@ -315,10 +330,12 @@ struct JasnaPublishTaskSheet: View {
         if uploadSuffixError != nil { return false }
         if encoderSettingsError != nil { return false }
         if isEditing { return true }
-        if dispatchMode == .pinned && targetNode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let effectiveMode: DispatchMode = isLockedToNode ? .pinned : dispatchMode
+        let effectiveTarget = isLockedToNode ? initialSession : targetNode
+        if effectiveMode == .pinned && effectiveTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return false
         }
-        if dispatchMode == .pool && candidateNodes.isEmpty {
+        if effectiveMode == .pool && candidateNodes.isEmpty {
             return false
         }
         switch inputSource {
@@ -336,7 +353,19 @@ struct JasnaPublishTaskSheet: View {
             Form {
                 if !isEditing {
                     presetsSection
-                    dispatchPolicySection
+                    if !isLockedToNode {
+                        dispatchPolicySection
+                    } else if let cand = selectedCandidate, !cand.jasnaInstalled {
+                        Section {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "info.circle.fill")
+                                    .foregroundColor(.orange)
+                                Text("当前节点尚未完成 Jasna 部署，创建后的任务将暂存在本节点队列中，待部署并激活完成后自动启动执行。")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
                     inputSourceSection
                 } else {
                     Section("编辑调度策略") {
@@ -349,7 +378,7 @@ struct JasnaPublishTaskSheet: View {
                 uploadAndCleanupSection
                 advancedParamsSection
             }
-            .navigationTitle(isEditing ? "编辑调度策略与参数" : "发布多节点任务")
+            .navigationTitle(isEditing ? "编辑调度策略与参数" : (isLockedToNode ? "新建视频任务" : "发布多节点任务"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -362,7 +391,7 @@ struct JasnaPublishTaskSheet: View {
                         if submitting {
                             ProgressView()
                         } else {
-                            Text(isEditing ? "保存修改" : "发布")
+                            Text(isEditing ? "保存修改" : (isLockedToNode ? "创建" : "发布"))
                                 .fontWeight(.semibold)
                         }
                     }
@@ -821,6 +850,16 @@ struct JasnaPublishTaskSheet: View {
                 Text("MKV").tag("mkv")
             }
             .pickerStyle(.segmented)
+
+            if isLockedToNode, let node = selectedCandidate, node.gpus.count > 1 {
+                Picker("计算显卡", selection: $targetGPU) {
+                    Text("自动选择空闲 GPU").tag("")
+                    ForEach(Array(node.gpus.enumerated()), id: \.offset) { offset, g in
+                        let idxVal = g.index ?? offset
+                        Text("GPU #\(idxVal) - \(g.name)").tag(String(idxVal))
+                    }
+                }
+            }
         }
     }
 
@@ -1138,21 +1177,35 @@ struct JasnaPublishTaskSheet: View {
                     }
                 }
 
-                Picker(selection: $upscaleHeight) {
-                    ForEach(JasnaUpscaleHeightOption.all) { opt in
-                        Text(opt.label).tag(opt.value)
+                if upscale == "none" {
+                    HStack {
+                        HStack(spacing: 6) {
+                            Text("目标高度")
+                            HelpTooltipButton(
+                                title: "超分目标高度 (--upscale-height)",
+                                message: "未开启超分（none）时此项不会下发；选择 span / realplksr / rtx-super-res 后生效"
+                            )
+                        }
+                        Spacer()
+                        Text("保持原分辨率")
+                            .foregroundColor(.secondary)
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text("目标高度")
-                        HelpTooltipButton(
-                            title: "超分目标高度 (--upscale-height)",
-                            message: upscale == "none" ? "未开启超分（none）时此项不会下发；选择 span / realplksr / rtx-super-res 后生效" : upscaleHeightOption.desc
-                        )
+                    .opacity(0.5)
+                } else {
+                    Picker(selection: $upscaleHeight) {
+                        ForEach(JasnaUpscaleHeightOption.all) { opt in
+                            Text(opt.label).tag(opt.value)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("目标高度")
+                            HelpTooltipButton(
+                                title: "超分目标高度 (--upscale-height)",
+                                message: upscaleHeightOption.desc
+                            )
+                        }
                     }
                 }
-                .disabled(upscale == "none")
-                .opacity(upscale == "none" ? 0.5 : 1.0)
 
                 Text("输出路径、暂存目录与磁盘安全检查均由执行节点配置自动决定。")
                     .font(.caption2)
@@ -1235,7 +1288,9 @@ struct JasnaPublishTaskSheet: View {
         }
 
         let installedSet = Set(installedCandidates.map(\.nodeKey))
-        if candidates.isEmpty || installedSet.contains(initialSession) {
+        if isLockedToNode {
+            targetNode = initialSession
+        } else if candidates.isEmpty || installedSet.contains(initialSession) {
             targetNode = initialSession
         } else {
             targetNode = installedCandidates.first?.nodeKey ?? ""
@@ -1244,14 +1299,24 @@ struct JasnaPublishTaskSheet: View {
         if let cfg = cfgMeta?.config {
             applyConfigDefaults(cfg)
         }
-        if let initMode = initialDispatchMode {
+        if isLockedToNode {
+            dispatchMode = .pinned
+            targetNode = initialSession
+            allowAutoReassign = false
+        } else if let initMode = initialDispatchMode {
             dispatchMode = initMode
         }
     }
 
     private func applyConfigDefaults(_ cfg: JasnaConfig) {
         applyingPreset = true
-        dispatchMode = DispatchMode(rawValue: cfg.defaultDispatchMode) ?? .auto
+        if isLockedToNode {
+            dispatchMode = .pinned
+            targetNode = initialSession
+            allowAutoReassign = false
+        } else {
+            dispatchMode = DispatchMode(rawValue: cfg.defaultDispatchMode) ?? .auto
+        }
         let nextMode = cfg.defaultMode == "trial" ? "trial" : "run"
         mode = nextMode
         splitMode = nextMode == "trial" ? .split : (SplitMode(rawValue: cfg.defaultSplitMode) ?? .split)
@@ -1452,13 +1517,18 @@ struct JasnaPublishTaskSheet: View {
     }
 
     private func submit() async {
+        let effectiveDispatchMode: DispatchMode = isLockedToNode ? .pinned : dispatchMode
+        let effectiveTargetNode = isLockedToNode ? initialSession : targetNode
         let installedSet = Set(installedCandidates.map(\.nodeKey))
-        if dispatchMode == .pinned {
-            if targetNode.isEmpty {
+        if effectiveDispatchMode == .pinned {
+            if effectiveTargetNode.isEmpty {
                 store.showToast(.error, title: "请选择目标算力节点")
                 return
             }
-            if !editingNodeLocal, let c = candidates.first(where: { $0.nodeKey == targetNode }), !c.jasnaInstalled {
+            let allowUndeployedTarget =
+                isLockedToNode ||
+                (isEditing && editTask?.dispatch.mode == "pinned" && editTask?.dispatch.targetNode == effectiveTargetNode)
+            if !editingNodeLocal, !allowUndeployedTarget, let c = candidates.first(where: { $0.nodeKey == effectiveTargetNode }), !c.jasnaInstalled {
                 store.showToast(.error, title: "该节点尚未部署 Jasna，禁止选择")
                 return
             }
@@ -1466,7 +1536,7 @@ struct JasnaPublishTaskSheet: View {
         let filteredPool = candidates.isEmpty
             ? Array(candidateNodes)
             : candidateNodes.filter { installedSet.contains($0) }
-        if dispatchMode == .pool && filteredPool.isEmpty {
+        if effectiveDispatchMode == .pool && filteredPool.isEmpty {
             store.showToast(.error, title: "请至少选择一个已部署 Jasna 的算力节点")
             return
         }
@@ -1498,11 +1568,11 @@ struct JasnaPublishTaskSheet: View {
         defer { submitting = false }
 
         let policy = DispatchPolicy(
-            mode: dispatchMode.rawValue,
-            targetNode: dispatchMode == .pinned ? targetNode : "",
-            targetGPU: dispatchMode == .pinned ? targetGPU : "",
-            candidateNodes: dispatchMode == .pool ? filteredPool : [],
-            allowAutoReassign: allowAutoReassign,
+            mode: effectiveDispatchMode.rawValue,
+            targetNode: effectiveDispatchMode == .pinned ? effectiveTargetNode : "",
+            targetGPU: effectiveDispatchMode == .pinned ? targetGPU : "",
+            candidateNodes: effectiveDispatchMode == .pool ? filteredPool : [],
+            allowAutoReassign: effectiveDispatchMode == .pinned ? false : allowAutoReassign,
             maxRetries: 3
         )
         let effectiveAutoUpload = (mode == "run") && autoUpload
@@ -1525,7 +1595,7 @@ struct JasnaPublishTaskSheet: View {
                     ltxVaeDecoder: vaeDecoder,
                     ltxSeed: ltxSeed,
                     upscale: upscale,
-                    upscaleHeight: upscaleHeight,
+                    upscaleHeight: upscale == "none" ? 0 : upscaleHeight,
                     encoderSettings: encoderSettings,
                     autoUpload: effectiveAutoUpload,
                     uploadMode: effectiveUploadMode,
@@ -1582,7 +1652,7 @@ struct JasnaPublishTaskSheet: View {
                 ltxVaeDecoder: vaeDecoder,
                 ltxSeed: ltxSeed,
                 upscale: upscale,
-                upscaleHeight: upscaleHeight,
+                upscaleHeight: upscale == "none" ? 0 : upscaleHeight,
                 encoderSettings: encoderSettings.isEmpty ? nil : encoderSettings,
                 autoUpload: effectiveAutoUpload,
                 uploadMode: effectiveUploadMode,

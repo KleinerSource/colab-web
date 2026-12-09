@@ -110,7 +110,6 @@ struct DriveMountState: Codable, Equatable {
     let mountPath: String
     let stage: String
     let authUrl: String?
-    let authProbeError: String?
     let output: String?
     let error: String?
     let mounted: Bool
@@ -122,7 +121,6 @@ struct DriveMountState: Codable, Equatable {
         case mountPath = "mount_path"
         case stage
         case authUrl = "auth_url"
-        case authProbeError = "auth_probe_error"
         case output
         case error
         case mounted

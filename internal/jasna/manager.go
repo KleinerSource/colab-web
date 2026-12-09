@@ -2671,13 +2671,22 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 	if seed == 0 {
 		seed = cfg.LTXSeed
 	}
-	upscale := req.Upscale
+	upscale := strings.ToLower(strings.TrimSpace(req.Upscale))
 	if upscale == "" {
-		upscale = cfg.Upscale
+		upscale = strings.ToLower(strings.TrimSpace(cfg.Upscale))
 	}
-	upscaleH := req.UpscaleHeight
-	if upscaleH == 0 {
-		upscaleH = cfg.UpscaleHeight
+	if upscale == "" {
+		upscale = "none"
+	}
+	upscaleH := 0
+	if upscale != "none" {
+		upscaleH = req.UpscaleHeight
+		if upscaleH == 0 {
+			upscaleH = cfg.UpscaleHeight
+		}
+		if upscaleH == 0 {
+			upscaleH = 1080
+		}
 	}
 	encSettings := cfg.EncoderSettings
 	if req.EncoderSettings != nil {
@@ -3145,7 +3154,9 @@ func (m *Manager) persistTaskDefaultsWithDriveSkip(
 		c.Jasna.LTXVAEDecoder = vaeDec
 		c.Jasna.LTXSeed = seed
 		c.Jasna.Upscale = upscale
-		c.Jasna.UpscaleHeight = upscaleH
+		if upscale != "none" && upscaleH > 0 {
+			c.Jasna.UpscaleHeight = upscaleH
+		}
 		c.Jasna.EncoderSettings = encSettings
 		if req.Mode == "run" {
 			c.Jasna.AutoUpload = autoUpload

@@ -331,8 +331,6 @@ type Service struct {
 
 	driveMu                   sync.Mutex
 	driveMounts               map[string]*activeDriveMount
-	driveAuthProber           func(ctx context.Context, accountID, endpoint string) (bool, error)
-	driveAuthPollInterval     time.Duration
 	driveMountStartingTimeout time.Duration
 	driveMountMountingTimeout time.Duration
 	driveMountInterruptHook   func(ctx context.Context, ref SessionRef)

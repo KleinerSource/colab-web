@@ -2,6 +2,26 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.31] - 2026-12-09
+
+### 功能与体验优化
+
+- **支持在节点未部署 Jasna 时提前于「环境节点管理」创建任务并展示待派发队列（Web + iOS）**：
+  - 节点环境管理页在未安装或正在部署 Jasna 时不再禁用「新建任务」与 GPU「用此卡创建」入口，允许提前配置任务参数并暂存为锁定当前节点的待派发任务（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)、[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)）；
+  - 节点环境页新增「本节点待派发队列」区块展示已锁定当前节点的本地排队任务及等待原因（如未部署/部署中），部署与在线激活完成后自动调度执行，并补充后端调度单元测试（[`scheduler_test.go`](internal/jasna/scheduler_test.go)）。
+- **简化「环境节点管理」入口的新建任务表单（Web + iOS）**：
+  - 从具体工作节点的「环境节点管理」视图点击「新建任务」（或 GPU 卡片「用此卡创建」）时，隐藏「算力节点分配策略 / 节点调度」区块及多节点就绪统计，标题与提交按钮精简为当前节点语义（多 GPU 节点保留目标 GPU 选择，单卡节点直接隐藏），提交时自动锁定派发到当前选定节点（`dispatch.mode = "pinned"`）。
+
+### 问题修复
+
+- **修复未开启超分（`none`）时任务参数与详情错误显示为 `none (1080p)` 的语义误导（后端 + Web + iOS）**：
+  - **详情与表单展示（[`JasnaTaskDetailModal.tsx`](web/src/components/JasnaTaskDetailModal.tsx)、[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)、[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)、[`JasnaTaskPoolModels.swift`](ios/ColabManager/Core/Models/JasnaTaskPoolModels.swift)）**：当超分算法为 `none` 时，任务详情固定展示 `none (原分辨率)`（兼容历史已落盘的 `upscale_height: 1080` 任务），创建/编辑弹窗在 `none` 状态下将目标高度占位展示为「保持原分辨率」且提交时置 `upscale_height = 0`，同时保留切换回超分算法时恢复原目标高度及配套方案高亮匹配；
+  - **后端落盘与变更判定（[`scheduler.go`](internal/jasna/scheduler.go)、[`manager.go`](internal/jasna/manager.go)、[`scheduler_test.go`](internal/jasna/scheduler_test.go)）**：`Publish`、`UpdateTask` 与 `SubmitTask` 在 `upscale == "none"` 时将任务 `UpscaleHeight` 规范化为 `0` 且不覆写全局默认超分高度，`taskExecutionSpecChanged` 在双方均为 `none` 时忽略历史高度差异避免误重置进度，并新增单元测试覆盖。
+- **修复未分配节点的排队任务（自动分配 / 自定义节点池）启用「按节点配置」自动上传时误显示「仅保留本地」的问题（后端 + Web + iOS）**：
+  - **后端上传策略解析与缓存清理（[`scheduler.go`](internal/jasna/scheduler.go)、[`scheduler_test.go`](internal/jasna/scheduler_test.go)）**：`enrichManagedTaskUploadTarget` 在任务尚未分配具体执行节点且采用动态节点上传策略（`spec.upload_mode == ""`、非 `pinned` 指定节点）时，不再回退读取全局默认配置（避免全局为 `none` 时被误判为「仅保留本地」），而是保持 `effective_upload_mode = ""` 待派发到实际节点后再解析生效；同时补全 `PublishTasks` 返回前补全、`UpdateTask` 变更上传配置或调度模式时的旧值清理，以及 `resetManagedTaskForRequeue` 重入队时的生效上传信息清空，并新增单元测试覆盖。
+  - **Web 与 iOS 详情展示（[`JasnaTaskDetailModal.tsx`](web/src/components/JasnaTaskDetailModal.tsx)、[`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)）**：对于未指定单节点且等待派发的动态上传任务，顶部路径区显示「上传策略: 按执行节点配置（派发后随分配设备生效）」而非「仅保留本地」或「未配置路径」，并在静态节点/路径提示中统一覆盖 `pool` 与 `auto` 两种多节点调度模式。
+- **移除 Google Drive 直连自动监听授权状态并恢复两步手动确认模式（后端 + Web + iOS）**：清理后端 `awaiting_auth` 阶段 `credentials-propagation` 自动轮询探测与 `?probe=1` 唤醒逻辑（[`drivemount.go`](internal/colab/drivemount.go)、[`service.go`](internal/colab/service.go)、[`handlers_sessions.go`](internal/server/handlers_sessions.go)、[`drivemount_test.go`](internal/colab/drivemount_test.go)），并将 Web 与 iOS 端恢复为「`1. 打开授权页` → `2. 已完成授权，继续挂载` / `2. 我已授权`」手动确认流程（[`types/index.ts`](web/src/types/index.ts)、[`client.ts`](web/src/api/client.ts)、[`DriveMountWidget.tsx`](web/src/components/DriveMountWidget.tsx)、[`FileModels.swift`](ios/ColabManager/Core/Models/FileModels.swift)、[`APIClient.swift`](ios/ColabManager/Core/Network/APIClient.swift)、[`DriveMountSection.swift`](ios/ColabManager/Components/DriveMountSection.swift)）。
+
 ## [0.9.30] - 2026-12-09
 
 ### 功能与体验优化
@@ -29,9 +49,6 @@
 - **修复 Colab Google Drive 直连挂载部分场景下长期卡在「正在连接设备并检测授权状态」且无法取消的问题（后端 + Web + iOS）**：
   - **后端超时防卡死与远端内核中断（[`drivemount.go`](internal/colab/drivemount.go)、[`state.go`](internal/colab/state.go)、[`service.go`](internal/colab/service.go)、[`proc_other.go`](internal/colab/proc_other.go)、[`proc_windows.go`](internal/colab/proc_windows.go)、[`drivemount_test.go`](internal/colab/drivemount_test.go)）**：为 `starting`（90 秒）与 `mounting`（120 秒）阶段增加独立超时中止及远端内核中断保护；`CancelDriveMount`、停止设备及重启内核联动中断远端 Colab 内核并清理 `sessions.json` 中残留的 `automation(drivemount)` 标记，新发起挂载前主动检测并中断残留堵塞内核；完善 Unix `-pgid` 进程组强杀并屏蔽无头环境下 `webbrowser` 阻塞，旧任务退场不覆写新任务 `yield` 与取消态；
   - **Web 与 iOS 取消竞态修复与反馈增强（[`DriveMountWidget.tsx`](web/src/components/DriveMountWidget.tsx)、[`DriveMountSection.swift`](ios/ColabManager/Components/DriveMountSection.swift)）**：引入轮询代数校验防止取消后过期状态响应覆写 UI，补充「取消中...」状态与显式错误提示、等待计时及最新 CLI 输出单行展示。
-- **修复 Google Drive 直连挂载浏览器授权完成后自动续挂载链路失效的问题（后端 + Web + iOS）**：
-  - **后端探测协议与状态机修复（[`drivemount.go`](internal/colab/drivemount.go)、[`handlers_sessions.go`](internal/server/handlers_sessions.go)、[`drivemount_test.go`](internal/colab/drivemount_test.go)）**：为 `probeDriveCredentialsPropagationHTTP` 的浅拷贝 `http.Client` 独立挂载 `cookiejar` 以保留 `GET` 下发 Cookie，新增 `parsePropagationJSON` 兼容 `)]}',` 等 XSSI 前缀并严格校验 `POST` 状态码与错误正文；修正 Python 回退探测的 `PUBLIC_SCOPES` 与 ADC `with_scopes` 行为并在旧 `token.json` 失效时自动回退 Keyring；屏蔽 `Connecting to https://colab.research.google.com...` 提前误判进入 `awaiting_auth`，新增 `?probe=1` 即时唤醒与连续探测错误日志/状态透出（`auth_probe_error`）；
-  - **Web 与 iOS 切回即时检测与诊断提示（[`types/index.ts`](web/src/types/index.ts)、[`client.ts`](web/src/api/client.ts)、[`DriveMountWidget.tsx`](web/src/components/DriveMountWidget.tsx)、[`FileModels.swift`](ios/ColabManager/Core/Models/FileModels.swift)、[`APIClient.swift`](ios/ColabManager/Core/Network/APIClient.swift)、[`DriveMountSection.swift`](ios/ColabManager/Components/DriveMountSection.swift)）**：用户从浏览器授权页切回窗口或 App 回到前台时立即触发 `?probe=1` 探测，并在自动探测连续异常时显示明确原因提示及手动续接指引。
 
 ## [0.9.28] - 2026-12-08
 

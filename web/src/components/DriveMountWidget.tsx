@@ -181,40 +181,6 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
       .catch(() => {});
   }, [mounted, isRunning, session, applyPolledState, startPoll]);
 
-  useEffect(() => {
-    if (mountState?.stage !== 'awaiting_auth' || !session) return;
-    const reqSession = session;
-    const triggerImmediateProbe = () => {
-      if (unmountedRef.current || sessionRef.current !== reqSession) return;
-      const reqEpoch = pollEpochRef.current;
-      api
-        .getDriveMountStatus(reqSession, true)
-        .then((res) => {
-          if (
-            unmountedRef.current ||
-            sessionRef.current !== reqSession ||
-            reqEpoch !== pollEpochRef.current ||
-            !res.state
-          ) {
-            return;
-          }
-          applyPolledState(res.state, true);
-        })
-        .catch(() => {});
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        triggerImmediateProbe();
-      }
-    };
-    window.addEventListener('focus', triggerImmediateProbe);
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => {
-      window.removeEventListener('focus', triggerImmediateProbe);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-    };
-  }, [mountState?.stage, session, applyPolledState]);
-
   const handleStart = async () => {
     if (!session) return;
     const reqSession = session;
@@ -348,7 +314,7 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
             <span>
               {mountState?.stage === 'starting'
                 ? `正在连接设备并检测 Google Drive 授权状态...${elapsedSec > 0 ? `（${elapsedSec}s）` : ''}`
-                : `已检测到授权完成，正在写入凭证并挂载 ${mountState?.mount_path || mountPath}...${elapsedSec > 0 ? `（${elapsedSec}s）` : ''}`}
+                : `正在写入凭证并挂载 ${mountState?.mount_path || mountPath}...${elapsedSec > 0 ? `（${elapsedSec}s）` : ''}`}
               {mountState?.stage === 'starting' && elapsedSec >= 20 ? ' · 如长时间无响应，可点击「取消挂载」中止并重试' : ''}
             </span>
           </div>
@@ -363,17 +329,8 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
       {mountState?.stage === 'awaiting_auth' && mountState.auth_url && (
         <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 p-2.5 space-y-2 text-[11px]">
           <div className="font-semibold text-sky-700 dark:text-sky-300">
-            需要 Google Drive 授权（完成后将自动继续挂载）
+            需要 Google Drive 授权（两步完成）
           </div>
-          <div className="flex items-center gap-1.5 text-sky-700/90 dark:text-sky-300/90">
-            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-            <span>正在自动监听授权状态，请在浏览器点击「允许」，授权完成后将自动继续挂载并关闭向导</span>
-          </div>
-          {mountState.auth_probe_error && (
-            <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-700 dark:text-amber-300">
-              自动检测暂不可用（{mountState.auth_probe_error}），完成授权后请点击下方「已授权未继续？手动检测」
-            </div>
-          )}
           <div className="flex flex-wrap items-center gap-2">
             <a
               href={mountState.auth_url}
@@ -381,7 +338,7 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
               rel="noreferrer"
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500 text-slate-950 font-semibold hover:bg-sky-400"
             >
-              <ExternalLink className="w-3 h-3" /> 打开授权页
+              <ExternalLink className="w-3 h-3" /> 1. 打开授权页
             </a>
             <button
               type="button"
@@ -400,9 +357,9 @@ export const DriveMountWidget: React.FC<DriveMountWidgetProps> = ({
               type="button"
               disabled={mountBusy}
               onClick={handleConfirm}
-              className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-slate-900/80 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-50"
             >
-              已授权未继续？手动检测
+              2. 已完成授权，继续挂载
             </button>
           </div>
         </div>

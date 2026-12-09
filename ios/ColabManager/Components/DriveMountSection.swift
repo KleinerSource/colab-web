@@ -4,7 +4,6 @@ import UIKit
 struct DriveMountSection: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.openURL) private var openURL
-    @Environment(\.scenePhase) private var scenePhase
 
     let session: String
     var mountPath: String = "/content/drive"
@@ -68,23 +67,11 @@ struct DriveMountSection: View {
 
             if mountState?.stage == "awaiting_auth", let authUrl = mountState?.authUrl, !authUrl.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("需要 Google Drive 授权（完成后自动继续）")
+                    Text("需要 Google Drive 授权（两步完成）")
                         .font(.caption.weight(.semibold))
                         .foregroundColor(.blue)
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.mini)
-                        Text("正在自动监听授权状态，浏览器点击「允许」后将自动继续挂载...")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                    if let probeErr = mountState?.authProbeError, !probeErr.isEmpty {
-                        Text("自动检测暂不可用（\(probeErr)），授权完成后可点击「手动继续」")
-                            .font(.caption2)
-                            .foregroundColor(.orange)
-                    }
                     HStack(spacing: 8) {
-                        Button("打开授权页") {
+                        Button("1. 打开授权页") {
                             if let url = URL(string: authUrl) {
                                 openURL(url)
                             }
@@ -99,11 +86,11 @@ struct DriveMountSection: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
 
-                        Button("手动继续") {
+                        Button("2. 我已授权") {
                             Task { await confirmMount() }
                         }
-                        .buttonStyle(.bordered)
-                        .tint(.secondary)
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
                         .controlSize(.small)
                         .disabled(isBusy)
                     }
@@ -121,7 +108,7 @@ struct DriveMountSection: View {
                         Text(
                             mountState?.stage == "starting"
                                 ? "正在连接设备并检测 Google Drive 授权状态..."
-                                : "已检测到授权，正在写入凭证并完成挂载..."
+                                : "正在写入凭证并完成挂载..."
                         )
                         .font(.caption)
                         .foregroundColor(.blue)
@@ -171,19 +158,6 @@ struct DriveMountSection: View {
         }
         .onDisappear {
             stopPoll()
-        }
-        .onChange(of: scenePhase) { phase in
-            guard phase == .active, mountState?.stage == "awaiting_auth", !session.isEmpty else { return }
-            let reqSession = session
-            let reqGen = pollGeneration
-            Task {
-                if let state = try? await store.api.driveMountStatus(session: reqSession, probe: true) {
-                    await MainActor.run {
-                        guard reqSession == session, reqGen == pollGeneration else { return }
-                        applyState(state, notifyOnSuccess: true)
-                    }
-                }
-            }
         }
     }
 

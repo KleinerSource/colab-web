@@ -1865,6 +1865,15 @@ func remoteTaskModeMatchesSpec(specMode, remoteMode string) bool {
 }
 
 func taskExecutionSpecChanged(prev, next TaskSpec) bool {
+	prevUpscale := strings.ToLower(strings.TrimSpace(prev.Upscale))
+	if prevUpscale == "" {
+		prevUpscale = "none"
+	}
+	nextUpscale := strings.ToLower(strings.TrimSpace(next.Upscale))
+	if nextUpscale == "" {
+		nextUpscale = "none"
+	}
+	upscaleChanged := prevUpscale != nextUpscale || (prevUpscale != "none" && prev.UpscaleHeight != next.UpscaleHeight)
 	return normalizeTaskMode(prev.Mode) != normalizeTaskMode(next.Mode) ||
 		strings.TrimSpace(prev.Model) != strings.TrimSpace(next.Model) ||
 		strings.ToLower(strings.TrimSpace(prev.OutputFormat)) != strings.ToLower(strings.TrimSpace(next.OutputFormat)) ||
@@ -1876,8 +1885,7 @@ func taskExecutionSpecChanged(prev, next TaskSpec) bool {
 		strings.TrimSpace(prev.LTXVAEEncoder) != strings.TrimSpace(next.LTXVAEEncoder) ||
 		strings.TrimSpace(prev.LTXVAEDecoder) != strings.TrimSpace(next.LTXVAEDecoder) ||
 		prev.LTXSeed != next.LTXSeed ||
-		strings.TrimSpace(prev.Upscale) != strings.TrimSpace(next.Upscale) ||
-		prev.UpscaleHeight != next.UpscaleHeight ||
+		upscaleChanged ||
 		strings.TrimSpace(prev.EncoderSettings) != strings.TrimSpace(next.EncoderSettings) ||
 		strings.TrimSpace(prev.OutputPattern) != strings.TrimSpace(next.OutputPattern)
 }
@@ -3057,6 +3065,9 @@ func resetManagedTaskForRequeue(t *ManagedTask, nowISO, waitReason string) {
 	t.TmuxAlive = false
 	t.OutputPath = ""
 	t.RemotePath = ""
+	t.EffectiveUploadMode = ""
+	t.EffectiveUploadDest = ""
+	t.EffectiveUploadSuffix = nil
 	t.CompletedItems = 0
 	t.FailedItems = 0
 	t.CurrentItemIndex = 0
@@ -4180,13 +4191,22 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 	if seed == 0 {
 		seed = baseCfg.LTXSeed
 	}
-	upscale := req.Upscale
+	upscale := strings.ToLower(strings.TrimSpace(req.Upscale))
 	if upscale == "" {
-		upscale = baseCfg.Upscale
+		upscale = strings.ToLower(strings.TrimSpace(baseCfg.Upscale))
 	}
-	upscaleH := req.UpscaleHeight
-	if upscaleH == 0 {
-		upscaleH = baseCfg.UpscaleHeight
+	if upscale == "" {
+		upscale = "none"
+	}
+	upscaleH := 0
+	if upscale != "none" {
+		upscaleH = req.UpscaleHeight
+		if upscaleH == 0 {
+			upscaleH = baseCfg.UpscaleHeight
+		}
+		if upscaleH == 0 {
+			upscaleH = 1080
+		}
 	}
 	encSettings := baseCfg.EncoderSettings
 	if req.EncoderSettings != nil {
@@ -4362,7 +4382,9 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 			c.Jasna.LTXVAEDecoder = spec.LTXVAEDecoder
 			c.Jasna.LTXSeed = spec.LTXSeed
 			c.Jasna.Upscale = spec.Upscale
-			c.Jasna.UpscaleHeight = spec.UpscaleHeight
+			if spec.Upscale != "" && spec.Upscale != "none" && spec.UpscaleHeight > 0 {
+				c.Jasna.UpscaleHeight = spec.UpscaleHeight
+			}
 			c.Jasna.EncoderSettings = spec.EncoderSettings
 			if spec.Mode == "run" {
 				c.Jasna.AutoUpload = spec.AutoUpload
@@ -4388,8 +4410,10 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 	refreshedCreated := make([]ManagedTask, 0, len(created))
 	for _, c := range created {
 		if latest, ok := s.poolStore.Get(c.ID); ok {
+			s.enrichManagedTaskUploadTarget(&latest)
 			refreshedCreated = append(refreshedCreated, latest)
 		} else {
+			s.enrichManagedTaskUploadTarget(&c)
 			refreshedCreated = append(refreshedCreated, c)
 		}
 	}
@@ -4409,6 +4433,7 @@ func (s *Scheduler) UpdateTask(ctx context.Context, id string, req UpdateManaged
 			return errors.New("运行中或正在派发的任务不支持直接修改配置，请先取消后再编辑重派")
 		}
 		prevSpec := t.Spec
+		prevDispatch := t.Dispatch
 		if req.Title != nil && strings.TrimSpace(*req.Title) != "" {
 			t.Title = strings.TrimSpace(*req.Title)
 		}
@@ -4511,6 +4536,27 @@ func (s *Scheduler) UpdateTask(ctx context.Context, id string, req UpdateManaged
 				sp.OutputPattern = DefaultOutputPattern(sp.Mode)
 			}
 
+			upscaleNorm := strings.ToLower(strings.TrimSpace(sp.Upscale))
+			if upscaleNorm == "" {
+				upscaleNorm = "none"
+			}
+			switch upscaleNorm {
+			case "none", "span", "realplksr", "rtx-super-res":
+			default:
+				return errors.New("超分算法仅支持 none、span、realplksr 或 rtx-super-res")
+			}
+			sp.Upscale = upscaleNorm
+			if upscaleNorm == "none" {
+				sp.UpscaleHeight = 0
+			} else {
+				if sp.UpscaleHeight == 0 {
+					sp.UpscaleHeight = 1080
+				}
+				if sp.UpscaleHeight != 1080 && sp.UpscaleHeight != 1440 && sp.UpscaleHeight != 2160 {
+					return errors.New("超分目标高度仅支持 1080、1440 或 2160")
+				}
+			}
+
 			sp.OutputPath = ""
 			sp.OutputDir = ""
 			sp.LocalCopyDir = ""
@@ -4542,6 +4588,16 @@ func (s *Scheduler) UpdateTask(ctx context.Context, id string, req UpdateManaged
 					t.AssignedGPU = ""
 				}
 			}
+		}
+		uploadOrDispatchChanged := prevSpec.AutoUpload != t.Spec.AutoUpload ||
+			strings.TrimSpace(prevSpec.UploadMode) != strings.TrimSpace(t.Spec.UploadMode) ||
+			strings.TrimSpace(prevSpec.UploadSuffix) != strings.TrimSpace(t.Spec.UploadSuffix) ||
+			prevDispatch.Mode != t.Dispatch.Mode ||
+			strings.TrimSpace(prevDispatch.TargetNode) != strings.TrimSpace(t.Dispatch.TargetNode)
+		if t.State == StatePending || t.State == StatePaused || uploadOrDispatchChanged {
+			t.EffectiveUploadMode = ""
+			t.EffectiveUploadDest = ""
+			t.EffectiveUploadSuffix = nil
 		}
 		t.UpdatedAt = nowISO
 		return nil
@@ -4617,7 +4673,7 @@ func (s *Scheduler) enrichManagedTaskUploadTarget(t *ManagedTask) {
 		t.EffectiveUploadSuffix = nil
 		return
 	}
-	if strings.TrimSpace(t.EffectiveUploadMode) != "" && strings.TrimSpace(t.EffectiveUploadDest) != "" {
+	if strings.TrimSpace(t.AssignedNode) != "" && strings.TrimSpace(t.EffectiveUploadMode) != "" && strings.TrimSpace(t.EffectiveUploadDest) != "" {
 		if t.EffectiveUploadSuffix == nil {
 			suf := strings.TrimSpace(t.Spec.UploadSuffix)
 			t.EffectiveUploadSuffix = &suf
@@ -4628,6 +4684,16 @@ func (s *Scheduler) enrichManagedTaskUploadTarget(t *ManagedTask) {
 	targetNode := strings.TrimSpace(t.AssignedNode)
 	if targetNode == "" && t.Dispatch.Mode == DispatchModePinned {
 		targetNode = strings.TrimSpace(t.Dispatch.TargetNode)
+	}
+	if targetNode == "" && specMode == "" {
+		t.EffectiveUploadMode = ""
+		t.EffectiveUploadDest = ""
+		if suf := strings.TrimSpace(t.Spec.UploadSuffix); suf != "" {
+			t.EffectiveUploadSuffix = &suf
+		} else {
+			t.EffectiveUploadSuffix = nil
+		}
+		return
 	}
 
 	var cfg config.JasnaConfig

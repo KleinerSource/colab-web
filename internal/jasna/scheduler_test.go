@@ -4704,6 +4704,161 @@ func TestManagedTaskEffectiveUploadPathEnrichmentAndSync(t *testing.T) {
 	}
 }
 
+func TestManagedTaskQueuedDynamicUploadEnrichmentAndEdit(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, _ = store.Update(func(c *config.AppConfig) {
+		c.Jasna.AutoUpload = false
+		c.Jasna.UploadMode = "none"
+	})
+
+	reg := nodes.NewRegistry(store, nil)
+	defer reg.Shutdown()
+	runner := &spyRunner{}
+	mgr := NewManager(runner, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	node, err := store.AddSSHNode(config.SSHNodeConfig{
+		Name:    "Upload Host",
+		Enabled: true,
+		Host:    "10.0.0.198",
+		JasnaOverride: &config.AccountJasnaOverride{
+			UploadMode: "rclone",
+			DriveDest:  "gdrive:Jasna/node198",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeKey := nodes.FormatSSHNodeKey(node.ID)
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:          "mt_q_pool",
+			Title:       "queued-pool",
+			InputSource: "url",
+			Spec: TaskSpec{
+				Mode:       "run",
+				Model:      "ltx-undistilled",
+				AutoUpload: true,
+				UploadMode: "",
+			},
+			Dispatch:  DispatchPolicy{Mode: DispatchModePool, CandidateNodes: []string{nodeKey}},
+			State:     StatePending,
+			CreatedAt: nowISO,
+			UpdatedAt: nowISO,
+		},
+		{
+			ID:          "mt_q_auto",
+			Title:       "queued-auto",
+			InputSource: "url",
+			Spec: TaskSpec{
+				Mode:       "run",
+				Model:      "ltx-undistilled",
+				AutoUpload: true,
+				UploadMode: "",
+			},
+			Dispatch:  DispatchPolicy{Mode: DispatchModeAuto},
+			State:     StatePending,
+			CreatedAt: nowISO,
+			UpdatedAt: nowISO,
+		},
+		{
+			ID:          "mt_q_pinned",
+			Title:       "queued-pinned",
+			InputSource: "url",
+			Spec: TaskSpec{
+				Mode:       "run",
+				Model:      "ltx-undistilled",
+				AutoUpload: true,
+				UploadMode: "",
+			},
+			Dispatch:  DispatchPolicy{Mode: DispatchModePinned, TargetNode: nodeKey},
+			State:     StatePending,
+			CreatedAt: nowISO,
+			UpdatedAt: nowISO,
+		},
+	})
+
+	snap := mgr.scheduler.BuildSnapshot(context.Background())
+	byID := map[string]ManagedTask{}
+	for _, tk := range snap.Tasks {
+		byID[tk.ID] = tk
+	}
+	for _, id := range []string{"mt_q_pool", "mt_q_auto"} {
+		tk := byID[id]
+		if tk.EffectiveUploadMode != "" || tk.EffectiveUploadDest != "" {
+			t.Fatalf("%s expected dynamic empty effective upload mode/dest, got mode=%q dest=%q", id, tk.EffectiveUploadMode, tk.EffectiveUploadDest)
+		}
+		got, ok := mgr.GetManagedTask(id)
+		if !ok || got.EffectiveUploadMode != "" || got.EffectiveUploadDest != "" {
+			t.Fatalf("%s GetManagedTask expected dynamic empty effective upload mode/dest, got mode=%q dest=%q", id, got.EffectiveUploadMode, got.EffectiveUploadDest)
+		}
+	}
+	if tk := byID["mt_q_pinned"]; tk.EffectiveUploadMode != "rclone" || tk.EffectiveUploadDest != "gdrive:Jasna/node198" {
+		t.Fatalf("mt_q_pinned expected node-resolved rclone target, got mode=%q dest=%q", tk.EffectiveUploadMode, tk.EffectiveUploadDest)
+	}
+
+	// Edit queued pool task: disable -> enable auto_upload with dynamic upload_mode ""
+	disabled := byID["mt_q_pool"].Spec
+	disabled.AutoUpload = false
+	disabled.UploadMode = "none"
+	upd1, err := mgr.UpdateManagedTask(context.Background(), "mt_q_pool", UpdateManagedTaskRequest{
+		Spec: &disabled,
+	})
+	if err != nil {
+		t.Fatalf("UpdateTask disable failed: %v", err)
+	}
+	if upd1.EffectiveUploadMode != "none" || upd1.EffectiveUploadDest != "" {
+		t.Fatalf("expected EffectiveUploadMode=none after disabling upload, got mode=%q dest=%q", upd1.EffectiveUploadMode, upd1.EffectiveUploadDest)
+	}
+
+	enabled := upd1.Spec
+	enabled.AutoUpload = true
+	enabled.UploadMode = ""
+	upd2, err := mgr.UpdateManagedTask(context.Background(), "mt_q_pool", UpdateManagedTaskRequest{
+		Spec: &enabled,
+	})
+	if err != nil {
+		t.Fatalf("UpdateTask re-enable failed: %v", err)
+	}
+	if upd2.EffectiveUploadMode != "" || upd2.EffectiveUploadDest != "" {
+		t.Fatalf("expected EffectiveUploadMode=\"\" after re-enabling pool upload, got mode=%q dest=%q", upd2.EffectiveUploadMode, upd2.EffectiveUploadDest)
+	}
+
+	// Switching queued pinned task to pool must clear stale resolved node upload target
+	poolDispatch := DispatchPolicy{Mode: DispatchModePool, CandidateNodes: []string{nodeKey}}
+	upd3, err := mgr.UpdateManagedTask(context.Background(), "mt_q_pinned", UpdateManagedTaskRequest{
+		Dispatch: &poolDispatch,
+	})
+	if err != nil {
+		t.Fatalf("UpdateTask pinned->pool failed: %v", err)
+	}
+	if upd3.EffectiveUploadMode != "" || upd3.EffectiveUploadDest != "" {
+		t.Fatalf("expected stale pinned upload target cleared on switch to pool, got mode=%q dest=%q", upd3.EffectiveUploadMode, upd3.EffectiveUploadDest)
+	}
+
+	// resetManagedTaskForRequeue must also clear effective upload metadata
+	stale := ManagedTask{
+		State:                 StateRunning,
+		EffectiveUploadMode:   "rclone",
+		EffectiveUploadDest:   "gdrive:Jasna/old",
+		EffectiveUploadSuffix: func() *string { s := ".bin"; return &s }(),
+	}
+	resetManagedTaskForRequeue(&stale, nowISO, "requeue")
+	if stale.EffectiveUploadMode != "" || stale.EffectiveUploadDest != "" || stale.EffectiveUploadSuffix != nil {
+		t.Fatalf("expected resetManagedTaskForRequeue to clear effective upload fields, got mode=%q dest=%q suf=%v",
+			stale.EffectiveUploadMode, stale.EffectiveUploadDest, stale.EffectiveUploadSuffix)
+	}
+}
+
 type multiAcctColabRunner struct {
 	mu          sync.Mutex
 	failAccB    bool
@@ -5788,5 +5943,179 @@ func TestSchedulerManualNodeDispatchDisableAndReenable(t *testing.T) {
 	}
 	if mt.State != StateRunning || mt.AssignedNode != "g4-ctrl" {
 		t.Fatalf("expected mt_ctrl_01 dispatched to g4-ctrl after re-enable, got state=%s node=%q", mt.State, mt.AssignedNode)
+	}
+}
+
+func TestUpscaleNoneOmitsHeightAndPreservesDefaults(t *testing.T) {
+	// 1. taskExecutionSpecChanged ignores height differences when upscale is disabled
+	if taskExecutionSpecChanged(
+		TaskSpec{Mode: "run", Model: "ltx-undistilled", OutputFormat: "mp4", Codec: "hevc", CQ: 20, Upscale: "none", UpscaleHeight: 1080},
+		TaskSpec{Mode: "run", Model: "ltx-undistilled", OutputFormat: "mp4", Codec: "hevc", CQ: 20, Upscale: "none", UpscaleHeight: 0},
+	) {
+		t.Fatalf("expected taskExecutionSpecChanged to return false for none+1080 vs none+0")
+	}
+	if !taskExecutionSpecChanged(
+		TaskSpec{Mode: "run", Model: "ltx-undistilled", OutputFormat: "mp4", Codec: "hevc", CQ: 20, Upscale: "span", UpscaleHeight: 1080},
+		TaskSpec{Mode: "run", Model: "ltx-undistilled", OutputFormat: "mp4", Codec: "hevc", CQ: 20, Upscale: "span", UpscaleHeight: 1440},
+	) {
+		t.Fatalf("expected taskExecutionSpecChanged to return true when enabled upscale height changes")
+	}
+	if !taskExecutionSpecChanged(
+		TaskSpec{Mode: "run", Model: "ltx-undistilled", OutputFormat: "mp4", Codec: "hevc", CQ: 20, Upscale: "none", UpscaleHeight: 0},
+		TaskSpec{Mode: "run", Model: "ltx-undistilled", OutputFormat: "mp4", Codec: "hevc", CQ: 20, Upscale: "span", UpscaleHeight: 1080},
+	) {
+		t.Fatalf("expected taskExecutionSpecChanged to return true when upscale mode changes")
+	}
+
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.Upscale = "span"
+		c.Jasna.UpscaleHeight = 1440
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	// 2. Publish with upscale=none & upscale_height=1080 stores UpscaleHeight=0 and keeps c.Jasna.UpscaleHeight=1440
+	pubNone, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource:   "url",
+		URLs:          []string{"https://example.com/720p.mp4"},
+		Mode:          "run",
+		Model:         "ltx-undistilled",
+		Upscale:       "none",
+		UpscaleHeight: 1080,
+		Dispatch:      DispatchPolicy{Mode: DispatchModeAuto},
+	})
+	if err != nil {
+		t.Fatalf("PublishManagedTasks(none) failed: %v", err)
+	}
+	if pubNone == nil || len(pubNone.Tasks) != 1 || pubNone.Tasks[0].Spec.Upscale != "none" || pubNone.Tasks[0].Spec.UpscaleHeight != 0 {
+		t.Fatalf("expected upscale=none and upscale_height=0, got %+v", pubNone)
+	}
+	if cfg := store.Get().Jasna; cfg.Upscale != "none" || cfg.UpscaleHeight != 1440 {
+		t.Fatalf("expected Jasna config Upscale=none and preserved UpscaleHeight=1440, got %+v", cfg)
+	}
+
+	// 3. Publish with upscale=span & upscale_height=1440 stores UpscaleHeight=1440
+	pubSpan, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource:   "url",
+		URLs:          []string{"https://example.com/480p.mp4"},
+		Mode:          "run",
+		Model:         "ltx-undistilled",
+		Upscale:       "span",
+		UpscaleHeight: 1440,
+		Dispatch:      DispatchPolicy{Mode: DispatchModeAuto},
+	})
+	if err != nil {
+		t.Fatalf("PublishManagedTasks(span) failed: %v", err)
+	}
+	if pubSpan == nil || len(pubSpan.Tasks) != 1 || pubSpan.Tasks[0].Spec.Upscale != "span" || pubSpan.Tasks[0].Spec.UpscaleHeight != 1440 {
+		t.Fatalf("expected upscale=span and upscale_height=1440, got %+v", pubSpan)
+	}
+
+	// 4. UpdateTask switching back to upscale=none clears UpscaleHeight to 0
+	updatedSpec := pubSpan.Tasks[0].Spec
+	updatedSpec.Upscale = "none"
+	updatedSpec.UpscaleHeight = 1440
+	updated, err := mgr.UpdateManagedTask(context.Background(), pubSpan.Tasks[0].ID, UpdateManagedTaskRequest{Spec: &updatedSpec})
+	if err != nil {
+		t.Fatalf("UpdateManagedTask failed: %v", err)
+	}
+	if updated.Spec.Upscale != "none" || updated.Spec.UpscaleHeight != 0 {
+		t.Fatalf("expected updated task spec upscale=none and upscale_height=0, got %+v", updated.Spec)
+	}
+}
+
+func TestPublishPinnedTaskOnUndeployedNodeQueuesUntilReady(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.AddSSHNode(config.SSHNodeConfig{
+		ID:            "node_raw",
+		Name:          "Raw-Node",
+		Host:          "10.0.0.99",
+		User:          "root",
+		Enabled:       true,
+		MaxConcurrent: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := nodes.NewRegistry(store, nil)
+	reg.UpdateProbeCache("ssh::node_raw", nodes.ProbeSummary{
+		Online:      true,
+		GPUNames:    []string{"RTX 4090"},
+		GPUCount:    1,
+		ProbedAtSec: time.Now().Unix(),
+	})
+
+	var submitCalled atomic.Bool
+	spy := &spyRunner{
+		onRun: func(args []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, "task-submit") {
+				submitCalled.Store(true)
+			}
+			return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+		},
+	}
+
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::node_raw"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "ssh::node_raw",
+			MaxConcurrent: 2,
+			GPUs:          []GPUStatus{{Index: 0, Name: "RTX 4090", MemTotalMB: 24576}},
+			Env: EnvStatus{
+				JasnaInstalled: false,
+				WorkerReady:    true,
+				WorkerVersion:  minWorkerVersionForStaging,
+				DiskFreeGB:     100,
+			},
+		},
+	}
+	mgr.mu.Unlock()
+
+	pubResp, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "url",
+		URLs:        []string{"https://example.com/raw-node-demo.mp4"},
+		Mode:        "run",
+		Model:       "ltx-undistilled",
+		Dispatch: DispatchPolicy{
+			Mode:       DispatchModePinned,
+			TargetNode: "ssh::node_raw",
+		},
+	})
+	if err != nil {
+		t.Fatalf("PublishManagedTasks pinned to undeployed node failed: %v", err)
+	}
+	if pubResp == nil || len(pubResp.Tasks) != 1 {
+		t.Fatalf("expected 1 queued task, got %+v", pubResp)
+	}
+	mt := pubResp.Tasks[0]
+	if mt.State != StatePending {
+		t.Fatalf("expected task to stay in StatePending on undeployed node, got %s", mt.State)
+	}
+	if !strings.Contains(mt.WaitReason, "未部署 Jasna") {
+		t.Fatalf("expected WaitReason to mention 未部署 Jasna, got %q", mt.WaitReason)
+	}
+	if submitCalled.Load() {
+		t.Fatalf("expected task NOT to dispatch remotely while Jasna is not installed")
 	}
 }

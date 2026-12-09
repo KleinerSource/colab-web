@@ -1106,7 +1106,6 @@ export interface DriveMountState {
   mount_path: string;
   stage: 'idle' | 'starting' | 'awaiting_auth' | 'mounting' | 'succeeded' | 'failed' | 'cancelled';
   auth_url?: string;
-  auth_probe_error?: string;
   output?: string;
   error?: string;
   mounted: boolean;

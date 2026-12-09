@@ -80,6 +80,7 @@ interface JasnaCreateTaskModalProps {
   initialGpuIndex?: string;
   initialCloneTask?: ManagedTask | null;
   editTask?: ManagedTask | null;
+  lockedToNode?: boolean;
   activeTasks?: JasnaTaskStatus[];
   onClose: () => void;
   onPublished?: (tasks: ManagedTask[]) => void;
@@ -114,6 +115,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   initialGpuIndex,
   initialCloneTask,
   editTask,
+  lockedToNode = false,
   activeTasks = [],
   onClose,
   onPublished,
@@ -121,6 +123,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 }) => {
   const { pushToast } = useToast();
   const isEditing = Boolean(editTask);
+  const isLockedToNode = Boolean(lockedToNode) && !isEditing;
   const editingNodeLocal = isEditing && isNodeLocalManagedTask(editTask);
 
   // Dispatch policy state
@@ -250,7 +253,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         p.ltx_fast === currentAdvancedValues.ltx_fast &&
         p.ltx_large_canvas === currentAdvancedValues.ltx_large_canvas &&
         p.upscale === currentAdvancedValues.upscale &&
-        p.upscale_height === currentAdvancedValues.upscale_height &&
+        (p.upscale === 'none' || p.upscale_height === currentAdvancedValues.upscale_height) &&
         p.encoder_settings === currentAdvancedValues.encoder_settings
       );
     });
@@ -428,8 +431,9 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       setTaskTitle(forEdit ? mt.title : `${mt.title} (副本)`);
       setDispatchMode(lockedNodeLocal ? 'pinned' : mt.dispatch.mode || 'auto');
       const preferredTarget = mt.dispatch.target_node || mt.assigned_node || session || '';
+      const keepPinnedEditTarget = forEdit && mt.dispatch.mode === 'pinned';
       const safeTarget =
-        lockedNodeLocal || !preferredTarget || installedNodeKeySet.has(preferredTarget) || nodeCandidates.length === 0
+        lockedNodeLocal || keepPinnedEditTarget || !preferredTarget || installedNodeKeySet.has(preferredTarget) || nodeCandidates.length === 0
           ? preferredTarget || installedNodeCandidates[0]?.node_key || ''
           : installedNodeCandidates[0]?.node_key || '';
       setTargetNode(safeTarget);
@@ -524,18 +528,20 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       const maxCQ = nextCodec === 'av1' ? 63 : 51;
       const nextCQ = cfg.cq && cfg.cq > 0 ? Math.min(maxCQ, Math.max(1, cfg.cq)) : 20;
 
-      const defDispatch: DispatchMode =
-        cfg.default_dispatch_mode === 'pool' || cfg.default_dispatch_mode === 'pinned'
-          ? cfg.default_dispatch_mode
-          : 'auto';
+      const defDispatch: DispatchMode = isLockedToNode
+        ? 'pinned'
+        : cfg.default_dispatch_mode === 'pool' || cfg.default_dispatch_mode === 'pinned'
+        ? cfg.default_dispatch_mode
+        : 'auto';
       setDispatchMode(defDispatch);
       setSplitMode(nextMode === 'trial' ? 'split' : cfg.default_split_mode === 'single_batch' ? 'single_batch' : 'split');
       setCleanupStagedInput(cfg.cleanup_staged_input ?? true);
-      setAllowAutoReassign(true);
-      const preferredTarget =
-        session && (nodeCandidates.length === 0 || installedNodeKeySet.has(session))
-          ? session
-          : installedNodeCandidates[0]?.node_key || '';
+      setAllowAutoReassign(isLockedToNode ? false : true);
+      const preferredTarget = isLockedToNode
+        ? session
+        : session && (nodeCandidates.length === 0 || installedNodeKeySet.has(session))
+        ? session
+        : installedNodeCandidates[0]?.node_key || '';
       setTargetNode(preferredTarget);
       setCandidateNodes(installedNodeCandidates.map((n) => n.node_key));
       setTaskTitle('');
@@ -566,12 +572,14 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       setSelectedPresetId('');
       setPresetNameInput('');
     },
-    [nodeDownloadDir, nodeWorkBase, session, nodeCandidates, installedNodeCandidates, installedNodeKeySet]
+    [nodeDownloadDir, nodeWorkBase, session, nodeCandidates, installedNodeCandidates, installedNodeKeySet, isLockedToNode]
   );
 
   // Continuously strip undeployed nodes from active selections
   useEffect(() => {
-    if (!open || editingNodeLocal || nodeCandidates.length === 0) return;
+    const editingPinnedTarget =
+      isEditing && editTask?.dispatch.mode === 'pinned' && targetNode === editTask.dispatch.target_node;
+    if (!open || editingNodeLocal || isLockedToNode || editingPinnedTarget || nodeCandidates.length === 0) return;
     setCandidateNodes((prev) => {
       const next = prev.filter((k) => installedNodeKeySet.has(k));
       return next.length === prev.length ? prev : next;
@@ -838,13 +846,19 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       pushToast({ type: 'error', title: '自定义编码参数格式无效', detail: encoderSettingsErr });
       return;
     }
-    if (dispatchMode === 'pinned') {
-      if (!targetNode.trim()) {
+    const effectiveDispatchMode: DispatchMode = isLockedToNode ? 'pinned' : dispatchMode;
+    const effectiveTargetNode = isLockedToNode ? session.trim() : targetNode.trim();
+
+    if (effectiveDispatchMode === 'pinned') {
+      if (!effectiveTargetNode) {
         pushToast({ type: 'error', title: '请选择目标算力节点' });
         return;
       }
-      const targetCand = nodeCandidates.find((n) => n.node_key === targetNode.trim());
-      if (targetCand && !targetCand.jasna_installed) {
+      const targetCand = nodeCandidates.find((n) => n.node_key === effectiveTargetNode);
+      const allowUndeployedTarget =
+        isLockedToNode ||
+        (isEditing && editTask?.dispatch.mode === 'pinned' && editTask?.dispatch.target_node === effectiveTargetNode);
+      if (!allowUndeployedTarget && targetCand && !targetCand.jasna_installed) {
         pushToast({ type: 'error', title: '该节点尚未部署 Jasna，禁止选择' });
         return;
       }
@@ -853,22 +867,22 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       nodeCandidates.length > 0
         ? candidateNodes.filter((k) => installedNodeKeySet.has(k))
         : candidateNodes;
-    if (dispatchMode === 'pool' && validPoolNodes.length === 0) {
+    if (effectiveDispatchMode === 'pool' && validPoolNodes.length === 0) {
       pushToast({ type: 'error', title: '请至少选择一个已部署 Jasna 的算力节点' });
       return;
     }
 
     const isNodeLocalInput =
-      dispatchMode === 'pinned' &&
+      effectiveDispatchMode === 'pinned' &&
       (inputSource === 'remote' || inputSource === 'batch' || inputSource === 'dir');
     const dispatchPolicy: DispatchPolicy = {
-      mode: dispatchMode,
-      target_node: dispatchMode === 'pinned' ? targetNode.trim() : undefined,
-      target_gpu: dispatchMode === 'pinned' && supportsMultiGPU ? gpuIndex.trim() || undefined : undefined,
-      candidate_nodes: dispatchMode === 'pool' ? validPoolNodes : undefined,
-      allow_auto_reassign: dispatchMode !== 'pinned' ? allowAutoReassign : false,
+      mode: effectiveDispatchMode,
+      target_node: effectiveDispatchMode === 'pinned' ? effectiveTargetNode : undefined,
+      target_gpu: effectiveDispatchMode === 'pinned' && supportsMultiGPU ? gpuIndex.trim() || undefined : undefined,
+      candidate_nodes: effectiveDispatchMode === 'pool' ? validPoolNodes : undefined,
+      allow_auto_reassign: effectiveDispatchMode !== 'pinned' ? allowAutoReassign : false,
       max_retries:
-        dispatchMode === 'pinned'
+        effectiveDispatchMode === 'pinned'
           ? isNodeLocalInput
             ? 0
             : 3
@@ -897,7 +911,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
             ltx_vae_encoder: vaeEncoder,
             ltx_vae_decoder: vaeDecoder,
             upscale,
-            upscale_height: upscaleHeight,
+            upscale_height: upscale === 'none' ? 0 : upscaleHeight,
             encoder_settings: encoderSettings.trim(),
             auto_upload: mode === 'run' && autoUpload,
             upload_mode: mode === 'run' && autoUpload ? '' : 'none',
@@ -980,7 +994,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       ltx_vae_encoder: vaeEncoder,
       ltx_vae_decoder: vaeDecoder,
       upscale,
-      upscale_height: upscaleHeight,
+      upscale_height: upscale === 'none' ? 0 : upscaleHeight,
       encoder_settings: encoderSettings.trim(),
       auto_upload: mode === 'run' && autoUpload,
       upload_mode: mode === 'run' && autoUpload ? '' : 'none',
@@ -996,11 +1010,16 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       const pendingCnt = res.tasks.length - dispatchedCnt;
       pushToast({
         type: dispatchedCnt > 0 ? 'success' : 'info',
-        title: `已发布 ${res.tasks.length} 个任务到本地任务池`,
-        detail:
-          dispatchedCnt > 0
-            ? `${dispatchedCnt} 个已立即分配到算力节点运行${pendingCnt > 0 ? `，${pendingCnt} 个排队等待空闲节点` : ''}`
-            : `已保存完整配置并排队等待算力节点就绪（可随时调整节点策略）`,
+        title: isLockedToNode
+          ? `已创建 ${res.tasks.length} 个任务`
+          : `已发布 ${res.tasks.length} 个任务到本地任务池`,
+        detail: isLockedToNode
+          ? dispatchedCnt > 0
+            ? `${dispatchedCnt} 个已立即在当前节点启动${pendingCnt > 0 ? `，${pendingCnt} 个排队等待当前节点空闲` : ''}`
+            : '已加入当前节点任务队列，待空闲槽位后自动执行'
+          : dispatchedCnt > 0
+          ? `${dispatchedCnt} 个已立即分配到算力节点运行${pendingCnt > 0 ? `，${pendingCnt} 个排队等待空闲节点` : ''}`
+          : '已保存完整配置并排队等待算力节点就绪（可随时调整节点策略）',
       });
       onPublished?.(res.tasks);
       onClose();
@@ -1477,18 +1496,22 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
               />
             </div>
             <select
-              value={upscaleHeight}
+              value={upscale === 'none' ? '' : upscaleHeight}
               disabled={upscale === 'none'}
               onChange={(e) => setUpscaleHeight(Number(e.target.value))}
               className={`w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1.5 ${
                 upscale === 'none' ? 'opacity-50 cursor-not-allowed' : ''
               }`}
             >
-              {JASNA_UPSCALE_HEIGHT_OPTIONS.map((h) => (
-                <option key={h.value} value={h.value}>
-                  {h.label}
-                </option>
-              ))}
+              {upscale === 'none' ? (
+                <option value="">保持原分辨率（未启用超分）</option>
+              ) : (
+                JASNA_UPSCALE_HEIGHT_OPTIONS.map((h) => (
+                  <option key={h.value} value={h.value}>
+                    {h.label}
+                  </option>
+                ))
+              )}
             </select>
           </div>
         </div>
@@ -1524,16 +1547,24 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         bodyClassName="p-0"
         title={
           <div className="flex flex-wrap items-center gap-2">
-            <span>{isEditing ? `编辑任务 (${editTask?.id})` : '发布多节点视频任务'}</span>
-            <span
-              className={`text-[11px] px-2 py-0.5 rounded-full font-mono font-semibold border ${
-                freeSlotsInScope > 0
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                  : 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-400'
-              }`}
-            >
-              就绪节点 {readyCount}/{scopedCandidates.length}
-            </span>
+            <span>{isEditing ? `编辑任务 (${editTask?.id})` : isLockedToNode ? '新建视频任务' : '发布多节点视频任务'}</span>
+            {isLockedToNode ? (
+              (effectiveTargetNodeObj?.name || effectiveCandidateObj?.name || session) && (
+                <span className="text-[11px] px-2 py-0.5 rounded-full font-mono font-semibold border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
+                  {effectiveTargetNodeObj?.name || effectiveCandidateObj?.name || session}
+                </span>
+              )
+            ) : (
+              <span
+                className={`text-[11px] px-2 py-0.5 rounded-full font-mono font-semibold border ${
+                  freeSlotsInScope > 0
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                    : 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                }`}
+              >
+                就绪节点 {readyCount}/{scopedCandidates.length}
+              </span>
+            )}
           </div>
         }
         headerExtra={
@@ -1599,6 +1630,10 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
               {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4 fill-current" />}
               {isEditing
                 ? '保存修改'
+                : isLockedToNode
+                ? freeSlotsInScope > 0
+                  ? '创建并启动任务'
+                  : '加入当前节点队列'
                 : freeSlotsInScope > 0
                 ? '发布并自动调度'
                 : '发布到本地队列（等待空闲节点）'}
@@ -1608,6 +1643,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       >
         <form id="jasna-create-task-form" onSubmit={handleSubmitTask} className="p-4 sm:p-5 space-y-4">
           {/* Section 1: Dispatch Strategy */}
+          {!isLockedToNode && (
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
@@ -1763,7 +1799,9 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                       >
                         <option value="">-- 请选择算力节点 --</option>
                         {sortedNodeCandidates.map((n) => {
-                          const disabled = !n.jasna_installed;
+                          const disabled =
+                            !n.jasna_installed &&
+                            !(isEditing && editTask?.dispatch.mode === 'pinned' && n.node_key === editTask.dispatch.target_node);
                           const statusText = disabled
                             ? n.deploy_busy
                               ? '部署中 (不可选)'
@@ -1839,6 +1877,16 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {isLockedToNode && effectiveCandidateObj && !effectiveCandidateObj.jasna_installed && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500 dark:text-amber-400" />
+              <span>
+                当前节点尚未完成 Jasna 部署，创建后的任务将暂存在本节点队列中，待部署并激活完成后自动启动执行。
+              </span>
+            </div>
+          )}
 
             {/* Presets Bar */}
             {!isEditing && (
@@ -2155,7 +2203,11 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                   <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 space-y-2 text-xs">
                     <div className="text-sky-300 font-medium">
                       {mode === 'trial'
-                        ? `检测到 ${parsedMultiItems.length} 部影片，试用测速将拆分为独立任务并行分发：`
+                        ? isLockedToNode
+                          ? `检测到 ${parsedMultiItems.length} 部影片，试用测速将拆分为独立任务依次执行：`
+                          : `检测到 ${parsedMultiItems.length} 部影片，试用测速将拆分为独立任务并行分发：`
+                        : isLockedToNode
+                        ? `检测到 ${parsedMultiItems.length} 部影片，请选择任务处理方式：`
                         : `检测到 ${parsedMultiItems.length} 部影片，请选择多节点调度方式：`}
                     </div>
                     <div className="flex flex-wrap justify-end">
@@ -2169,7 +2221,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                               : 'text-slate-400'
                           }`}
                         >
-                          拆分为独立任务（多节点并行）
+                          {isLockedToNode ? '拆分为独立任务' : '拆分为独立任务（多节点并行）'}
                         </button>
                         <button
                           type="button"
@@ -2182,7 +2234,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                               : 'text-slate-400'
                           }`}
                         >
-                          合并为单节点批处理
+                          {isLockedToNode ? '合并为批处理任务' : '合并为单节点批处理'}
                         </button>
                       </div>
                     </div>
@@ -2193,6 +2245,26 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
 
             {/* Model / Format / Upload & Automation */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-3.5 space-y-3">
+              {isLockedToNode && supportsMultiGPU && (nodeGPUs.length > 1 || Boolean(gpuIndex)) && (
+                <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-slate-200/70 dark:border-slate-800 text-xs">
+                  <span className="font-medium text-slate-600 dark:text-slate-300 shrink-0">目标 GPU</span>
+                  <select
+                    value={gpuIndex}
+                    onChange={(e) => setGpuIndex(e.target.value)}
+                    className="flex-1 min-w-[200px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono"
+                  >
+                    <option value="">自动选择空闲 GPU</option>
+                    {nodeGPUs.map((g, idx) => {
+                      const val = String(g.index ?? idx);
+                      return (
+                        <option key={val} value={val}>
+                          {formatGPUOptionLabel(g, idx, gpuActiveTaskCounts[val] || 0)}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
               <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
                 <div className="md:col-span-5 space-y-1">
                   <div className="flex items-center gap-1.5">

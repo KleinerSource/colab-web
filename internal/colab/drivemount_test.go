@@ -3,13 +3,9 @@ package colab
 import (
 	"bufio"
 	"context"
-	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -246,39 +242,6 @@ func TestCancelDriveMountClearsYieldAndResumesBridge(t *testing.T) {
 	}
 }
 
-func TestStartDriveMountAutoDetectsAuthAndCompletes(t *testing.T) {
-	svc := newDriveMountTestService(t, true)
-	svc.driveAuthPollInterval = 20 * time.Millisecond
-
-	var probeCalls atomic.Int32
-	svc.driveAuthProber = func(_ context.Context, _ string, _ string) (bool, error) {
-		if probeCalls.Add(1) >= 3 {
-			return true, nil
-		}
-		return false, nil
-	}
-
-	var onMountedCalls atomic.Int32
-	if _, err := svc.StartDriveMount("g4", "/content/drive", func() {
-		onMountedCalls.Add(1)
-	}); err != nil {
-		t.Fatalf("StartDriveMount failed: %v", err)
-	}
-
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		cur := svc.GetDriveMountStatus("g4")
-		if cur.Stage == "succeeded" {
-			if !cur.Mounted || onMountedCalls.Load() != 1 || probeCalls.Load() < 3 {
-				t.Fatalf("expected auto-confirmed mount completion, cur=%+v calls=%d probes=%d", cur, onMountedCalls.Load(), probeCalls.Load())
-			}
-			return
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for auto-detected Drive mount completion, last=%+v probes=%d", svc.GetDriveMountStatus("g4"), probeCalls.Load())
-}
-
 type alreadyMountedRunner struct {
 	driveMountSpyRunner
 }
@@ -322,60 +285,6 @@ func TestStartDriveMountAlreadyMountedOutput(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for already-mounted state, last=%+v", svc.GetDriveMountStatus("g4"))
-}
-
-func TestProbeDriveCredentialsPropagationHTTP(t *testing.T) {
-	var mu sync.Mutex
-	var postAttempt int
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/tun/m/credentials-propagation/m-s-test" {
-			t.Fatalf("unexpected path: %s", r.URL.Path)
-		}
-		q := r.URL.Query()
-		if q.Get("dryrun") != "true" || q.Get("authtype") != "dfs_ephemeral" || q.Get("propagate") != "true" {
-			t.Fatalf("unexpected query params: %s", r.URL.RawQuery)
-		}
-		if r.Header.Get("Authorization") != "Bearer test-access-tok" {
-			t.Fatalf("missing bearer token: %q", r.Header.Get("Authorization"))
-		}
-		switch r.Method {
-		case http.MethodGet:
-			_, _ = w.Write([]byte(")]}'\n{\"token\":\"xsrf-123\"}"))
-		case http.MethodPost:
-			if r.Header.Get("X-Goog-Colab-Token") != "xsrf-123" {
-				t.Fatalf("missing xsrf header: %q", r.Header.Get("X-Goog-Colab-Token"))
-			}
-			if err := r.ParseMultipartForm(1 << 20); err != nil {
-				t.Fatalf("ParseMultipartForm failed: %v", err)
-			}
-			if got := r.FormValue("file_id"); got != "empty.ipynb" {
-				t.Fatalf("expected file_id=empty.ipynb, got %q", got)
-			}
-			mu.Lock()
-			postAttempt++
-			curAttempt := postAttempt
-			mu.Unlock()
-			if curAttempt == 1 {
-				_, _ = w.Write([]byte(")]}'\n{\"success\":false,\"unauthorized_redirect_uri\":\"https://accounts.google.com/o/oauth2/auth\"}"))
-				return
-			}
-			_, _ = w.Write([]byte(")]}'\n{\"success\":true}"))
-		default:
-			t.Fatalf("unexpected method: %s", r.Method)
-		}
-	}))
-	defer srv.Close()
-
-	granted1, status1, err := probeDriveCredentialsPropagationHTTP(context.Background(), srv.Client(), srv.URL, "m-s-test", "test-access-tok")
-	if err != nil || status1 != http.StatusOK || granted1 {
-		t.Fatalf("first probe expected (false, 200, nil), got (%v, %d, %v)", granted1, status1, err)
-	}
-
-	granted2, status2, err := probeDriveCredentialsPropagationHTTP(context.Background(), srv.Client(), srv.URL, "m-s-test", "test-access-tok")
-	if err != nil || status2 != http.StatusOK || !granted2 {
-		t.Fatalf("second probe expected (true, 200, nil), got (%v, %d, %v)", granted2, status2, err)
-	}
 }
 
 type hangingDriveMountRunner struct {
@@ -576,35 +485,6 @@ func TestCancelDriveMountClearsStaleRunningInSessionsJSON(t *testing.T) {
 	t.Fatalf("expected stale running marker cleared from sessions.json, got %q", m["g4"].Running)
 }
 
-func TestProbeDriveCredentialsPropagationHTTPCookieAndCommaXSSI(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			http.SetCookie(w, &http.Cookie{Name: "colab_xsrf", Value: "cookie-val", Path: "/"})
-			_, _ = w.Write([]byte(")]}',\n{\"token\":\"xsrf-123\"}"))
-		case http.MethodPost:
-			c, err := r.Cookie("colab_xsrf")
-			if err != nil || c.Value != "cookie-val" {
-				http.Error(w, "missing cookie", http.StatusForbidden)
-				return
-			}
-			_, _ = w.Write([]byte(")]}',\n{\"success\":true}"))
-		default:
-			t.Fatalf("unexpected method: %s", r.Method)
-		}
-	}))
-	defer srv.Close()
-
-	baseClient := &http.Client{Transport: srv.Client().Transport, Timeout: 5 * time.Second}
-	granted, status, err := probeDriveCredentialsPropagationHTTP(context.Background(), baseClient, srv.URL, "m-s-test", "tok-123")
-	if err != nil || status != http.StatusOK || !granted {
-		t.Fatalf("expected (true, 200, nil), got (%v, %d, %v)", granted, status, err)
-	}
-	if baseClient.Jar != nil {
-		t.Fatalf("expected caller http.Client.Jar to remain nil")
-	}
-}
-
 type connectingLineRunner struct {
 	connectingEmitted chan struct{}
 	emitOAuth         chan struct{}
@@ -695,57 +575,4 @@ func TestDriveMountConnectingLineDoesNotTriggerPrematureAwaitingAuth(t *testing.
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for drive mount completion, last=%+v", svc.GetDriveMountStatus("g4"))
-}
-
-func TestWatchDriveAuthStatusSurfacesProbeErrorsAndRecovers(t *testing.T) {
-	svc := newDriveMountTestService(t, true)
-	svc.driveAuthPollInterval = 15 * time.Millisecond
-
-	var calls atomic.Int32
-	unblockFourth := make(chan struct{})
-	svc.driveAuthProber = func(_ context.Context, _ string, _ string) (bool, error) {
-		n := calls.Add(1)
-		if n <= 3 {
-			return false, errors.New("probe network timeout")
-		}
-		if n == 4 {
-			<-unblockFourth
-			return false, nil
-		}
-		return true, nil
-	}
-
-	if _, err := svc.StartDriveMount("g4", "/content/drive", nil); err != nil {
-		t.Fatalf("StartDriveMount failed: %v", err)
-	}
-
-	deadline := time.Now().Add(2 * time.Second)
-	var sawProbeErr bool
-	for time.Now().Before(deadline) {
-		cur := svc.GetDriveMountStatus("g4")
-		if strings.Contains(cur.AuthProbeError, "probe network timeout") {
-			sawProbeErr = true
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if !sawProbeErr {
-		close(unblockFourth)
-		t.Fatalf("expected AuthProbeError after 3 consecutive probe errors, got %+v", svc.GetDriveMountStatus("g4"))
-	}
-
-	close(unblockFourth)
-
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		cur := svc.GetDriveMountStatus("g4")
-		if cur.Stage == "succeeded" {
-			if cur.AuthProbeError != "" || !cur.Mounted {
-				t.Fatalf("expected cleared AuthProbeError and Mounted=true, got %+v", cur)
-			}
-			return
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for recovery to succeeded, last=%+v", svc.GetDriveMountStatus("g4"))
 }

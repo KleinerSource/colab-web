@@ -230,8 +230,10 @@ struct TaskSpec: Codable, Equatable, Hashable {
         ltxVaeEncoder = try c.decodeIfPresent(String.self, forKey: .ltxVaeEncoder) ?? "auto"
         ltxVaeDecoder = try c.decodeIfPresent(String.self, forKey: .ltxVaeDecoder) ?? "auto"
         ltxSeed = try c.decodeIfPresent(Int.self, forKey: .ltxSeed) ?? 0
-        upscale = try c.decodeIfPresent(String.self, forKey: .upscale) ?? "none"
-        upscaleHeight = try c.decodeIfPresent(Int.self, forKey: .upscaleHeight) ?? 1080
+        let decodedUpscale = (try c.decodeIfPresent(String.self, forKey: .upscale) ?? "none").trimmingCharacters(in: .whitespacesAndNewlines)
+        upscale = decodedUpscale.isEmpty ? "none" : decodedUpscale
+        let defaultUpscaleHeight = upscale.lowercased() == "none" ? 0 : 1080
+        upscaleHeight = try c.decodeIfPresent(Int.self, forKey: .upscaleHeight) ?? defaultUpscaleHeight
         encoderSettings = try c.decodeIfPresent(String.self, forKey: .encoderSettings) ?? ""
         autoUpload = try c.decodeIfPresent(Bool.self, forKey: .autoUpload) ?? true
         uploadMode = try c.decodeIfPresent(String.self, forKey: .uploadMode) ?? "rclone"

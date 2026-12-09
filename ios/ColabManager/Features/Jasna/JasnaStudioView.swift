@@ -32,6 +32,7 @@ private struct JasnaPublishSheetTarget: Identifiable {
     let cloneTask: ManagedTask?
     let editTask: ManagedTask?
     var initialDispatchMode: DispatchMode? = nil
+    var lockedToNode: Bool = false
 }
 
 struct JasnaStudioView: View {
@@ -152,6 +153,16 @@ struct JasnaStudioView: View {
 
     private var waitingTasks: [JasnaTaskStatus] {
         (overview?.tasks ?? []).filter { $0.isWaiting }
+    }
+
+    private var nodePendingPoolTasks: [ManagedTask] {
+        let seenRemoteIds = Set((activeTasks + waitingTasks).map(\.id).filter { !$0.isEmpty })
+        return (store.taskPool?.tasks ?? []).filter { mt in
+            guard mt.state == .pending || mt.state == .paused else { return false }
+            guard mt.dispatch.mode == "pinned", mt.dispatch.targetNode == selectedSession else { return false }
+            if !mt.remoteTaskId.isEmpty && seenRemoteIds.contains(mt.remoteTaskId) { return false }
+            return true
+        }
     }
 
     private var finishedInferenceTasks: [JasnaTaskStatus] {
@@ -337,13 +348,14 @@ struct JasnaStudioView: View {
                         publishTarget = JasnaPublishSheetTarget(
                             cloneTask: nil,
                             editTask: nil,
-                            initialDispatchMode: .pinned
+                            initialDispatchMode: .pinned,
+                            lockedToNode: true
                         )
                     } label: {
                         Image(systemName: "plus.circle.fill")
                     }
                     .accessibilityLabel("发布到当前节点")
-                    .disabled(!sessionExists || !jasnaReady)
+                    .disabled(!sessionExists)
 
                     Menu {
                         Button {
@@ -645,6 +657,7 @@ struct JasnaStudioView: View {
                     cfgMeta: $cfgMeta,
                     initialSession: selectedSession,
                     initialDispatchMode: target.initialDispatchMode,
+                    lockedToNode: target.lockedToNode,
                     initialCloneTask: target.cloneTask,
                     editTask: target.editTask,
                     onPublished: { published in
@@ -949,20 +962,81 @@ struct JasnaStudioView: View {
             }
         }
 
-        if activeTasks.isEmpty && waitingTasks.isEmpty, let ov = overview {
+        if !nodePendingPoolTasks.isEmpty {
+            SectionHeaderRow(title: "本节点待派发队列", count: nodePendingPoolTasks.count)
+            ForEach(nodePendingPoolTasks) { mt in
+                Button {
+                    selectedManagedTask = mt
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text(mt.title.isEmpty ? mt.id : mt.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            Spacer()
+                            StatusBadge(
+                                text: mt.state.label,
+                                tint: mt.state == .paused ? .secondary : .orange
+                            )
+                        }
+                        HStack(spacing: 6) {
+                            Text(mt.spec.mode == "trial" ? "试用测速" : "正式修复")
+                            Text("·")
+                            Text(mt.spec.model)
+                            Text("·")
+                            Text(".\(mt.spec.outputFormat)")
+                            if !mt.dispatch.targetGPU.isEmpty {
+                                Text("·")
+                                Text("GPU #\(mt.dispatch.targetGPU)")
+                            }
+                        }
+                        .font(.caption2.monospaced())
+                        .foregroundColor(.secondary)
+                        if let reason = mt.waitReason, !reason.isEmpty {
+                            Text(reason)
+                                .font(.caption2)
+                                .foregroundColor(.orange)
+                                .lineLimit(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .appCard(padding: 12)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+
+        if activeTasks.isEmpty && waitingTasks.isEmpty && nodePendingPoolTasks.isEmpty, let ov = overview {
             if !ov.env.jasnaInstalled {
                 SectionHeaderRow(title: "当前推理任务", count: 0)
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: ov.deploy?.stage == "deploying" ? "arrow.down.circle.fill" : "info.circle.fill")
-                        .font(.subheadline)
-                        .foregroundColor(ov.deploy?.stage == "deploying" ? .accentColor : .orange)
-                    Text(
-                        ov.deploy?.stage == "deploying"
-                            ? "Jasna LTX 正在后台部署中，可在上方环境卡片查看实时进度与日志。"
-                            : "当前节点尚未部署 Jasna LTX，请在上方环境卡片完成环境预检与一键部署后创建视频任务。"
-                    )
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: ov.deploy?.stage == "deploying" ? "arrow.down.circle.fill" : "info.circle.fill")
+                            .font(.subheadline)
+                            .foregroundColor(ov.deploy?.stage == "deploying" ? .accentColor : .orange)
+                        Text(
+                            ov.deploy?.stage == "deploying"
+                                ? "Jasna LTX 正在后台部署中，可提前新建任务暂存在本节点队列，部署激活完成后自动启动。"
+                                : "当前节点尚未部署 Jasna LTX，可提前新建视频任务暂存在本节点队列；在上方环境卡片完成一键部署与在线激活后将自动开始执行。"
+                        )
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    }
+                    ActionPillButton(
+                        title: "新建视频任务",
+                        icon: "plus",
+                        tint: .accentColor,
+                        variant: .primary,
+                        size: .compact
+                    ) {
+                        publishTarget = JasnaPublishSheetTarget(
+                            cloneTask: nil,
+                            editTask: nil,
+                            initialDispatchMode: .pinned,
+                            lockedToNode: true
+                        )
+                    }
                 }
                 .appCard(padding: 14)
             } else {
@@ -982,7 +1056,8 @@ struct JasnaStudioView: View {
                         publishTarget = JasnaPublishSheetTarget(
                             cloneTask: nil,
                             editTask: nil,
-                            initialDispatchMode: .pinned
+                            initialDispatchMode: .pinned,
+                            lockedToNode: true
                         )
                     }
                 }

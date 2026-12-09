@@ -257,6 +257,7 @@ struct JasnaKeyManagerSheet: View {
                         } label: {
                             Label("删除", systemImage: "trash")
                         }
+                        .tint(.red)
 
                         Button {
                             Task { await toggleKeyEnabled(key) }
@@ -791,7 +792,7 @@ private struct JasnaKeyDetailView: View {
                                 } label: {
                                     Label("解绑", systemImage: "link.badge.minus")
                                 }
-                                .tint(.orange)
+                                .tint(.red)
                             }
                         }
                     }

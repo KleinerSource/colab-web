@@ -14,6 +14,7 @@
 
 ### 功能与体验优化
 
+- **统一 iOS 端左滑删除 / 停止 / 释放 / 解绑操作按钮为红色警示配色（[`DevicesView.swift`](ios/ColabManager/Features/Devices/DevicesView.swift)、[`JasnaKeyManagerSheet.swift`](ios/ColabManager/Features/Jasna/JasnaKeyManagerSheet.swift)、[`ServerProfilesView.swift`](ios/ColabManager/Features/More/Settings/ServerProfilesView.swift)）**：为全局所有列表 `.swipeActions` 中的删除、停止、释放及节点解绑按钮统一显式指定 `.tint(.red)`，提升危险操作辨识度（避免受全局橙/琥珀主题色影响）。
 - **Web 端「算力节点概览」与「运行中的任务」新增双向悬停联动与关联任务浮层预览（[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）**：
   - 鼠标悬停运行中任务或存在运行中任务的算力节点卡片时，均统一使用柔和浅绿色微亮风格同步标识目标节点与关联任务，并在标题栏展示当前定位提示及轻度柔化无关卡片；
   - 悬停算力节点时额外通过 Portal 浮层预览卡片展示关联任务的名称、当前阶段、GPU 编号与实时进度（拖拽任务卡片期间自动让位不干扰拖拽交互）。

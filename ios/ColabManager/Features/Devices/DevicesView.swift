@@ -191,6 +191,7 @@ struct DevicesView: View {
                                                 } label: {
                                                     Label("停止", systemImage: "stop.circle")
                                                 }
+                                                .tint(.red)
                                             }
                                         }
                                         if sess.effectiveCapabilities.supportsRestartKernel {
@@ -282,6 +283,7 @@ struct DevicesView: View {
                                             } label: {
                                                 Label("删除", systemImage: "trash")
                                             }
+                                            .tint(.red)
                                             Button {
                                                 editingSSHNode = node
                                             } label: {
@@ -311,6 +313,7 @@ struct DevicesView: View {
                                             } label: {
                                                 Label("释放", systemImage: "trash")
                                             }
+                                            .tint(.red)
                                         }
                                         .contextMenu {
                                             if let colabURL = sess.colabConnectURL {

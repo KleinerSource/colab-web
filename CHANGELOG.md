@@ -2,6 +2,27 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.33] - 2026-12-09
+
+### 新增特性
+
+- **Telegram 导出与上传实时进度看板（后端 + Web + iOS）**：
+  - **全局单条原地刷新看板（[`telegram_progress.go`](internal/notify/telegram_progress.go)、[`telegram.go`](internal/notify/telegram.go)、[`events.go`](internal/server/events.go)、[`handlers_settings.go`](internal/server/handlers_settings.go)、[`main.go`](cmd/jasna-studio/main.go)）**：新增 `notify_task_progress`（默认开启）与 `task_progress_interval_sec`（默认 `15` 秒，允许 `5~300` 秒）配置项（[`config.go`](internal/config/config.go)）；当任务中心存在处于 `exporting`（合成导出）或 `uploading`（上传影片，含上传重试）阶段的任务时，发送一条全局汇总消息并按间隔调用 `editMessageText` 原地刷新任务池统计总览（总数/运行/排队/完成/失败/导出中/上传中）、10 格进度条、阶段精确百分比（`StageProgress`）及上传目标/速率/ETA 等指标，归零 3 秒防抖后原地收尾汇总并保留原有终态通知。
+  - **限流保护与异常自愈**：支持内容指纹去重、`message is not modified` 容错、消息不可编辑时自动重建看板、`HTTP 429` `retry_after` 退避，且常规周期刷新不刷屏审计记录。
+  - **阶段精确进度与多端设置适配（[`models.go`](internal/jasna/models.go)、[`pool_models.go`](internal/jasna/pool_models.go)、[`manager.go`](internal/jasna/manager.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`Settings.tsx`](web/src/pages/Settings.tsx)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)）**：新增 `StageProgress` 字段在批量任务中保留当前文件导出/上传精确百分比；同步在 Web 与 iOS 设置页补充「导出与上传实时进度看板」开关与刷新间隔配置，并补充 Go（[`telegram_test.go`](internal/notify/telegram_test.go)、[`config_test.go`](internal/config/config_test.go)、[`server_test.go`](internal/server/server_test.go)）与 iOS（[`ModelDecodingTests.swift`](ios/ColabManagerTests/ModelDecodingTests.swift)）单元测试。
+
+### 功能与体验优化
+
+- **精简 Jasna 任务完成与上传推送消息，消除重复推送与冗余路径字段（[`telegram.go`](internal/notify/telegram.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`manager.go`](internal/jasna/manager.go)、[`Settings.tsx`](web/src/pages/Settings.tsx)）**：
+  - 正式任务完成且已自动上传时，将原本同时触发的「视频修复完成」与「成品已自动上传/归档」合并为单条 `jasna.done` 事件日志与 Telegram 完成推送（仅当用户关闭「视频修复完成」通知而开启「影片上传完成」时，保留独立上传推送兜底），同步消除 Web/iOS 端重复 Toast 弹窗与日志条目；
+  - 已上传成品的完成通知与日志明细仅保留「上传目录」并隐藏本地「输出文件 / 输出目录」（仅保留本地未上传任务仍完整展示本地输出路径与红色警示），同时在 `formatJasnaDetailHTML` 中增加单行结构化字段识别与冗余本地输出路径过滤，并更新 Web 设置页订阅开关说明及对应单元测试（[`telegram_test.go`](internal/notify/telegram_test.go)、[`scheduler_test.go`](internal/jasna/scheduler_test.go)、[`downloads_test.go`](internal/jasna/downloads_test.go)）。
+
+### 既有变更摘要
+
+- fix: 修复 iOS 外观同步与列表缩进并稳定就绪概览排序
+- feat(jasna): 重构高级参数区为可折叠头部并内联摘要预览
+- fix(colab): HTTP 412 配额或活跃会话上限时停止自动重试
+
 ## [0.9.32] - 2026-12-09
 
 ### 功能与体验优化

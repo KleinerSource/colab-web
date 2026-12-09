@@ -218,6 +218,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			s.broadcastEnrichedSessions()
 		}
 	}
+	if s.notifier != nil {
+		s.notifier.OnConfigUpdated()
+	}
 	bin, binErr := s.store.ResolveColabBin()
 	persisted := s.store.GetPersisted()
 	writeJSON(w, http.StatusOK, map[string]any{

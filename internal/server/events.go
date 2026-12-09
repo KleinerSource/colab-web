@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -229,6 +230,9 @@ func (s *Server) bindEventHooks() {
 		})
 		s.jasna.SetTaskPoolHook(func(snap jasna.TaskPoolSnapshot) {
 			s.eventsHub.publish("task_pool", snap)
+			if s.notifier != nil {
+				s.notifier.UpdateTaskProgress(buildTaskProgressSnapshot(snap))
+			}
 		})
 	}
 	if s.telemetry != nil {
@@ -477,5 +481,104 @@ func (s *Server) handleGlobalEventsStream(w http.ResponseWriter, r *http.Request
 				return
 			}
 		}
+	}
+}
+
+func buildTaskProgressSnapshot(snap jasna.TaskPoolSnapshot) notify.TaskProgressSnapshot {
+	sum := notify.TaskProgressSummary{
+		Total:       snap.Summary.Total,
+		Running:     snap.Summary.Running,
+		Pending:     snap.Summary.Pending,
+		Paused:      snap.Summary.Paused,
+		Dispatching: snap.Summary.Dispatching,
+		Succeeded:   snap.Summary.Succeeded,
+		Failed:      snap.Summary.Failed,
+		Cancelled:   snap.Summary.Cancelled,
+	}
+
+	var items []notify.TaskProgressItem
+	for _, t := range snap.Tasks {
+		if t.State != jasna.StateRunning {
+			continue
+		}
+		stage := strings.ToLower(strings.TrimSpace(t.Stage))
+		lastStage := strings.ToLower(strings.TrimSpace(t.LastStage))
+		isExporting := stage == "exporting"
+		isUploading := stage == "uploading" || (stage == "retrying" && lastStage == "uploading")
+		if !isExporting && !isUploading {
+			continue
+		}
+		if isExporting {
+			sum.Exporting++
+		}
+		if isUploading {
+			sum.Uploading++
+		}
+
+		uploadMode := strings.TrimSpace(t.EffectiveUploadMode)
+		if uploadMode == "" {
+			uploadMode = strings.TrimSpace(t.Spec.UploadMode)
+		}
+		uploadDest := strings.TrimSpace(t.EffectiveUploadDest)
+		if uploadDest == "" {
+			if strings.EqualFold(uploadMode, "local_dir") {
+				uploadDest = strings.TrimSpace(t.Spec.LocalCopyDir)
+			} else {
+				uploadDest = strings.TrimSpace(t.Spec.DriveDest)
+			}
+		}
+
+		stagePct := t.StageProgress
+		if stagePct <= 0 && t.TotalItems <= 1 {
+			stagePct = t.Progress
+		}
+
+		items = append(items, notify.TaskProgressItem{
+			ID:               t.ID,
+			Title:            t.Title,
+			NodeSession:      t.AssignedNode,
+			NodeName:         t.AssignedNodeName,
+			Stage:            stage,
+			LastStage:        lastStage,
+			StageProgress:    stagePct,
+			BatchProgress:    t.Progress,
+			ProgressText:     t.ProgressText,
+			UploadMode:       uploadMode,
+			UploadDest:       uploadDest,
+			TotalItems:       t.TotalItems,
+			CompletedItems:   t.CompletedItems,
+			CurrentItemIndex: t.CurrentItemIndex,
+			CurrentItemName:  t.CurrentItemName,
+		})
+	}
+
+	sort.SliceStable(items, func(i, j int) bool {
+		pi := taskProgressSortRank(items[i].Stage)
+		pj := taskProgressSortRank(items[j].Stage)
+		if pi != pj {
+			return pi < pj
+		}
+		if items[i].StageProgress != items[j].StageProgress {
+			return items[i].StageProgress > items[j].StageProgress
+		}
+		return items[i].ID < items[j].ID
+	})
+
+	return notify.TaskProgressSnapshot{
+		Summary: sum,
+		Items:   items,
+	}
+}
+
+func taskProgressSortRank(stage string) int {
+	switch stage {
+	case "uploading":
+		return 0
+	case "retrying":
+		return 1
+	case "exporting":
+		return 2
+	default:
+		return 3
 	}
 }

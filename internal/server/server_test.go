@@ -1547,3 +1547,42 @@ func TestSettingsEndpointUpdatesJasnaDefaults(t *testing.T) {
 		t.Fatalf("expected Colab to resolve relative defaults under /content, got %+v", effColab)
 	}
 }
+
+func TestBuildTaskProgressSnapshotFiltersExportAndUpload(t *testing.T) {
+	poolSnap := jasna.TaskPoolSnapshot{
+		Summary: jasna.TaskPoolSummary{
+			Total:     7,
+			Running:   4,
+			Pending:   1,
+			Succeeded: 1,
+			Failed:    1,
+		},
+		Tasks: []jasna.ManagedTask{
+			{ID: "t_denoise", State: jasna.StateRunning, Stage: "denoising", Progress: 50},
+			{ID: "t_export", State: jasna.StateRunning, Stage: "exporting", Progress: 40, StageProgress: 40, AssignedNodeName: "n1", Title: "export_clip"},
+			{ID: "t_upload_batch", State: jasna.StateRunning, Stage: "uploading", Progress: 92, StageProgress: 65.5, TotalItems: 2, CompletedItems: 1, CurrentItemIndex: 1, CurrentItemName: "ep2.mp4", AssignedNodeName: "n2", Title: "batch_job", EffectiveUploadMode: "rclone", EffectiveUploadDest: "gdrive:out"},
+			{ID: "t_retry_up", State: jasna.StateRunning, Stage: "retrying", LastStage: "uploading", AssignedNodeName: "n3", Title: "retry_clip", Spec: jasna.TaskSpec{UploadMode: "local_dir", LocalCopyDir: "/archive"}},
+			{ID: "t_retry_denoise", State: jasna.StateRunning, Stage: "retrying", LastStage: "denoising"},
+			{ID: "t_done", State: jasna.StateSucceeded, Stage: "uploading", Progress: 100},
+			{ID: "t_pending", State: jasna.StatePending, Stage: "exporting"},
+		},
+	}
+
+	got := buildTaskProgressSnapshot(poolSnap)
+	if got.Summary.Total != 7 || got.Summary.Running != 4 || got.Summary.Exporting != 1 || got.Summary.Uploading != 2 {
+		t.Fatalf("unexpected summary counts: %+v", got.Summary)
+	}
+	if len(got.Items) != 3 {
+		t.Fatalf("expected exactly 3 exporting/uploading items, got %d (%+v)", len(got.Items), got.Items)
+	}
+	// Sorted: uploading -> retrying -> exporting
+	if got.Items[0].ID != "t_upload_batch" || got.Items[0].StageProgress != 65.5 || got.Items[0].BatchProgress != 92 || got.Items[0].UploadDest != "gdrive:out" {
+		t.Fatalf("unexpected first item: %+v", got.Items[0])
+	}
+	if got.Items[1].ID != "t_retry_up" || got.Items[1].UploadMode != "local_dir" || got.Items[1].UploadDest != "/archive" {
+		t.Fatalf("unexpected second item: %+v", got.Items[1])
+	}
+	if got.Items[2].ID != "t_export" {
+		t.Fatalf("unexpected third item: %+v", got.Items[2])
+	}
+}

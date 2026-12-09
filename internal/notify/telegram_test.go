@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -70,7 +71,7 @@ func setupMockTelegram(t *testing.T, customHandler http.HandlerFunc) (*TelegramN
 
 func waitForMsgCount(t *testing.T, msgs *[]capturedMsg, mu *sync.Mutex, want int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
 		got := len(*msgs)
@@ -705,6 +706,7 @@ func TestNotifyJasnaLocalOnlyReminder(t *testing.T) {
 	colabText, _ := (*msgs)[0].Body["text"].(string)
 	if !strings.Contains(colabText, "🔴") ||
 		!strings.Contains(colabText, "[仅保留本地 · 未上传]") ||
+		!strings.Contains(colabText, "• 输出文件：<code>/content/out/clip.mp4</code>") ||
 		!strings.Contains(colabText, "上传目录") ||
 		!strings.Contains(colabText, "仅保留本地（未上传云端）") ||
 		!strings.Contains(colabText, "设备回收后将丢失") {
@@ -714,6 +716,7 @@ func TestNotifyJasnaLocalOnlyReminder(t *testing.T) {
 	sshText, _ := (*msgs)[1].Body["text"].(string)
 	if !strings.Contains(sshText, "🔴") ||
 		!strings.Contains(sshText, "[仅保留本地 · 未上传]") ||
+		!strings.Contains(sshText, "• 输出文件：<code>/root/out/clip2.mp4</code>") ||
 		!strings.Contains(sshText, "请确认保存位置") ||
 		strings.Contains(sshText, "• 节点：4090服务器") {
 		t.Fatalf("unexpected SSH done_local_only notification text: %q", sshText)
@@ -721,7 +724,455 @@ func TestNotifyJasnaLocalOnlyReminder(t *testing.T) {
 
 	uploadedDoneText, _ := (*msgs)[2].Body["text"].(string)
 	if !strings.Contains(uploadedDoneText, "• 上传目录：<code>r2:bucket/clip3.mp4</code>") ||
+		strings.Contains(uploadedDoneText, "输出文件") ||
+		strings.Contains(uploadedDoneText, "/root/out/clip3.mp4") ||
 		strings.Contains(uploadedDoneText, "[仅保留本地") {
 		t.Fatalf("unexpected multiline done notification text: %q", uploadedDoneText)
+	}
+}
+
+func TestNotifyJasnaReturnBoolAndSingleLineStructuredDetail(t *testing.T) {
+	n, msgs, mu := setupMockTelegram(t, nil)
+	_, err := n.store.Update(func(c *config.AppConfig) {
+		c.Telegram.NotifyJasnaDone = true
+		c.Telegram.NotifyJasnaUploaded = true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if ok := n.NotifyJasnaEvent("done", "ssh::gpu_box", "mt_single1", "LTX Top Quality · single.mp4", "上传目录: /content/drive/MyDrive/Jasna/output/single.mp4"); !ok {
+		t.Fatalf("expected NotifyJasnaEvent to return true when enabled")
+	}
+	waitForMsgCount(t, msgs, mu, 1)
+
+	if _, err := n.store.Update(func(c *config.AppConfig) {
+		c.Telegram.NotifyJasnaDone = false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ok := n.NotifyJasnaEvent("done", "ssh::gpu_box", "mt_single2", "LTX Top Quality · gated.mp4", "上传目录: r2:bucket/gated.mp4"); ok {
+		t.Fatalf("expected NotifyJasnaEvent to return false when toggle is disabled")
+	}
+	if ok := n.NotifyJasnaEvent("uploaded", "ssh::gpu_box", "mt_single2", "LTX Top Quality · gated.mp4", "r2:bucket/gated.mp4"); !ok {
+		t.Fatalf("expected fallback uploaded NotifyJasnaEvent to return true")
+	}
+	waitForMsgCount(t, msgs, mu, 2)
+
+	mu.Lock()
+	defer mu.Unlock()
+	t0, _ := (*msgs)[0].Body["text"].(string)
+	if !strings.Contains(t0, "• 上传目录：<code>/content/drive/MyDrive/Jasna/output/single.mp4</code>") ||
+		strings.Contains(t0, "详情：") {
+		t.Fatalf("expected single-line structured 上传目录 formatting, got: %q", t0)
+	}
+	t1, _ := (*msgs)[1].Body["text"].(string)
+	if !strings.Contains(t1, "Jasna 成品已自动上传/归档") || !strings.Contains(t1, "• 上传目录：<code>r2:bucket/gated.mp4</code>") {
+		t.Fatalf("unexpected fallback uploaded notification text: %q", t1)
+	}
+}
+
+func TestTaskProgressBoardLifecycleCreateEditAndFinalize(t *testing.T) {
+	var nextMsgID int64 = 100
+	n, msgs, mu := setupMockTelegram(t, nil)
+	// Override mock handler via a dedicated httptest server that returns incrementing message_id values.
+	var customMu sync.Mutex
+	var customMsgs []capturedMsg
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		customMu.Lock()
+		customMsgs = append(customMsgs, capturedMsg{Path: r.URL.Path, Body: body})
+		var respID int64
+		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			nextMsgID++
+			respID = nextMsgID
+		} else {
+			if mid, ok := body["message_id"].(float64); ok {
+				respID = int64(mid)
+			}
+		}
+		customMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"result": map[string]any{
+				"message_id": respID,
+			},
+		})
+	}))
+	defer srv.Close()
+	_, _ = n.store.Update(func(c *config.AppConfig) {
+		c.Telegram.APIBaseURL = srv.URL
+		c.Telegram.NotifyTaskProgress = true
+		c.Telegram.TaskProgressIntervalSec = 15
+	})
+	n.httpClientOverride = srv.Client()
+	n.progressBoard.minIntervalOverride = 40 * time.Millisecond
+	n.progressBoard.immediateFloor = 15 * time.Millisecond
+	n.progressBoard.finalizeGrace = 50 * time.Millisecond
+	defer n.Shutdown()
+	_ = msgs
+	_ = mu
+
+	// 1. Empty items (e.g. only denoising tasks running) should remain completely silent.
+	n.UpdateTaskProgress(TaskProgressSnapshot{
+		Summary: TaskProgressSummary{Total: 3, Running: 1, Pending: 1, Succeeded: 1},
+		Items:   nil,
+	})
+	time.Sleep(60 * time.Millisecond)
+	customMu.Lock()
+	if len(customMsgs) != 0 {
+		customMu.Unlock()
+		t.Fatalf("expected 0 messages when no exporting/uploading tasks exist")
+	}
+	customMu.Unlock()
+
+	// 2. Task enters exporting -> sends initial board via sendMessage.
+	n.UpdateTaskProgress(TaskProgressSnapshot{
+		Summary: TaskProgressSummary{Total: 3, Running: 1, Pending: 1, Succeeded: 1, Exporting: 1},
+		Items: []TaskProgressItem{{
+			ID:            "mt_1",
+			Title:         "clip_01.mp4",
+			NodeSession:   "ssh::gpu_box",
+			NodeName:      "4090服务器",
+			Stage:         "exporting",
+			StageProgress: 45.5,
+			ProgressText:  "进度 91/200 | 2.5it/s",
+		}},
+	})
+	waitForMsgCount(t, &customMsgs, &customMu, 1)
+
+	// 3. Task transitions to uploading -> edits message_id 101 in place.
+	time.Sleep(25 * time.Millisecond)
+	n.UpdateTaskProgress(TaskProgressSnapshot{
+		Summary: TaskProgressSummary{Total: 3, Running: 1, Pending: 1, Succeeded: 1, Uploading: 1},
+		Items: []TaskProgressItem{{
+			ID:            "mt_1",
+			Title:         "clip_01.mp4",
+			NodeSession:   "ssh::gpu_box",
+			NodeName:      "4090服务器",
+			Stage:         "uploading",
+			StageProgress: 68.0,
+			ProgressText:  "已上传 816 MiB / 1.2 GiB | 速度 32.5 MiB/s | ETA 12s",
+			UploadMode:    "rclone",
+			UploadDest:    "gdrive:Jasna/output",
+		}},
+	})
+	waitForMsgCount(t, &customMsgs, &customMu, 2)
+
+	// 4. Another progress update within same stage edits after interval.
+	time.Sleep(50 * time.Millisecond)
+	n.UpdateTaskProgress(TaskProgressSnapshot{
+		Summary: TaskProgressSummary{Total: 3, Running: 1, Pending: 1, Succeeded: 1, Uploading: 1},
+		Items: []TaskProgressItem{{
+			ID:            "mt_1",
+			Title:         "clip_01.mp4",
+			NodeSession:   "ssh::gpu_box",
+			NodeName:      "4090服务器",
+			Stage:         "uploading",
+			StageProgress: 92.0,
+			ProgressText:  "已上传 1.1 GiB / 1.2 GiB | 速度 35.0 MiB/s | ETA 3s",
+			UploadMode:    "rclone",
+			UploadDest:    "gdrive:Jasna/output",
+		}},
+	})
+	waitForMsgCount(t, &customMsgs, &customMu, 3)
+
+	// 5. Drops to 0 active exporting/uploading tasks -> finalizes same message after grace.
+	n.UpdateTaskProgress(TaskProgressSnapshot{
+		Summary: TaskProgressSummary{Total: 3, Running: 0, Pending: 1, Succeeded: 2},
+		Items:   nil,
+	})
+	waitForMsgCount(t, &customMsgs, &customMu, 4)
+
+	// 6. Next wave starts a brand new sendMessage (message_id 102).
+	n.UpdateTaskProgress(TaskProgressSnapshot{
+		Summary: TaskProgressSummary{Total: 3, Running: 1, Pending: 0, Succeeded: 2, Exporting: 1},
+		Items: []TaskProgressItem{{
+			ID:            "mt_2",
+			Title:         "clip_02.mp4",
+			NodeName:      "4090服务器",
+			Stage:         "exporting",
+			StageProgress: 12.0,
+		}},
+	})
+	waitForMsgCount(t, &customMsgs, &customMu, 5)
+
+	customMu.Lock()
+	defer customMu.Unlock()
+	if !strings.HasSuffix(customMsgs[0].Path, "/sendMessage") {
+		t.Fatalf("expected msg[0] sendMessage, got %s", customMsgs[0].Path)
+	}
+	for _, idx := range []int{1, 2, 3} {
+		if !strings.HasSuffix(customMsgs[idx].Path, "/editMessageText") {
+			t.Fatalf("expected msg[%d] editMessageText, got %s", idx, customMsgs[idx].Path)
+		}
+		if mid, _ := customMsgs[idx].Body["message_id"].(float64); int64(mid) != 101 {
+			t.Fatalf("expected msg[%d] to edit message_id 101, got %v", idx, mid)
+		}
+	}
+	if !strings.HasSuffix(customMsgs[4].Path, "/sendMessage") {
+		t.Fatalf("expected msg[4] new wave sendMessage, got %s", customMsgs[4].Path)
+	}
+
+	txt1, _ := customMsgs[1].Body["text"].(string)
+	if !strings.Contains(txt1, "68.0%") || !strings.Contains(txt1, "gdrive:Jasna/output") || !strings.Contains(txt1, "32.5 MiB/s") {
+		t.Fatalf("expected uploading edit text to include percent, dest, and speed, got: %s", txt1)
+	}
+	txt3, _ := customMsgs[3].Body["text"].(string)
+	if !strings.Contains(txt3, "Jasna 导出与上传进度汇总") || !strings.Contains(txt3, "排队中") {
+		t.Fatalf("expected final edit text to show summary, got: %s", txt3)
+	}
+
+	// Routine intermediate edits must NOT spam Records() (only create + finalize + 2nd wave create = 3 records).
+	recs := n.Records()
+	if len(recs) != 3 {
+		t.Fatalf("expected exactly 3 audit records (create, finalize, create), got %d: %+v", len(recs), recs)
+	}
+}
+
+func TestTaskProgressBoardThrottleCoalesceAndDedupe(t *testing.T) {
+	var mu sync.Mutex
+	var msgs []capturedMsg
+	var nextID int64 = 200
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		mu.Lock()
+		msgs = append(msgs, capturedMsg{Path: r.URL.Path, Body: body})
+		var id int64
+		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			nextID++
+			id = nextID
+		} else if len(msgs) == 2 {
+			// Simulate Telegram "message is not modified" on first edit
+			mu.Unlock()
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: message is not modified"}`))
+			return
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"message_id": id}})
+	}))
+	defer srv.Close()
+
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "cfg.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_, _ = store.Update(func(c *config.AppConfig) {
+		c.Telegram.Enabled = true
+		c.Telegram.BotToken = "123:TOK"
+		c.Telegram.ChatID = "555"
+		c.Telegram.APIBaseURL = srv.URL
+		c.Telegram.NotifyTaskProgress = true
+	})
+	n := NewTelegramNotifier(store, nil)
+	n.httpClientOverride = srv.Client()
+	n.progressBoard.minIntervalOverride = 80 * time.Millisecond
+	n.progressBoard.immediateFloor = 20 * time.Millisecond
+	n.progressBoard.finalizeGrace = 500 * time.Millisecond
+	defer n.Shutdown()
+
+	snap := func(pct float64) TaskProgressSnapshot {
+		return TaskProgressSnapshot{
+			Summary: TaskProgressSummary{Total: 1, Running: 1, Uploading: 1},
+			Items: []TaskProgressItem{{
+				ID:            "t1",
+				Title:         "video.mp4",
+				NodeName:      "node1",
+				Stage:         "uploading",
+				StageProgress: pct,
+				UploadMode:    "rclone",
+				UploadDest:    "gdrive:out",
+			}},
+		}
+	}
+
+	// 1. Initial send (10%)
+	n.UpdateTaskProgress(snap(10))
+	waitForMsgCount(t, &msgs, &mu, 1)
+
+	// 2. Identical snapshot should be deduplicated (no edit sent)
+	time.Sleep(90 * time.Millisecond)
+	n.UpdateTaskProgress(snap(10))
+	time.Sleep(40 * time.Millisecond)
+	mu.Lock()
+	if len(msgs) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected identical snapshot to skip edit, got %d requests", len(msgs))
+	}
+	mu.Unlock()
+
+	// 3. Send 20% -> hits mocked "message is not modified" on edit #1 (handled as non-fatal no-op)
+	n.UpdateTaskProgress(snap(20))
+	waitForMsgCount(t, &msgs, &mu, 2)
+
+	// 4. Burst of 3 updates inside 80ms interval -> coalesced into 1 trailing edit with 55.0%.
+	n.UpdateTaskProgress(snap(35))
+	n.UpdateTaskProgress(snap(45))
+	n.UpdateTaskProgress(snap(55))
+	waitForMsgCount(t, &msgs, &mu, 3)
+	time.Sleep(110 * time.Millisecond)
+
+	mu.Lock()
+	if len(msgs) != 3 {
+		mu.Unlock()
+		t.Fatalf("expected coalesced trailing edit to emit 1 edit, got %d total msgs", len(msgs))
+	}
+	editTxt, _ := msgs[2].Body["text"].(string)
+	mu.Unlock()
+	if !strings.Contains(editTxt, "55.0%") {
+		t.Fatalf("expected coalesced edit to contain latest 55.0%%, got: %s", editTxt)
+	}
+	// Verify "message is not modified" did NOT log an error audit record.
+	for _, r := range n.Records() {
+		if !r.Success {
+			t.Fatalf("expected 'message is not modified' not to record failure, got %+v", r)
+		}
+	}
+}
+
+func TestTaskProgressBoardRecoveryRateLimitAndFormatting(t *testing.T) {
+	var mu sync.Mutex
+	var msgs []capturedMsg
+	var nextID int64 = 300
+	editCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		mu.Lock()
+		msgs = append(msgs, capturedMsg{Path: r.URL.Path, Body: body})
+		isSend := strings.HasSuffix(r.URL.Path, "/sendMessage")
+		if isSend {
+			nextID++
+			id := nextID
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"message_id": id}})
+			return
+		}
+		editCalls++
+		callNo := editCalls
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		if callNo == 1 {
+			// Simulate deleted message -> triggers automatic sendMessage recreation
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: message to edit not found"}`))
+			return
+		}
+		if callNo == 2 {
+			// Simulate 429 rate limit with retry_after=1
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 1","parameters":{"retry_after":1}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":302}}`))
+	}))
+	defer srv.Close()
+
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "cfg.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_, _ = store.Update(func(c *config.AppConfig) {
+		c.Telegram.Enabled = true
+		c.Telegram.BotToken = "123:TOK"
+		c.Telegram.ChatID = "555"
+		c.Telegram.APIBaseURL = srv.URL
+		c.Telegram.NotifyTaskProgress = true
+	})
+	n := NewTelegramNotifier(store, nil)
+	n.httpClientOverride = srv.Client()
+	n.progressBoard.minIntervalOverride = 30 * time.Millisecond
+	n.progressBoard.immediateFloor = 10 * time.Millisecond
+	n.progressBoard.finalizeGrace = 2 * time.Second
+	defer n.Shutdown()
+
+	// Build 12 items including HTML special chars, ffmpeg indeterminate exporting, and batch StageProgress
+	items := make([]TaskProgressItem, 0, 12)
+	items = append(items, TaskProgressItem{
+		ID:               "b1",
+		Title:            "batch_<1>&test",
+		NodeName:         "gpu<0>",
+		Stage:            "uploading",
+		StageProgress:    77.5,
+		BatchProgress:    44.0,
+		TotalItems:       3,
+		CompletedItems:   1,
+		CurrentItemIndex: 1,
+		CurrentItemName:  "ep<02>.mp4",
+		UploadMode:       "rclone",
+		UploadDest:       "r2:bucket/out",
+		ProgressText:     "已上传 500 MiB / 645 MiB | 速度 20 MiB/s",
+	})
+	items = append(items, TaskProgressItem{
+		ID:           "e1",
+		Title:        "ffmpeg_export.mkv",
+		NodeName:     "node2",
+		Stage:        "exporting",
+		ProgressText: "编码中 frame 1200 | 45.2 fps | 00:00:48 | 1.5x",
+	})
+	for i := 0; i < 10; i++ {
+		items = append(items, TaskProgressItem{
+			ID:            fmt.Sprintf("extra_%d", i),
+			Title:         fmt.Sprintf("clip_%d.mp4", i),
+			NodeName:      "node3",
+			Stage:         "exporting",
+			StageProgress: float64(10 + i),
+		})
+	}
+
+	n.UpdateTaskProgress(TaskProgressSnapshot{
+		Summary: TaskProgressSummary{Total: 15, Running: 12, Pending: 3, Exporting: 11, Uploading: 1},
+		Items:   items,
+	})
+	waitForMsgCount(t, &msgs, &mu, 1) // sendMessage -> 301
+
+	// Trigger edit #1 -> fails with "message to edit not found" -> auto-recreates via sendMessage -> 302
+	time.Sleep(45 * time.Millisecond)
+	items[0].StageProgress = 80.0
+	n.UpdateTaskProgress(TaskProgressSnapshot{
+		Summary: TaskProgressSummary{Total: 15, Running: 12, Pending: 3, Exporting: 11, Uploading: 1},
+		Items:   items,
+	})
+	waitForMsgCount(t, &msgs, &mu, 3) // edit(301 fail) + sendMessage(302)
+
+	// Trigger edit #2 -> hits 429 retry_after=1 -> backs off and succeeds on retry edit #3
+	time.Sleep(45 * time.Millisecond)
+	items[0].StageProgress = 90.0
+	n.UpdateTaskProgress(TaskProgressSnapshot{
+		Summary: TaskProgressSummary{Total: 15, Running: 12, Pending: 3, Exporting: 11, Uploading: 1},
+		Items:   items,
+	})
+	waitForMsgCount(t, &msgs, &mu, 5) // edit(429) + retry edit(ok)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.HasSuffix(msgs[2].Path, "/sendMessage") {
+		t.Fatalf("expected recovery via sendMessage after uneditable error, got %s", msgs[2].Path)
+	}
+	recreatedTxt, _ := msgs[2].Body["text"].(string)
+	if !strings.Contains(recreatedTxt, "batch_&lt;1&gt;&amp;test") ||
+		!strings.Contains(recreatedTxt, "80.0%") ||
+		!strings.Contains(recreatedTxt, "批次总计 44.0%") ||
+		!strings.Contains(recreatedTxt, "编码封装中") ||
+		!strings.Contains(recreatedTxt, "另有 2 个导出/上传任务未展开") {
+		t.Fatalf("unexpected formatted progress board HTML: %s", recreatedTxt)
+	}
+	if !strings.HasSuffix(msgs[4].Path, "/editMessageText") {
+		t.Fatalf("expected 429 backoff retry via editMessageText, got %s", msgs[4].Path)
+	}
+	if mid, _ := msgs[4].Body["message_id"].(float64); int64(mid) != 302 {
+		t.Fatalf("expected retry to target recreated message_id 302, got %v", mid)
 	}
 }

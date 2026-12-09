@@ -115,6 +115,7 @@ func main() {
 	}
 
 	notifier := notify.NewTelegramNotifier(store, logger)
+	defer notifier.Shutdown()
 	notifier.SetRecordHook(func(rec notify.NotificationRecord) {
 		if rec.Success {
 			return

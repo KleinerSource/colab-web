@@ -536,6 +536,8 @@ export interface TelegramConfig {
   notify_jasna_done: boolean;
   notify_jasna_failed: boolean;
   notify_jasna_uploaded: boolean;
+  notify_task_progress: boolean;
+  task_progress_interval_sec?: number;
 }
 
 export interface JasnaTaskPreset {

@@ -2305,6 +2305,7 @@ func (s *Scheduler) reconcileActiveRemoteTasksForNode(nodeKey string, ov *Device
 			t.LastStage = rt.LastStage
 			t.Stages = append([]StageStep(nil), rt.Stages...)
 			t.Progress = rt.Progress
+			t.StageProgress = rt.StageProgress
 			t.ProgressText = rt.ProgressText
 			t.NeedsConfirm = rt.NeedsConfirm
 			t.ConfirmPrompt = rt.ConfirmPrompt
@@ -2552,6 +2553,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			prevJasnaStartedAt := t.JasnaStartedAt
 			prevDispatchedAt := t.DispatchedAt
 			prevProgress := t.Progress
+			prevStageProgress := t.StageProgress
 			prevText := t.ProgressText
 
 			if rm := strings.ToLower(strings.TrimSpace(rt.Mode)); rm == "run" || rm == "trial" {
@@ -2574,6 +2576,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			t.LastStage = rt.LastStage
 			t.Stages = append([]StageStep(nil), rt.Stages...)
 			t.Progress = rt.Progress
+			t.StageProgress = rt.StageProgress
 			t.ProgressText = rt.ProgressText
 			t.NeedsConfirm = rt.NeedsConfirm
 			t.ConfirmPrompt = rt.ConfirmPrompt
@@ -2621,6 +2624,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			case "succeeded":
 				t.State = StateSucceeded
 				t.Progress = 100
+				t.StageProgress = 100
 				if rt.FinishedAt != "" {
 					t.FinishedAt = rt.FinishedAt
 				} else {
@@ -2706,7 +2710,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				}
 				return true
 			}
-			if t.Stage != prevStage || math.Abs(t.Progress-prevProgress) >= 0.1 || t.ProgressText != prevText ||
+			if t.Stage != prevStage || math.Abs(t.Progress-prevProgress) >= 0.1 || math.Abs(t.StageProgress-prevStageProgress) >= 0.1 || t.ProgressText != prevText ||
 				t.EffectiveUploadMode != prevUploadMode || t.EffectiveUploadDest != prevUploadDest ||
 				!equalStringPtr(t.EffectiveUploadSuffix, prevUploadSuffix) {
 				prevWasUploadOnly := strings.EqualFold(prevStage, "uploading") ||
@@ -3420,16 +3424,17 @@ func (s *Scheduler) notifyManagedTerminal(t ManagedTask) {
 			} else {
 				detail = fmt.Sprintf("节点: %s\n模式: 试用测速（不生成成品文件）", t.AssignedNodeName)
 			}
+		} else if remotePath != "" {
+			if t.TotalItems > 0 {
+				detail = fmt.Sprintf("节点: %s\n完成部数: %d/%d\n上传目录: %s", t.AssignedNodeName, t.CompletedItems, t.TotalItems, remotePath)
+			} else {
+				detail = fmt.Sprintf("节点: %s\n上传目录: %s", t.AssignedNodeName, remotePath)
+			}
 		} else {
 			if t.TotalItems > 0 {
-				detail = fmt.Sprintf("节点: %s\n完成部数: %d/%d\n输出目录: %s", t.AssignedNodeName, t.CompletedItems, t.TotalItems, t.OutputPath)
+				detail = fmt.Sprintf("节点: %s\n完成部数: %d/%d\n输出目录: %s\n上传目录: 仅保留本地（未上传云端）", t.AssignedNodeName, t.CompletedItems, t.TotalItems, t.OutputPath)
 			} else {
-				detail = fmt.Sprintf("节点: %s\n输出文件: %s", t.AssignedNodeName, t.OutputPath)
-			}
-			if remotePath != "" {
-				detail += "\n上传目录: " + remotePath
-			} else {
-				detail += "\n上传目录: 仅保留本地（未上传云端）"
+				detail = fmt.Sprintf("节点: %s\n输出文件: %s\n上传目录: 仅保留本地（未上传云端）", t.AssignedNodeName, t.OutputPath)
 			}
 		}
 		if t.DurationSec > 0 {
@@ -3445,10 +3450,6 @@ func (s *Scheduler) notifyManagedTerminal(t ManagedTask) {
 		}
 		s.recordPoolEvent(eventLevel, "jasna.done",
 			doneTitle, detail, t.AssignedNode, t.ID)
-		if !isTrial && remotePath != "" {
-			s.recordPoolEvent(eventlog.LevelSuccess, "jasna.uploaded",
-				fmt.Sprintf("Jasna 成品已上传 · %s", t.Title), "上传目录: "+remotePath, t.AssignedNode, t.ID)
-		}
 		if s.mgr.notifier != nil {
 			doneKind := "done"
 			if isTrial {
@@ -3456,8 +3457,8 @@ func (s *Scheduler) notifyManagedTerminal(t ManagedTask) {
 			} else if isLocalOnly {
 				doneKind = "done_local_only"
 			}
-			s.mgr.notifier.NotifyJasnaEvent(doneKind, t.AssignedNode, t.ID, label+" · "+t.Title, detail)
-			if !isTrial && remotePath != "" {
+			doneSent := s.mgr.notifier.NotifyJasnaEvent(doneKind, t.AssignedNode, t.ID, label+" · "+t.Title, detail)
+			if !isTrial && remotePath != "" && !doneSent {
 				s.mgr.notifier.NotifyJasnaEvent("uploaded", t.AssignedNode, t.ID, label+" · "+t.Title, remotePath)
 			}
 		}
@@ -3759,6 +3760,7 @@ func buildExternalManagedTask(node NodeScheduleCandidate, rt TaskStatus) Managed
 		LastStage:        rt.LastStage,
 		Stages:           append([]StageStep(nil), rt.Stages...),
 		Progress:         rt.Progress,
+		StageProgress:    rt.StageProgress,
 		ProgressText:     progressText,
 		NeedsConfirm:     rt.NeedsConfirm,
 		ConfirmPrompt:    rt.ConfirmPrompt,
@@ -3802,6 +3804,7 @@ func buildExternalManagedTask(node NodeScheduleCandidate, rt TaskStatus) Managed
 	}
 	if mt.State == StateSucceeded {
 		mt.Progress = 100
+		mt.StageProgress = 100
 	}
 	enrichManagedTaskTiming(&mt, time.Now())
 	return mt

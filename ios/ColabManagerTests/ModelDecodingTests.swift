@@ -146,7 +146,9 @@ final class ModelDecodingTests: XCTestCase {
           "telegram": {
             "enabled": true,
             "notify_runtime_alert": false,
-            "notify_jasna_done": true
+            "notify_jasna_done": true,
+            "notify_task_progress": false,
+            "task_progress_interval_sec": 30
           }
         }
         """.data(using: .utf8)!
@@ -160,6 +162,8 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(fullCfg.colabAutoReleaseIdleDevicesProPlus["G4"], true)
         XCTAssertFalse(fullCfg.telegram.notifyRuntimeAlert)
         XCTAssertTrue(fullCfg.telegram.notifyJasnaDone)
+        XCTAssertFalse(fullCfg.telegram.notifyTaskProgress)
+        XCTAssertEqual(fullCfg.telegram.taskProgressIntervalSec, 30)
         XCTAssertEqual(fullCfg.alertLowBalance, 15.5, accuracy: 0.001)
 
         let minimalJSON = """
@@ -180,6 +184,8 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertTrue(compatCfg.colabAutoReleaseIdleDevicesPro.isEmpty)
         XCTAssertTrue(compatCfg.colabAutoReleaseIdleDevicesProPlus.isEmpty)
         XCTAssertTrue(compatCfg.telegram.notifyRuntimeAlert)
+        XCTAssertTrue(compatCfg.telegram.notifyTaskProgress)
+        XCTAssertEqual(compatCfg.telegram.taskProgressIntervalSec, 15)
         XCTAssertEqual(compatCfg.autoRefreshSec, 15)
     }
 

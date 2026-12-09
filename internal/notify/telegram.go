@@ -100,6 +100,7 @@ type TelegramNotifier struct {
 	httpClientOverride    *http.Client
 	onRecord              func(NotificationRecord)
 	onLowBalance          func(accountID string, usage colab.UsageInfo, threshold float64)
+	progressBoard         *taskProgressBoard
 }
 
 // NewTelegramNotifier initializes a TelegramNotifier backed by config.Store.
@@ -127,6 +128,7 @@ func NewTelegramNotifier(store *config.Store, logger *slog.Logger) *TelegramNoti
 		runtimeStatePath:      statePath,
 		nowFn:                 time.Now,
 	}
+	n.progressBoard = newTaskProgressBoard(n)
 	n.loadRuntimeAlertState()
 	return n
 }
@@ -924,19 +926,50 @@ func isLocalOrSSHNodeSession(rawSession string) bool {
 	return false
 }
 
+func parseStructuredDetailLine(line string) (key, val string, ok bool) {
+	sepIdx := strings.IndexAny(line, ":：")
+	if sepIdx <= 0 || sepIdx > 18 {
+		return "", "", false
+	}
+	k := strings.TrimSpace(line[:sepIdx])
+	v := strings.TrimSpace(line[sepIdx+1:])
+	if strings.HasPrefix(line[sepIdx:], "：") {
+		v = strings.TrimSpace(strings.TrimPrefix(line[sepIdx:], "："))
+	}
+	switch k {
+	case "输出文件", "输出目录", "上传目录", "总耗时", "模式", "完成部数", "节点":
+		return k, v, true
+	default:
+		return "", "", false
+	}
+}
+
 func formatJasnaDetailHTML(eventKind, shortSession, detail string) string {
 	trimmed := strings.TrimSpace(detail)
 	if trimmed == "" {
 		return ""
 	}
 	if !strings.Contains(trimmed, "\n") {
-		if eventKind == "uploaded" && !strings.HasPrefix(trimmed, "目标路径:") && !strings.HasPrefix(trimmed, "上传目录:") {
-			return "\n• 上传目录：<code>" + html.EscapeString(truncateText(trimmed, 500)) + "</code>"
+		if _, _, ok := parseStructuredDetailLine(trimmed); !ok {
+			if eventKind == "uploaded" && !strings.HasPrefix(trimmed, "目标路径:") && !strings.HasPrefix(trimmed, "上传目录:") {
+				return "\n• 上传目录：<code>" + html.EscapeString(truncateText(trimmed, 500)) + "</code>"
+			}
+			return "\n• 详情：" + html.EscapeString(truncateText(trimmed, 500))
 		}
-		return "\n• 详情：" + html.EscapeString(truncateText(trimmed, 500))
 	}
 
 	lines := strings.Split(truncateText(trimmed, 700), "\n")
+	hasUploadedRemotePath := false
+	if eventKind == "done" {
+		for _, rawLine := range lines {
+			line := strings.TrimSpace(rawLine)
+			if k, v, ok := parseStructuredDetailLine(line); ok && k == "上传目录" && v != "" && !strings.Contains(v, "仅保留本地") {
+				hasUploadedRemotePath = true
+				break
+			}
+		}
+	}
+
 	var b strings.Builder
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
@@ -952,18 +985,20 @@ func formatJasnaDetailHTML(eventKind, shortSession, detail string) string {
 			b.WriteString("</b>")
 			continue
 		}
-		sepIdx := strings.IndexAny(line, ":：")
-		if sepIdx > 0 && sepIdx <= 18 {
-			k := strings.TrimSpace(line[:sepIdx])
-			v := strings.TrimSpace(line[sepIdx+1:])
-			if strings.HasPrefix(line[sepIdx:], "：") {
-				v = strings.TrimSpace(strings.TrimPrefix(line[sepIdx:], "："))
-			}
+		if k, v, ok := parseStructuredDetailLine(line); ok {
 			switch k {
-			case "输出文件", "输出目录", "上传目录":
+			case "输出文件", "输出目录":
+				if hasUploadedRemotePath {
+					continue
+				}
 				b.WriteString("\n• ")
 				b.WriteString(html.EscapeString(k))
 				b.WriteString("：<code>")
+				b.WriteString(html.EscapeString(v))
+				b.WriteString("</code>")
+				continue
+			case "上传目录":
+				b.WriteString("\n• 上传目录：<code>")
 				b.WriteString(html.EscapeString(v))
 				b.WriteString("</code>")
 				continue
@@ -982,11 +1017,12 @@ func formatJasnaDetailHTML(eventKind, shortSession, detail string) string {
 }
 
 // NotifyJasnaEvent sends notifications for Jasna LTX task completion, failure, or Drive upload completion.
-func (n *TelegramNotifier) NotifyJasnaEvent(eventKind, session, taskID, modelLabel, detail string) {
+// It returns true when a notification dispatch was queued (not gated off by config/toggle).
+func (n *TelegramNotifier) NotifyJasnaEvent(eventKind, session, taskID, modelLabel, detail string) bool {
 	cfg := n.store.Get()
 	tg := cfg.Telegram
 	if !tg.Enabled || tg.BotToken == "" || tg.ChatID == "" {
-		return
+		return false
 	}
 
 	var (
@@ -1020,10 +1056,10 @@ func (n *TelegramNotifier) NotifyJasnaEvent(eventKind, session, taskID, modelLab
 		eventType = "jasna_trial_failed"
 		header = "❌ <b>Jasna LTX 试用测速失败</b>"
 	default:
-		return
+		return false
 	}
 	if !allowed {
-		return
+		return false
 	}
 
 	accLabel, shortSession := n.sessionAccountLabel(session)
@@ -1055,6 +1091,7 @@ func (n *TelegramNotifier) NotifyJasnaEvent(eventKind, session, taskID, modelLab
 		title = fmt.Sprintf("[仅保留本地] %s (%s)", modelLabel, shortSession)
 	}
 	n.dispatchAsync(cfg, eventType, title, msg)
+	return true
 }
 
 // SendTest synchronously sends a test notification using persisted config merged with optional overrides.
@@ -1198,13 +1235,53 @@ func (n *TelegramNotifier) dispatchAsync(cfg config.AppConfig, eventType, title,
 	}()
 }
 
+type tgAPIError struct {
+	StatusCode    int
+	Description   string
+	RetryAfterSec int
+}
+
+func (e *tgAPIError) Error() string {
+	if e.Description != "" {
+		return fmt.Sprintf("Telegram 返回错误: %s", e.Description)
+	}
+	return fmt.Sprintf("Telegram 返回 HTTP %d", e.StatusCode)
+}
+
+func (e *tgAPIError) isNotModified() bool {
+	return strings.Contains(strings.ToLower(e.Description), "message is not modified")
+}
+
+func (e *tgAPIError) isUneditable() bool {
+	low := strings.ToLower(e.Description)
+	return strings.Contains(low, "message to edit not found") ||
+		strings.Contains(low, "message can't be edited") ||
+		strings.Contains(low, "message_id_invalid") ||
+		strings.Contains(low, "message identifier is not specified")
+}
+
+func (e *tgAPIError) retryAfter() time.Duration {
+	if e.RetryAfterSec > 0 {
+		return time.Duration(e.RetryAfterSec) * time.Second
+	}
+	if e.StatusCode == http.StatusTooManyRequests {
+		return 5 * time.Second
+	}
+	return 0
+}
+
 func (n *TelegramNotifier) sendRaw(ctx context.Context, cfg config.AppConfig, htmlText string) error {
+	_, err := n.sendMessage(ctx, cfg, htmlText)
+	return err
+}
+
+func (n *TelegramNotifier) sendMessage(ctx context.Context, cfg config.AppConfig, htmlText string) (int64, error) {
 	tg := cfg.Telegram
 	if tg.BotToken == "" {
-		return errors.New("未配置 Telegram Bot Token")
+		return 0, errors.New("未配置 Telegram Bot Token")
 	}
 	if tg.ChatID == "" {
-		return errors.New("未配置 Telegram Chat ID")
+		return 0, errors.New("未配置 Telegram Chat ID")
 	}
 
 	payload := map[string]any{
@@ -1220,20 +1297,49 @@ func (n *TelegramNotifier) sendRaw(ctx context.Context, cfg config.AppConfig, ht
 		}
 	}
 
+	msgID, err := n.postTelegramMethod(ctx, cfg, "sendMessage", payload)
+	return msgID, err
+}
+
+func (n *TelegramNotifier) editMessageText(ctx context.Context, cfg config.AppConfig, messageID int64, htmlText string) error {
+	tg := cfg.Telegram
+	if tg.BotToken == "" {
+		return errors.New("未配置 Telegram Bot Token")
+	}
+	if tg.ChatID == "" {
+		return errors.New("未配置 Telegram Chat ID")
+	}
+	if messageID <= 0 {
+		return errors.New("无效的 Telegram Message ID")
+	}
+
+	payload := map[string]any{
+		"chat_id":                  tg.ChatID,
+		"message_id":               messageID,
+		"text":                     htmlText,
+		"parse_mode":               "HTML",
+		"disable_web_page_preview": true,
+	}
+	_, err := n.postTelegramMethod(ctx, cfg, "editMessageText", payload)
+	return err
+}
+
+func (n *TelegramNotifier) postTelegramMethod(ctx context.Context, cfg config.AppConfig, method string, payload map[string]any) (int64, error) {
+	tg := cfg.Telegram
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", resolveBaseURL(tg), tg.BotToken)
+	endpoint := fmt.Sprintf("%s/bot%s/%s", resolveBaseURL(tg), tg.BotToken, method)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := n.buildHTTPClient(cfg).Do(req)
 	if err != nil {
-		return fmt.Errorf("连接 Telegram API 失败: %w", err)
+		return 0, fmt.Errorf("连接 Telegram API 失败: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -1241,20 +1347,30 @@ func (n *TelegramNotifier) sendRaw(ctx context.Context, cfg config.AppConfig, ht
 	var tgResp struct {
 		OK          bool   `json:"ok"`
 		Description string `json:"description"`
+		Result      struct {
+			MessageID int64 `json:"message_id"`
+		} `json:"result"`
+		Parameters struct {
+			RetryAfter int `json:"retry_after"`
+		} `json:"parameters"`
 	}
-	if json.Unmarshal(respBytes, &tgResp) == nil {
+	if len(bytes.TrimSpace(respBytes)) > 0 && json.Unmarshal(respBytes, &tgResp) == nil {
 		if !tgResp.OK {
-			if tgResp.Description != "" {
-				return fmt.Errorf("Telegram 返回错误: %s", tgResp.Description)
+			return 0, &tgAPIError{
+				StatusCode:    resp.StatusCode,
+				Description:   tgResp.Description,
+				RetryAfterSec: tgResp.Parameters.RetryAfter,
 			}
-			return fmt.Errorf("Telegram 返回 HTTP %d", resp.StatusCode)
 		}
-		return nil
+		return tgResp.Result.MessageID, nil
 	}
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("Telegram 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+		return 0, &tgAPIError{
+			StatusCode:  resp.StatusCode,
+			Description: strings.TrimSpace(string(respBytes)),
+		}
 	}
-	return nil
+	return 0, nil
 }
 
 func (n *TelegramNotifier) buildHTTPClient(cfg config.AppConfig) *http.Client {

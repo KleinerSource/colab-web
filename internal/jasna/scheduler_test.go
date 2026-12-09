@@ -3779,42 +3779,50 @@ func TestNotifyManagedTerminalRunAndTrialLogsAndTelegram(t *testing.T) {
 	mgr.scheduler.SyncNodeOverview("default::259bf0", colabOv)
 	mgr.scheduler.SyncNodeOverview("default::259bf0", colabOv)
 
-	waitTG(4)
+	waitTG(3)
 	time.Sleep(50 * time.Millisecond)
 
 	evMu.Lock()
 	gotEvents := append([]eventlog.Entry(nil), events...)
 	evMu.Unlock()
-	if len(gotEvents) != 4 {
-		t.Fatalf("expected 4 event logs (run done, run uploaded, trial failed, trial done), got %d: %+v", len(gotEvents), gotEvents)
+	if len(gotEvents) != 3 {
+		t.Fatalf("expected 3 event logs (run done merged with upload, trial failed, trial done), got %d: %+v", len(gotEvents), gotEvents)
 	}
 	if gotEvents[0].Action != "jasna.done" || !strings.Contains(gotEvents[0].Title, "Jasna 视频修复完成") ||
-		gotEvents[1].Action != "jasna.uploaded" || !strings.Contains(gotEvents[1].Title, "Jasna 成品已上传") ||
-		gotEvents[2].Action != "jasna.failed" || !strings.Contains(gotEvents[2].Title, "Jasna 试用测速失败") ||
-		gotEvents[3].Action != "jasna.done" || !strings.Contains(gotEvents[3].Title, "Jasna 试用测速完成") ||
-		!strings.Contains(gotEvents[3].Detail, "试用测速") {
+		!strings.Contains(gotEvents[0].Detail, "上传目录: r2:bucket/movie-a.bin") ||
+		strings.Contains(gotEvents[0].Detail, "输出文件") ||
+		strings.Contains(gotEvents[0].Detail, "/root/outputs/movie-a.mp4") ||
+		gotEvents[1].Action != "jasna.failed" || !strings.Contains(gotEvents[1].Title, "Jasna 试用测速失败") ||
+		gotEvents[2].Action != "jasna.done" || !strings.Contains(gotEvents[2].Title, "Jasna 试用测速完成") ||
+		!strings.Contains(gotEvents[2].Detail, "试用测速") {
 		t.Fatalf("unexpected pooled event log sequence: %+v", gotEvents)
 	}
 
 	tgMu.Lock()
 	gotTG := append([]string(nil), tgTexts...)
 	tgMu.Unlock()
-	if len(gotTG) != 4 {
-		t.Fatalf("expected exactly 4 Telegram messages after dedup, got %d: %+v", len(gotTG), gotTG)
+	if len(gotTG) != 3 {
+		t.Fatalf("expected exactly 3 Telegram messages after dedup, got %d: %+v", len(gotTG), gotTG)
 	}
 	joinedTG := strings.Join(gotTG, "\n---\n")
 	if !strings.Contains(joinedTG, "Jasna LTX 视频修复完成") ||
-		!strings.Contains(joinedTG, "Jasna 成品已自动上传/归档") ||
 		!strings.Contains(joinedTG, "Jasna LTX 试用测速完成") ||
 		!strings.Contains(joinedTG, "Jasna LTX 试用测速失败") {
 		t.Fatalf("missing expected Telegram message headers in %q", joinedTG)
+	}
+	if strings.Contains(joinedTG, "Jasna 成品已自动上传/归档") {
+		t.Fatalf("uploaded notification must be suppressed when done notification already sent: %q", joinedTG)
+	}
+	if !strings.Contains(gotTG[0], "上传目录") || !strings.Contains(gotTG[0], "r2:bucket/movie-a.bin") ||
+		strings.Contains(gotTG[0], "输出文件") || strings.Contains(gotTG[0], "/root/outputs/movie-a.mp4") {
+		t.Fatalf("expected uploaded done message to show only 上传目录 without local 输出文件: %q", gotTG[0])
 	}
 	if strings.Contains(joinedTG, "gdrive:should-not-upload") {
 		t.Fatalf("trial task must not emit upload notification: %q", joinedTG)
 	}
 
 	// (d) Pooled formal run configured as local-only (AutoUpload:false, UploadMode:"none", RemotePath:"")
-	// must emit a warning-level jasna.done event with [仅保留本地] + 上传目录: 仅保留本地, and Telegram done_local_only reminder.
+	// must emit a warning-level jasna.done event with [仅保留本地] + 输出文件 + 上传目录: 仅保留本地, and Telegram done_local_only reminder.
 	mgr.poolStore.AddBatch([]ManagedTask{{
 		ID:               "mt_local_only_run",
 		Title:            "local-clip.mp4",
@@ -3847,33 +3855,87 @@ func TestNotifyManagedTerminalRunAndTrialLogsAndTelegram(t *testing.T) {
 			UpdatedAt:  finishedAt,
 		}},
 	})
-	waitTG(5)
+	waitTG(4)
 
 	evMu.Lock()
 	localEvs := append([]eventlog.Entry(nil), events...)
 	evMu.Unlock()
-	if len(localEvs) != 5 {
-		t.Fatalf("expected 5 total events (no jasna.uploaded for local-only), got %d: %+v", len(localEvs), localEvs)
+	if len(localEvs) != 4 {
+		t.Fatalf("expected 4 total events (no jasna.uploaded for local-only), got %d: %+v", len(localEvs), localEvs)
 	}
-	lastEv := localEvs[4]
+	lastEv := localEvs[3]
 	if lastEv.Action != "jasna.done" ||
 		lastEv.Level != eventlog.LevelWarning ||
 		!strings.Contains(lastEv.Title, "[仅保留本地]") ||
+		!strings.Contains(lastEv.Detail, "输出文件: /content/outputs/local-clip.mp4") ||
 		!strings.Contains(lastEv.Detail, "上传目录: 仅保留本地") {
 		t.Fatalf("expected warning jasna.done with [仅保留本地] detail, got %+v", lastEv)
 	}
 
 	tgMu.Lock()
 	localTG := gotTG
-	if len(tgTexts) >= 5 {
+	if len(tgTexts) >= 4 {
 		localTG = append([]string(nil), tgTexts...)
 	}
 	tgMu.Unlock()
-	if len(localTG) != 5 ||
-		!strings.Contains(localTG[4], "🔴") ||
-		!strings.Contains(localTG[4], "[仅保留本地 · 未上传]") ||
-		!strings.Contains(localTG[4], "设备回收后将丢失") {
+	if len(localTG) != 4 ||
+		!strings.Contains(localTG[3], "🔴") ||
+		!strings.Contains(localTG[3], "[仅保留本地 · 未上传]") ||
+		!strings.Contains(localTG[3], "输出文件") ||
+		!strings.Contains(localTG[3], "/content/outputs/local-clip.mp4") ||
+		!strings.Contains(localTG[3], "设备回收后将丢失") {
 		t.Fatalf("expected done_local_only Telegram push with red alert and Colab reminder, got %+v", localTG)
+	}
+
+	// (e) When NotifyJasnaDone=false and NotifyJasnaUploaded=true, uploaded formal run falls back to standalone uploaded push.
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Telegram.NotifyJasnaDone = false
+		c.Telegram.NotifyJasnaUploaded = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.poolStore.AddBatch([]ManagedTask{{
+		ID:               "mt_uploaded_fallback",
+		Title:            "movie-e.mp4",
+		InputSource:      "url",
+		InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/movie-e.mp4"},
+		Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", ModelLabel: "LTX Top Quality", AutoUpload: true},
+		Dispatch:         DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::n1"},
+		State:            StateRunning,
+		AssignedNode:     "ssh::n1",
+		AssignedNodeName: "4090服务器",
+		AssignedProvider: "ssh",
+		RemoteTaskID:     "jasna_run00002",
+		Stage:            "uploading",
+		StartedAt:        startedAt,
+		CreatedAt:        nowISO,
+		UpdatedAt:        nowISO,
+	}})
+	mgr.scheduler.SyncNodeOverview("ssh::n1", &DeviceOverview{
+		Session: "ssh::n1",
+		Env:     EnvStatus{JasnaInstalled: true, Activated: true},
+		Tasks: []TaskStatus{{
+			ID:         "jasna_run00002",
+			PoolTaskID: "mt_uploaded_fallback",
+			Mode:       "run",
+			Stage:      "succeeded",
+			Progress:   100,
+			OutputPath: "/root/outputs/movie-e.mp4",
+			RemotePath: "r2:bucket/movie-e.bin",
+			StartedAt:  startedAt,
+			FinishedAt: finishedAt,
+			UpdatedAt:  finishedAt,
+		}},
+	})
+	waitTG(5)
+
+	tgMu.Lock()
+	fallbackTG := append([]string(nil), tgTexts...)
+	tgMu.Unlock()
+	if len(fallbackTG) != 5 ||
+		!strings.Contains(fallbackTG[4], "Jasna 成品已自动上传/归档") ||
+		!strings.Contains(fallbackTG[4], "r2:bucket/movie-e.bin") {
+		t.Fatalf("expected fallback uploaded Telegram push when NotifyJasnaDone=false, got %+v", fallbackTG)
 	}
 }
 

@@ -22,11 +22,14 @@ import (
 var reUploadSuffixExt = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
 
 const (
-	DefaultColabRuntimeHoursPro     = 4.0
-	DefaultColabRuntimeHoursProPlus = 24.0
-	MinColabRuntimeHours            = 0.5
-	MaxColabRuntimeHours            = 72.0
-	MaxColabRuntimeMinutes          = int(MaxColabRuntimeHours * 60)
+	DefaultColabRuntimeHoursPro            = 4.0
+	DefaultColabRuntimeHoursProPlus        = 24.0
+	MinColabRuntimeHours                   = 0.5
+	MaxColabRuntimeHours                   = 72.0
+	MaxColabRuntimeMinutes                 = int(MaxColabRuntimeHours * 60)
+	DefaultTelegramTaskProgressIntervalSec = 15
+	MinTelegramTaskProgressIntervalSec     = 5
+	MaxTelegramTaskProgressIntervalSec     = 300
 )
 
 var reColabDeviceTypeKey = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{0,23}$`)
@@ -47,9 +50,11 @@ type TelegramConfig struct {
 	NotifyDeviceStop    bool   `json:"notify_device_stop"`
 	NotifyLowBalance    bool   `json:"notify_low_balance"`
 	NotifyRuntimeAlert  bool   `json:"notify_runtime_alert"`
-	NotifyJasnaDone     bool   `json:"notify_jasna_done"`
-	NotifyJasnaFailed   bool   `json:"notify_jasna_failed"`
-	NotifyJasnaUploaded bool   `json:"notify_jasna_uploaded"`
+	NotifyJasnaDone         bool   `json:"notify_jasna_done"`
+	NotifyJasnaFailed       bool   `json:"notify_jasna_failed"`
+	NotifyJasnaUploaded     bool   `json:"notify_jasna_uploaded"`
+	NotifyTaskProgress      bool   `json:"notify_task_progress"`
+	TaskProgressIntervalSec int    `json:"task_progress_interval_sec"`
 }
 
 // JasnaTaskPreset stores a user-named reusable preset for Jasna LTX video tasks (excluding one-off VM input/output file paths).
@@ -171,9 +176,11 @@ func DefaultConfig() AppConfig {
 			NotifyDeviceStop:    true,
 			NotifyLowBalance:    true,
 			NotifyRuntimeAlert:  true,
-			NotifyJasnaDone:     true,
-			NotifyJasnaFailed:   true,
-			NotifyJasnaUploaded: true,
+			NotifyJasnaDone:         true,
+			NotifyJasnaFailed:       true,
+			NotifyJasnaUploaded:     true,
+			NotifyTaskProgress:      true,
+			TaskProgressIntervalSec: DefaultTelegramTaskProgressIntervalSec,
 		},
 		Jasna: JasnaConfig{
 			JasnaRoot:           DefaultJasnaRoot,
@@ -771,6 +778,13 @@ func normalizeConfig(cfg *AppConfig) {
 	cfg.Telegram.ChatID = strings.TrimSpace(cfg.Telegram.ChatID)
 	cfg.Telegram.MessageThreadID = strings.TrimSpace(cfg.Telegram.MessageThreadID)
 	cfg.Telegram.APIBaseURL = strings.TrimRight(strings.TrimSpace(cfg.Telegram.APIBaseURL), "/")
+	if cfg.Telegram.TaskProgressIntervalSec <= 0 {
+		cfg.Telegram.TaskProgressIntervalSec = DefaultTelegramTaskProgressIntervalSec
+	} else if cfg.Telegram.TaskProgressIntervalSec < MinTelegramTaskProgressIntervalSec {
+		cfg.Telegram.TaskProgressIntervalSec = MinTelegramTaskProgressIntervalSec
+	} else if cfg.Telegram.TaskProgressIntervalSec > MaxTelegramTaskProgressIntervalSec {
+		cfg.Telegram.TaskProgressIntervalSec = MaxTelegramTaskProgressIntervalSec
+	}
 
 	j := &cfg.Jasna
 	j.JasnaRoot = cleanOptionalUnixDir(j.JasnaRoot)

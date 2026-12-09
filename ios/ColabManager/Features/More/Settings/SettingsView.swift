@@ -278,7 +278,7 @@ struct SettingsView: View {
                         .tint(.red)
                 }
 
-                DisclosureGroup("通知事件订阅（共 11 项）") {
+                DisclosureGroup("通知事件订阅（共 12 项）") {
                     HStack(spacing: 8) {
                         Button("全部开启") {
                             applyTelegramPreset(.all)
@@ -307,6 +307,15 @@ struct SettingsView: View {
                     Toggle("Jasna 任务完成", isOn: cfg.telegram.notifyJasnaDone)
                     Toggle("Jasna 任务失败", isOn: cfg.telegram.notifyJasnaFailed)
                     Toggle("Jasna 上传影片完成", isOn: cfg.telegram.notifyJasnaUploaded)
+                    Toggle("导出与上传实时进度看板", isOn: cfg.telegram.notifyTaskProgress)
+                    if draftConfig?.telegram.notifyTaskProgress == true {
+                        Stepper(
+                            "看板刷新间隔：\(cfg.telegram.taskProgressIntervalSec.wrappedValue) 秒",
+                            value: cfg.telegram.taskProgressIntervalSec,
+                            in: 5...300,
+                            step: 5
+                        )
+                    }
                     Toggle("工作台执行完成", isOn: cfg.telegram.notifyExecDone)
                     Toggle("包安装完成", isOn: cfg.telegram.notifyInstallDone)
                 }
@@ -940,6 +949,7 @@ struct SettingsView: View {
             tg.notifyJasnaDone = true
             tg.notifyJasnaFailed = true
             tg.notifyJasnaUploaded = true
+            tg.notifyTaskProgress = true
             tg.notifyExecDone = true
             tg.notifyInstallDone = true
         case .core:
@@ -952,6 +962,7 @@ struct SettingsView: View {
             tg.notifyJasnaDone = true
             tg.notifyJasnaFailed = true
             tg.notifyJasnaUploaded = true
+            tg.notifyTaskProgress = true
             tg.notifyExecDone = false
             tg.notifyInstallDone = false
         case .critical:
@@ -964,6 +975,7 @@ struct SettingsView: View {
             tg.notifyJasnaDone = false
             tg.notifyJasnaFailed = true
             tg.notifyJasnaUploaded = false
+            tg.notifyTaskProgress = false
             tg.notifyExecDone = false
             tg.notifyInstallDone = false
         }

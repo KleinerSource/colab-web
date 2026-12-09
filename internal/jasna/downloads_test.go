@@ -266,15 +266,20 @@ func TestJasnaAndDownloadEventHookTransitions(t *testing.T) {
 		{ID: "jasna_22222222", Stage: "failed", Model: "ltx-8step", Error: "CUDA OOM"},
 		{ID: "jasna_33333333", Stage: "succeeded", LocalOnly: true, Model: "ltx-8step"},
 	})
-	if len(events) != 3 {
-		t.Fatalf("expected 3 events (done, uploaded, failed), got %d: %+v", len(events), events)
+	if len(events) != 2 {
+		t.Fatalf("expected 2 events (merged done+uploaded, failed), got %d: %+v", len(events), events)
+	}
+	if events[0].Action != "jasna.done" ||
+		!strings.Contains(events[0].Detail, "上传目录: gdrive:Jasna/out.bin") ||
+		strings.Contains(events[0].Detail, "输出文件") {
+		t.Fatalf("expected merged jasna.done detail with 上传目录 only, got %+v", events[0])
 	}
 	// Repeat call must deduplicate
 	mgr.checkAndNotifyTransitions("g4", []TaskStatus{
 		{ID: "jasna_11111111", Stage: "succeeded", Model: "ltx-undistilled", OutputPath: "/tmp/out.mp4", AutoUpload: true, RemotePath: "gdrive:Jasna/out.bin"},
 		{ID: "jasna_22222222", Stage: "failed", Model: "ltx-8step", Error: "CUDA OOM"},
 	})
-	if len(events) != 3 {
+	if len(events) != 2 {
 		t.Fatalf("expected deduplicated task events, got %d", len(events))
 	}
 
@@ -417,5 +422,131 @@ func TestCheckAndNotifyTransitionsTrialAndCanonicalDedup(t *testing.T) {
 	tgMu.Unlock()
 	if afterSeedTG != 2 {
 		t.Fatalf("expected 0 extra Telegram pushes for pre-seeded task, got %d", afterSeedTG)
+	}
+}
+
+func TestCheckAndNotifyTransitionsUploadedDedupAndFallback(t *testing.T) {
+	tmp := t.TempDir()
+	var tgMu sync.Mutex
+	var tgTexts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		if txt, _ := body["text"].(string); txt != "" {
+			tgMu.Lock()
+			tgTexts = append(tgTexts, txt)
+			tgMu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))
+	}))
+	defer srv.Close()
+
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Telegram.Enabled = true
+		c.Telegram.BotToken = "123:TEST"
+		c.Telegram.ChatID = "888"
+		c.Telegram.APIBaseURL = srv.URL
+		c.Telegram.NotifyJasnaDone = true
+		c.Telegram.NotifyJasnaUploaded = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	notifier := notify.NewTelegramNotifier(store, nil)
+	mgr := NewManager(&spyRunner{}, store, notifier, nil)
+	defer mgr.Shutdown()
+
+	var evMu sync.Mutex
+	var events []eventlog.Entry
+	mgr.SetEventHook(func(e eventlog.Entry) {
+		evMu.Lock()
+		events = append(events, e)
+		evMu.Unlock()
+	})
+
+	waitTG := func(want int) {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tgMu.Lock()
+			n := len(tgTexts)
+			tgMu.Unlock()
+			if n >= want {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
+
+	// 1. Both NotifyJasnaDone and NotifyJasnaUploaded enabled -> single merged done message without 输出文件 or duplicate uploaded
+	mgr.checkAndNotifyTransitions("default::g4", []TaskStatus{
+		{
+			ID:         "jasna_up0001",
+			Session:    "default::g4",
+			Stage:      "succeeded",
+			Mode:       "run",
+			Model:      "ltx-undistilled",
+			OutputPath: "/content/outputs/clip.mp4",
+			AutoUpload: true,
+			RemotePath: "/content/drive/MyDrive/Jasna/output/clip.mp4",
+		},
+	})
+	waitTG(1)
+	time.Sleep(50 * time.Millisecond)
+
+	evMu.Lock()
+	gotEvents := append([]eventlog.Entry(nil), events...)
+	evMu.Unlock()
+	if len(gotEvents) != 1 || gotEvents[0].Action != "jasna.done" {
+		t.Fatalf("expected single jasna.done event, got %+v", gotEvents)
+	}
+
+	tgMu.Lock()
+	gotTG := append([]string(nil), tgTexts...)
+	tgMu.Unlock()
+	if len(gotTG) != 1 ||
+		!strings.Contains(gotTG[0], "Jasna LTX 视频修复完成") ||
+		!strings.Contains(gotTG[0], "上传目录：<code>/content/drive/MyDrive/Jasna/output/clip.mp4</code>") ||
+		strings.Contains(gotTG[0], "输出文件") ||
+		strings.Contains(gotTG[0], "Jasna 成品已自动上传/归档") {
+		t.Fatalf("unexpected merged Telegram push: %+v", gotTG)
+	}
+
+	// 2. NotifyJasnaDone=false, NotifyJasnaUploaded=true -> falls back to standalone uploaded push
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Telegram.NotifyJasnaDone = false
+		c.Telegram.NotifyJasnaUploaded = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.checkAndNotifyTransitions("default::g4", []TaskStatus{
+		{
+			ID:         "jasna_up0002",
+			Session:    "default::g4",
+			Stage:      "succeeded",
+			Mode:       "run",
+			Model:      "ltx-undistilled",
+			OutputPath: "/content/outputs/clip2.mp4",
+			AutoUpload: true,
+			RemotePath: "r2:bucket/clip2.mp4",
+		},
+	})
+	waitTG(2)
+
+	tgMu.Lock()
+	gotTG = append([]string(nil), tgTexts...)
+	tgMu.Unlock()
+	if len(gotTG) != 2 ||
+		!strings.Contains(gotTG[1], "Jasna 成品已自动上传/归档") ||
+		!strings.Contains(gotTG[1], "r2:bucket/clip2.mp4") {
+		t.Fatalf("expected fallback uploaded push, got %+v", gotTG)
 	}
 }

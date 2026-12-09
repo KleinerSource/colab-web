@@ -240,6 +240,7 @@ type TaskStatus struct {
 	LastStage        string           `json:"last_stage,omitempty"`
 	Stages           []StageStep      `json:"stages,omitempty"`
 	Progress         float64          `json:"progress"`
+	StageProgress    float64          `json:"stage_progress,omitempty"`
 	ProgressText     string           `json:"progress_text,omitempty"`
 	NeedsConfirm     bool             `json:"needs_confirm,omitempty"`
 	ConfirmPrompt    string           `json:"confirm_prompt,omitempty"`

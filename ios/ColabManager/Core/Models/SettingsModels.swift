@@ -17,6 +17,8 @@ struct TelegramConfig: Codable, Equatable {
     var notifyJasnaDone: Bool
     var notifyJasnaFailed: Bool
     var notifyJasnaUploaded: Bool
+    var notifyTaskProgress: Bool
+    var taskProgressIntervalSec: Int
     var notifyRuntimeAlert: Bool
 
     enum CodingKeys: String, CodingKey {
@@ -36,6 +38,8 @@ struct TelegramConfig: Codable, Equatable {
         case notifyJasnaDone = "notify_jasna_done"
         case notifyJasnaFailed = "notify_jasna_failed"
         case notifyJasnaUploaded = "notify_jasna_uploaded"
+        case notifyTaskProgress = "notify_task_progress"
+        case taskProgressIntervalSec = "task_progress_interval_sec"
         case notifyRuntimeAlert = "notify_runtime_alert"
     }
 
@@ -56,6 +60,8 @@ struct TelegramConfig: Codable, Equatable {
         notifyJasnaDone: Bool = true,
         notifyJasnaFailed: Bool = true,
         notifyJasnaUploaded: Bool = true,
+        notifyTaskProgress: Bool = true,
+        taskProgressIntervalSec: Int = 15,
         notifyRuntimeAlert: Bool = true
     ) {
         self.enabled = enabled
@@ -74,6 +80,8 @@ struct TelegramConfig: Codable, Equatable {
         self.notifyJasnaDone = notifyJasnaDone
         self.notifyJasnaFailed = notifyJasnaFailed
         self.notifyJasnaUploaded = notifyJasnaUploaded
+        self.notifyTaskProgress = notifyTaskProgress
+        self.taskProgressIntervalSec = taskProgressIntervalSec
         self.notifyRuntimeAlert = notifyRuntimeAlert
     }
 
@@ -95,6 +103,8 @@ struct TelegramConfig: Codable, Equatable {
         notifyJasnaDone = try c.decodeIfPresent(Bool.self, forKey: .notifyJasnaDone) ?? true
         notifyJasnaFailed = try c.decodeIfPresent(Bool.self, forKey: .notifyJasnaFailed) ?? true
         notifyJasnaUploaded = try c.decodeIfPresent(Bool.self, forKey: .notifyJasnaUploaded) ?? true
+        notifyTaskProgress = try c.decodeIfPresent(Bool.self, forKey: .notifyTaskProgress) ?? true
+        taskProgressIntervalSec = try c.decodeIfPresent(Int.self, forKey: .taskProgressIntervalSec) ?? 15
         notifyRuntimeAlert = try c.decodeIfPresent(Bool.self, forKey: .notifyRuntimeAlert) ?? true
     }
 }

@@ -98,6 +98,7 @@ type NotifyToggleItem = {
     | 'notify_jasna_done'
     | 'notify_jasna_failed'
     | 'notify_jasna_uploaded'
+    | 'notify_task_progress'
   >;
   label: string;
   desc: string;
@@ -153,13 +154,19 @@ const NOTIFY_TYPES: NotifyToggleItem[] = [
   {
     key: 'notify_jasna_done',
     label: 'Jasna 视频修复完成',
-    desc: 'Jasna LTX 视频推理导出并校验成功后推送结果与输出路径',
+    desc: 'Jasna LTX 视频推理导出并校验成功后推送结果（已自动上传时直接附带上传目录，不再重复推送上传通知）',
     core: true,
   },
   {
     key: 'notify_jasna_uploaded',
     label: 'Jasna 影片上传完成',
-    desc: 'Jasna 成品自动上传远程存储并完成哈希校验后推送',
+    desc: '关闭「视频修复完成」时作为独立上传通知推送（同时开启时已合并至完成通知，避免重复刷屏）',
+  },
+  {
+    key: 'notify_task_progress',
+    label: '导出与上传实时进度看板',
+    desc: '任务进入合成导出或成品上传阶段时，发送一条汇总看板并按间隔原地刷新统计与上传百分比',
+    core: true,
   },
   {
     key: 'notify_jasna_failed',
@@ -331,8 +338,17 @@ export const SettingsPage: React.FC<{
 
   const handleSaveTelegram = async () => {
     if (!form) return;
+    const rawInterval = Number(form.telegram.task_progress_interval_sec ?? 15);
+    const clampedInterval = Number.isFinite(rawInterval)
+      ? Math.max(5, Math.min(300, Math.floor(rawInterval) || 15))
+      : 15;
     await persistSection(
-      { telegram: form.telegram },
+      {
+        telegram: {
+          ...form.telegram,
+          task_progress_interval_sec: clampedInterval,
+        },
+      },
       { shouldClearToken: clearToken, successTitle: 'Telegram 通知配置已保存' }
     );
   };
@@ -1064,6 +1080,36 @@ export const SettingsPage: React.FC<{
                           </label>
                         );
                       })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 dark:text-slate-100">
+                          进度看板刷新间隔（秒）
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          原地编辑同一条消息防刷屏，建议 10~30 秒（允许 5~300 秒）
+                        </div>
+                      </div>
+                      <input
+                        type="number"
+                        min={5}
+                        max={300}
+                        step={1}
+                        disabled={!tg.notify_task_progress}
+                        value={tg.task_progress_interval_sec ?? 15}
+                        onChange={(e) => {
+                          const nextVal = e.target.value === '' ? 15 : Number(e.target.value);
+                          setForm({
+                            ...form,
+                            telegram: {
+                              ...tg,
+                              task_progress_interval_sec: Number.isFinite(nextVal) ? nextVal : 15,
+                            },
+                          });
+                        }}
+                        className="w-24 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono text-right disabled:opacity-50"
+                      />
                     </div>
                   </div>
                 </div>

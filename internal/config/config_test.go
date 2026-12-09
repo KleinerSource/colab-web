@@ -607,6 +607,66 @@ func TestRuntimeAlertConfigDefaultsAndNormalization(t *testing.T) {
 	}
 }
 
+func TestTelegramTaskProgressConfigDefaultsAndClamping(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	legacyJSON := `{"auth_mode":"oauth2","telegram":{"enabled":true}}`
+	if err := os.WriteFile(cfgPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewStore(cfgPath, AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	cfg := store.Get()
+	if !cfg.Telegram.NotifyTaskProgress {
+		t.Fatalf("expected legacy config to default notify_task_progress=true")
+	}
+	if cfg.Telegram.TaskProgressIntervalSec != DefaultTelegramTaskProgressIntervalSec {
+		t.Fatalf("expected legacy config to default task_progress_interval_sec=%d, got %d", DefaultTelegramTaskProgressIntervalSec, cfg.Telegram.TaskProgressIntervalSec)
+	}
+
+	// Explicit disable and valid interval persist cleanly across reload.
+	if _, err := store.Update(func(c *AppConfig) {
+		c.Telegram.NotifyTaskProgress = false
+		c.Telegram.TaskProgressIntervalSec = 30
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewStore(cfgPath, AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reloaded.Close()
+	if reloaded.Get().Telegram.NotifyTaskProgress || reloaded.Get().Telegram.TaskProgressIntervalSec != 30 {
+		t.Fatalf("expected persisted false/30, got %+v", reloaded.Get().Telegram)
+	}
+
+	// Normalization & clamping: 0/-5 -> 15, 2 -> 5, 999 -> 300.
+	cases := []struct {
+		in   int
+		want int
+	}{
+		{0, DefaultTelegramTaskProgressIntervalSec},
+		{-5, DefaultTelegramTaskProgressIntervalSec},
+		{2, MinTelegramTaskProgressIntervalSec},
+		{999, MaxTelegramTaskProgressIntervalSec},
+	}
+	for _, tc := range cases {
+		if _, err := store.Update(func(c *AppConfig) {
+			c.Telegram.TaskProgressIntervalSec = tc.in
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := store.Get().Telegram.TaskProgressIntervalSec; got != tc.want {
+			t.Fatalf("interval %d normalized to %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestNormalizeGPUIndex(t *testing.T) {
 	cases := []struct {
 		in      string

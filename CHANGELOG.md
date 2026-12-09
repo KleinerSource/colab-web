@@ -2,6 +2,30 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.32] - 2026-12-09
+
+### 功能与体验优化
+
+- **优化「算力节点就绪概览」排序稳定性，消除随显存/GPU 利用率刷新引起的顺序抖动（后端 + Web + iOS）**：
+  - 移除同状态节点按实时 GPU 评分（`Score`）排序的逻辑（仅保留用于自动任务派发选节点），并将 Colab 剩余时长计算精度由 0.01 小时调整为 1 秒粒度（[`scheduler.go`](internal/jasna/scheduler.go)），避免节点卡片顺序在轮询刷新时频繁跳动；
+  - 统一后端快照与 `/api/jasna/nodes/readiness` 接口（[`manager.go`](internal/jasna/manager.go)）、Web（[`jasna.ts`](web/src/constants/jasna.ts)）及 iOS（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）的同状态排序规则：优先按任务当前进度（部署中按部署进度）降序排列，其次对包含 Colab 时长的设备按剩余可用时间升序排列（剩余越短越靠前），随后按槽位与自然名称确定性兜底，并补充 Go / iOS 单元测试（[`scheduler_test.go`](internal/jasna/scheduler_test.go)、[`JasnaTaskCenterTests.swift`](ios/ColabManagerTests/JasnaTaskCenterTests.swift)）。
+- **支持在 Web 任务中心将队列卡片直接拖拽到就绪节点卡片以指定目标节点（[`jasna.ts`](web/src/constants/jasna.ts)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）**：
+  - 拖拽本地待调度队列（含仅剩 1 条任务时）支持同时拖放到上方「算力节点就绪概览」中符合条件的就绪节点卡片上，松手后仅将任务调度模式更新为指定该节点（`dispatch.mode = "pinned"`，不会立即启动）；拖放至节点时自动取消队列顺序变更防止误重排，并支持窗口边缘自动滚动；
+  - 拖拽过程中实时校验节点就绪状态与节点本地输入限制，对可分配、已分配与不可分配节点及悬浮卡片展示明确的高亮提示与原因说明。
+
+### 问题修复
+
+- **修复 Jasna 部署阶段遇到设备重启或网络断开时状态长期卡在「正在部署」且无恢复操作入口的问题（Worker + 后端 + Web + iOS）**：
+  - **Worker 死进程对账、信号安全与网络超时保护（[`nvidia_jasna.go`](cmd/colab-worker/nvidia_jasna.go)、[`overview.go`](cmd/colab-worker/overview.go)、[`queue.go`](cmd/colab-worker/queue.go)、[`rclone.go`](cmd/colab-worker/rclone.go)、[`ltx_weights.go`](cmd/colab-worker/ltx_weights.go)、[`ltx_weights_download.go`](cmd/colab-worker/ltx_weights_download.go)、[`main.go`](cmd/colab-worker/main.go)、[`worker_test.go`](cmd/colab-worker/worker_test.go)）**：
+    - `overview` 与 `task-logs`（`deploy`）新增部署 `tmux` 存活对账逻辑（带 5s 启动宽限期）：当设备重启或后台进程意外退出时自动清理残留会话并将 `deploy/status.json` 收敛为 `failed`（保留已完成阶段并标记当前阶段可重试），同时记录恢复提示到 `deploy.log`；
+    - 新增 `deploy-cancel` 子命令（Worker 升级至 `2.6.11`）支持优雅中断并清理 `cw_jasna_deploy`、回写中断状态及唤醒待执行队列；修复 `cmdDeployStart` 启动失败状态回滚、`cmdDeployRun` 信号捕获与异常退出兜底；
+    - 为 `wget`（`--connect-timeout=20 --read-timeout=30 --tries=3`）、`apt-get`、`rclone` 下载与连接校验补充超时控制，并为官方原生与 `hf-cli` 权重下载进程新增 90s 无输出防卡死看门狗；
+  - **后端状态兜底对账与取消部署接口（[`manager.go`](internal/jasna/manager.go)、[`handlers_jasna.go`](internal/server/handlers_jasna.go)、[`server.go`](internal/server/server.go)、[`manager_test.go`](internal/jasna/manager_test.go)、[`handlers_task_pool_test.go`](internal/server/handlers_task_pool_test.go)）**：
+    - `hydrateRawOverview` 增加服务端死部署对账（兼容尚未升级的旧版 Worker），`GetPendingDeploy` 增加 `queued` 状态超时清理，`cloneOverviewWithQuotaLocked` 将批量排队态透传至节点视图；
+    - 新增 `POST /api/sessions/{name}/jasna/deploy/cancel` 接口及 `Manager.CancelDeploy` 方法，在线时终止远端部署（兼容旧版 Worker），远端离线或断网时自动强制重置本地缓存与 `install_locked` 状态并通过 SSE 广播；
+  - **Web 与 iOS 端「停止部署」交互控制（[`client.ts`](web/src/api/client.ts)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`APIClient.swift`](ios/ColabManager/Core/Network/APIClient.swift)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)、[`JasnaTaskLogsSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskLogsSheet.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaTaskCenterView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterView.swift)）**：
+    - 在节点状态栏、部署进度横幅、部署日志弹窗及多节点任务中心卡片（覆盖 `deploying` 与 `queued` 阶段）均提供「停止部署」/「停止」按钮，支持随时终止卡住的部署或强制重置本地状态，释放后即可直接「从失败阶段继续」或重新部署。
+
 ## [0.9.31] - 2026-12-09
 
 ### 功能与体验优化

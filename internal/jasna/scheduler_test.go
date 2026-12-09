@@ -4117,6 +4117,79 @@ func TestSortNodeCandidatesForOverviewOrder(t *testing.T) {
 	}
 }
 
+func TestSortNodeCandidatesForOverviewProgressColabAndStability(t *testing.T) {
+	ptrF := func(v float64) *float64 { return &v }
+	baseNodes := []NodeScheduleCandidate{
+		// Rank 0: running nodes — must sort by highest task progress DESC, then shortest Colab remaining ASC, ignoring Score.
+		{NodeKey: "ssh::slow", Name: "ssh-slow", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, RunningTaskCount: 1, ActiveSlots: 1, FreeSlots: 0, Score: 9999},
+		{NodeKey: "colab::mid_long", Name: "g4-mid-long", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, RunningTaskCount: 1, ActiveSlots: 1, FreeSlots: 0, ColabRemainingHours: ptrF(6.5), Score: 100},
+		{NodeKey: "colab::mid_short", Name: "g4-mid-short", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, RunningTaskCount: 1, ActiveSlots: 1, FreeSlots: 0, ColabRemainingHours: ptrF(1.25), Score: 10},
+		{NodeKey: "ssh::fast", Name: "ssh-fast", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, RunningTaskCount: 1, ActiveSlots: 1, FreeSlots: 0, Score: 5},
+		// Rank 1: idle ready — Colab shortest remaining first (including overdue negative), then non-Colab regardless of Score.
+		{NodeKey: "ssh::idle_high_score", Name: "ssh-idle", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, FreeSlots: 2, Score: 5000},
+		{NodeKey: "colab::idle_8h", Name: "l4-8h", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, FreeSlots: 1, ColabRemainingHours: ptrF(8.0), Score: 300},
+		{NodeKey: "colab::idle_0.5h", Name: "l4-0.5h", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, FreeSlots: 1, ColabRemainingHours: ptrF(0.5), Score: 10},
+		{NodeKey: "colab::idle_overdue", Name: "l4-overdue", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, EligibleForRun: true, FreeSlots: 1, ColabRemainingHours: ptrF(-0.1), Score: 1},
+		// Rank 3: paused Colab vs disabled vs unready — sub-status order, paused Colab by shortest remaining time.
+		{NodeKey: "ssh::disabled", Name: "ssh-disabled", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, DispatchDisabled: true, EligibleForRun: false},
+		{NodeKey: "colab::paused_long", Name: "g4-paused-long", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, ColabDispatchBlocked: true, EligibleForRun: false, ColabRemainingHours: ptrF(3.5)},
+		{NodeKey: "colab::paused_short", Name: "g4-paused-short", Online: true, OverviewReady: true, JasnaInstalled: true, Activated: true, ColabDispatchBlocked: true, EligibleForRun: false, ColabRemainingHours: ptrF(0.8)},
+		// Rank 5: deploying ahead of probing, deploying sorted by deploy progress DESC then Colab remaining ASC.
+		{NodeKey: "ssh::probing", Name: "ssh-probing", Online: true, OverviewReady: false, JasnaInstalled: false},
+		{NodeKey: "colab::deploy_20", Name: "g4-dep-20", Online: true, OverviewReady: true, DeployBusy: true, DeployStage: "deploying", DeployProgress: 20, ColabRemainingHours: ptrF(1.0)},
+		{NodeKey: "colab::deploy_75", Name: "g4-dep-75", Online: true, OverviewReady: true, DeployBusy: true, DeployStage: "deploying", DeployProgress: 75, ColabRemainingHours: ptrF(5.0)},
+	}
+	tasks := []ManagedTask{
+		{ID: "t_fast", State: StateRunning, Stage: "processing", AssignedNode: "ssh::fast", Progress: 86.2},
+		{ID: "t_mid_short", State: StateRunning, Stage: "processing", AssignedNode: "colab::mid_short", Progress: 45.4},
+		{ID: "t_mid_long", State: StateRunning, Stage: "processing", AssignedNode: "colab::mid_long", Progress: 45.1},
+		{ID: "t_slow", State: StateRunning, Stage: "processing", AssignedNode: "ssh::slow", Progress: 12.0},
+		// Upload-only task must NOT override progress or count as active compute slot.
+		{ID: "t_upload_only", State: StateRunning, Stage: "uploading", AssignedNode: "ssh::slow", Progress: 99.0},
+	}
+
+	gotNodes := append([]NodeScheduleCandidate(nil), baseNodes...)
+	sortNodeCandidatesForOverview(gotNodes, tasks)
+
+	want := []string{
+		"ssh::fast",
+		"colab::mid_short",
+		"colab::mid_long",
+		"ssh::slow",
+		"colab::idle_overdue",
+		"colab::idle_0.5h",
+		"colab::idle_8h",
+		"ssh::idle_high_score",
+		"colab::paused_short",
+		"colab::paused_long",
+		"ssh::disabled",
+		"colab::deploy_75",
+		"colab::deploy_20",
+		"ssh::probing",
+	}
+	for idx, w := range want {
+		if gotNodes[idx].NodeKey != w {
+			got := make([]string, len(gotNodes))
+			for i, n := range gotNodes {
+				got[i] = n.NodeKey
+			}
+			t.Fatalf("unexpected overview order:\n got: %v\nwant: %v", got, want)
+		}
+	}
+
+	// Simulate severe live GPU telemetry score jitter: order must stay identical.
+	jitterNodes := append([]NodeScheduleCandidate(nil), baseNodes...)
+	for i := range jitterNodes {
+		jitterNodes[i].Score = float64(len(jitterNodes)-i) * 777.7
+	}
+	sortNodeCandidatesForOverview(jitterNodes, tasks)
+	for idx, w := range want {
+		if jitterNodes[idx].NodeKey != w {
+			t.Fatalf("order shifted when live GPU Score jittered at index %d: got %s, want %s", idx, jitterNodes[idx].NodeKey, w)
+		}
+	}
+}
+
 func TestUpdateManagedTaskTrialToRunDispatchesRunAndClearsStaleRemote(t *testing.T) {
 	tmp := t.TempDir()
 	sessFile := filepath.Join(tmp, "sessions.json")

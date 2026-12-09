@@ -25,6 +25,49 @@ final class JasnaTaskCenterTests: XCTestCase {
         )
     }
 
+    func testNodeSortingUsesProgressThenColabRemainingAndIgnoresScore() throws {
+        let nodes = try decodeJSON([NodeScheduleCandidate].self, json: """
+        [
+          {"node_key": "ssh::slow", "name": "SSH-Slow", "provider": "ssh", "online": true, "overview_ready": true, "jasna_installed": true, "activated": true, "eligible_for_run": true, "running_task_count": 1, "active_slots": 1, "free_slots": 0, "score": 9999},
+          {"node_key": "colab::mid_long", "name": "g4-mid-long", "provider": "colab", "online": true, "overview_ready": true, "jasna_installed": true, "activated": true, "eligible_for_run": true, "running_task_count": 1, "active_slots": 1, "free_slots": 0, "colab_remaining_hours": 6.5, "score": 200},
+          {"node_key": "colab::mid_short", "name": "g4-mid-short", "provider": "colab", "online": true, "overview_ready": true, "jasna_installed": true, "activated": true, "eligible_for_run": true, "running_task_count": 1, "active_slots": 1, "free_slots": 0, "colab_remaining_hours": 1.2, "score": 10},
+          {"node_key": "ssh::fast", "name": "SSH-Fast", "provider": "ssh", "online": true, "overview_ready": true, "jasna_installed": true, "activated": true, "eligible_for_run": true, "running_task_count": 1, "active_slots": 1, "free_slots": 0, "score": 5},
+          {"node_key": "ssh::idle", "name": "SSH-Idle", "provider": "ssh", "online": true, "overview_ready": true, "jasna_installed": true, "activated": true, "eligible_for_run": true, "free_slots": 2, "score": 5000},
+          {"node_key": "colab::idle_long", "name": "l4-long", "provider": "colab", "online": true, "overview_ready": true, "jasna_installed": true, "activated": true, "eligible_for_run": true, "free_slots": 1, "colab_remaining_hours": 7.5, "score": 300},
+          {"node_key": "colab::idle_short", "name": "l4-short", "provider": "colab", "online": true, "overview_ready": true, "jasna_installed": true, "activated": true, "eligible_for_run": true, "free_slots": 1, "colab_remaining_hours": 0.4, "score": 1},
+          {"node_key": "ssh::probing", "name": "SSH-Probing", "provider": "ssh", "online": true, "overview_ready": false, "jasna_installed": false},
+          {"node_key": "colab::deploy_20", "name": "g4-dep-20", "provider": "colab", "online": true, "overview_ready": true, "jasna_installed": false, "deploy_busy": true, "deploy_stage": "deploying", "deploy_progress": 20, "colab_remaining_hours": 1.0},
+          {"node_key": "colab::deploy_80", "name": "g4-dep-80", "provider": "colab", "online": true, "overview_ready": true, "jasna_installed": false, "deploy_busy": true, "deploy_stage": "deploying", "deploy_progress": 80, "colab_remaining_hours": 4.0}
+        ]
+        """)
+        let tasks = try decodeJSON([ManagedTask].self, json: """
+        [
+          {"id": "t_fast", "title": "fast", "state": "running", "stage": "processing", "progress": 82.0, "assigned_node": "ssh::fast", "spec": {"model": "ltx-undistilled"}, "updated_at": "2026-12-09T09:00:00Z"},
+          {"id": "t_mid_short", "title": "mid_short", "state": "running", "stage": "processing", "progress": 45.2, "assigned_node": "colab::mid_short", "spec": {"model": "ltx-undistilled"}, "updated_at": "2026-12-09T09:00:00Z"},
+          {"id": "t_mid_long", "title": "mid_long", "state": "running", "stage": "processing", "progress": 45.4, "assigned_node": "colab::mid_long", "spec": {"model": "ltx-undistilled"}, "updated_at": "2026-12-09T09:00:00Z"},
+          {"id": "t_slow", "title": "slow", "state": "running", "stage": "processing", "progress": 10.0, "assigned_node": "ssh::slow", "spec": {"model": "ltx-undistilled"}, "updated_at": "2026-12-09T09:00:00Z"},
+          {"id": "t_upload", "title": "upload", "state": "running", "stage": "uploading", "progress": 99.0, "assigned_node": "ssh::slow", "spec": {"model": "ltx-undistilled"}, "updated_at": "2026-12-09T09:00:00Z"}
+        ]
+        """)
+
+        let sorted = TaskCenterHelpers.sortedNodes(nodes, runningTasks: tasks)
+        XCTAssertEqual(
+            sorted.map(\.nodeKey),
+            [
+                "ssh::fast",
+                "colab::mid_short",
+                "colab::mid_long",
+                "ssh::slow",
+                "colab::idle_short",
+                "colab::idle_long",
+                "ssh::idle",
+                "colab::deploy_80",
+                "colab::deploy_20",
+                "ssh::probing"
+            ]
+        )
+    }
+
     func testHistoryFilteringByStateNodeAndQuery() throws {
         let tasks = try decodeJSON([ManagedTask].self, json: """
         [

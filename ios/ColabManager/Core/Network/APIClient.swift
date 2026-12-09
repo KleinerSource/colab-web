@@ -1207,6 +1207,25 @@ final class APIClient {
         return res.deploy
     }
 
+    func jasnaCancelDeploy(session: String) async throws -> (deploy: JasnaDeployStatus?, remoteReached: Bool) {
+        struct Resp: Codable {
+            let deploy: JasnaDeployStatus?
+            let remoteReached: Bool
+
+            enum CodingKeys: String, CodingKey {
+                case deploy
+                case remoteReached = "remote_reached"
+            }
+        }
+        let seg = Self.encodePathSegment(session)
+        let res: Resp = try await request(
+            "/api/sessions/\(seg)/jasna/deploy/cancel",
+            method: "POST",
+            timeout: 35
+        )
+        return (res.deploy, res.remoteReached)
+    }
+
     func jasnaActivate(session: String, licenseCode: String) async throws -> (ok: Bool, output: String) {
         struct Resp: Codable {
             let ok: Bool

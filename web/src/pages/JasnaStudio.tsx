@@ -398,6 +398,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
   // Task actions & confirmations
   const [deploying, setDeploying] = useState(false);
+  const [cancellingDeploy, setCancellingDeploy] = useState(false);
+  const [cancellingDeployNodeKey, setCancellingDeployNodeKey] = useState<string | null>(null);
   const [weightDownloadMethod, setWeightDownloadMethod] = useState<
     'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official'
   >('auto');
@@ -977,12 +979,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const hasRunningTasks = activeTaskCount > 0;
   const initialProbing = sessionExists && !overview;
   const jasnaReady = Boolean(overview?.env.jasna_installed);
+  const isDeployActive =
+    overview?.deploy?.stage === 'deploying' || overview?.deploy?.stage === 'queued';
   const anyActiveWork =
     hasRunningTasks ||
     activeTasks.length > 0 ||
     (overview?.env.active_slots || 0) > 0 ||
     overview?.env.install_locked ||
-    overview?.deploy?.stage === 'deploying' ||
+    isDeployActive ||
     activeDownloadCount > 0;
 
   const detailTask = useMemo(
@@ -1034,7 +1038,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const currentLogId =
     logsTargetId ||
     overview?.active_task?.id ||
-    (overview?.deploy?.stage === 'deploying' ? 'deploy' : overview?.tasks?.[0]?.id || 'deploy');
+    (isDeployActive ? 'deploy' : overview?.tasks?.[0]?.id || 'deploy');
 
   const logsTask = useMemo(() => {
     if (logsKind !== 'task') return null;
@@ -1186,11 +1190,34 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   };
 
   const handleDispatchNowManagedTask = (mt: ManagedTask, targetNode?: string) => {
+    const nodeName = targetNode
+      ? effectiveTaskPool?.nodes?.find((n) => n.node_key === targetNode)?.name || targetNode
+      : '';
     void runManagedAction(
       mt.id,
       '立即派发失败',
       () => api.dispatchNowManagedTask(mt.id, targetNode ? { target_node: targetNode } : {}),
-      '已触发派发'
+      targetNode ? `已触发派发到节点 ${nodeName}` : '已触发派发'
+    );
+  };
+
+  const handleAssignManagedTaskNode = (mt: ManagedTask, targetNode: string) => {
+    const nodeName =
+      effectiveTaskPool?.nodes?.find((n) => n.node_key === targetNode)?.name || targetNode;
+    void runManagedAction(
+      mt.id,
+      '分配节点失败',
+      () =>
+        api.updateManagedTask(mt.id, {
+          dispatch: {
+            ...mt.dispatch,
+            mode: 'pinned',
+            target_node: targetNode,
+            candidate_nodes: [],
+            target_gpu: mt.dispatch.target_node === targetNode ? mt.dispatch.target_gpu : '',
+          },
+        }),
+      `已将任务分配至节点 ${nodeName}`
     );
   };
 
@@ -1379,6 +1406,57 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       });
     } finally {
       setDeploying(false);
+    }
+  };
+
+  const handleCancelDeploy = async (targetSession?: string) => {
+    const target = (targetSession || session || '').trim();
+    if (!target) return;
+    if (target === session) {
+      setCancellingDeploy(true);
+    } else {
+      setCancellingDeployNodeKey(target);
+    }
+    try {
+      const res = await api.jasnaCancelDeploy(target);
+      if (res.remote_reached) {
+        pushToast({
+          type: 'success',
+          title: '已终止 Jasna 部署',
+          detail: '已停止远端部署进程，可从中断阶段继续或重新部署',
+        });
+      } else {
+        pushToast({
+          type: 'info',
+          title: '已强制重置本地部署状态',
+          detail: '远端节点当前离线或网络断开，恢复连接后可重新部署',
+        });
+      }
+      if (target === session && res.deploy) {
+        setOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                deploy: res.deploy,
+                env: { ...prev.env, install_locked: false },
+              }
+            : prev
+        );
+        await fetchOverview(true, true);
+      }
+      await fetchTaskPool(true, true);
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '停止部署失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (target === session) {
+        setCancellingDeploy(false);
+      } else {
+        setCancellingDeployNodeKey(null);
+      }
     }
   };
 
@@ -2257,7 +2335,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               )}
 
               {sessionExists && (
-                !initialProbing && !jasnaReady && overview?.deploy?.stage !== 'deploying' ? (
+                !initialProbing && !jasnaReady && !isDeployActive ? (
                   <>
                     <button
                       type="button"
@@ -2311,11 +2389,13 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           loading={loadingTaskPool}
           busyTaskId={busyPoolTaskId}
           togglingNodeKey={togglingNodeKey}
+          cancellingDeployNodeKey={cancellingDeployNodeKey}
           onRefresh={() => void fetchTaskPool(false, true)}
           onOpenCreate={() => openCreateModal(null, '', false)}
           onOpenBatchDeploy={() => setBatchDeployOpen(true)}
           onOpenNodeManage={(nodeKey) => selectNodeSession(nodeKey, true)}
           onToggleNodeDispatch={handleToggleNodeDispatch}
+          onCancelNodeDeploy={(nodeKey) => void handleCancelDeploy(nodeKey)}
           onSelectTask={(mt) => setDetailManagedTaskId(mt.id)}
           onOpenLogs={(id) => openManagedLogs(id)}
           onEditTask={openEditManagedModal}
@@ -2324,6 +2404,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           onPauseTask={handlePauseManagedTask}
           onUnpauseTask={handleUnpauseManagedTask}
           onDispatchNow={handleDispatchNowManagedTask}
+          onAssignTaskNode={handleAssignManagedTaskNode}
           onCancelTask={handleCancelManagedTask}
           onRetryTask={handleRetryManagedTask}
           onConfirmTask={handleConfirmManagedTask}
@@ -2356,7 +2437,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   className={`text-[10px] px-2 py-0.5 rounded-full font-semibold shrink-0 inline-flex items-center gap-1 ${
                     initialProbing
                       ? 'bg-sky-500/15 text-sky-400'
-                      : overview?.deploy?.stage === 'deploying'
+                      : isDeployActive
                       ? 'bg-amber-500/15 text-amber-400'
                       : hasRunningTasks
                       ? 'bg-emerald-500/15 text-emerald-500'
@@ -2374,7 +2455,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       <Loader2 className="w-2.5 h-2.5 animate-spin" />
                       环境检测中...
                     </>
-                  ) : overview?.deploy?.stage === 'deploying' ? (
+                  ) : isDeployActive ? (
                     '部署中'
                   ) : hasRunningTasks ? (
                     `运行中 ${activeTaskCount}/${maxConcurrent}`
@@ -2444,14 +2525,30 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   >
                     <Loader2 className="w-3 h-3 animate-spin" /> 环境检测中...
                   </button>
-                ) : overview?.deploy?.stage === 'deploying' ? (
-                  <button
-                    type="button"
-                    onClick={() => openTaskLogs('deploy')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-lg text-[11px] font-medium bg-amber-500/15 text-amber-400 cursor-pointer"
-                  >
-                    <Loader2 className="w-3 h-3 animate-spin" /> 部署日志 ({overview.deploy.step || '安装中'})
-                  </button>
+                ) : isDeployActive ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openTaskLogs('deploy')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-lg text-[11px] font-medium bg-amber-500/15 text-amber-400 cursor-pointer"
+                    >
+                      <Loader2 className="w-3 h-3 animate-spin" /> 部署日志 ({overview?.deploy?.step || '安装中'})
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cancellingDeploy}
+                      onClick={() => void handleCancelDeploy(session)}
+                      title="终止当前部署或重置卡死状态，方便重新部署或从失败阶段继续"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-lg text-[11px] font-medium border border-rose-500/35 bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 disabled:opacity-50 cursor-pointer"
+                    >
+                      {cancellingDeploy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Square className="w-3 h-3" />
+                      )}
+                      停止部署
+                    </button>
+                  </>
                 ) : (
                   <>
                     {overview?.env.worker_upgrade_pending && (
@@ -3216,6 +3313,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
             {overview?.deploy &&
               (overview.deploy.stage === 'deploying' ||
+                overview.deploy.stage === 'queued' ||
                 overview.deploy.stage === 'failed' ||
                 overview.deploy.needs_confirm) &&
               (() => {
@@ -3268,19 +3366,44 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             {deployStepRatio}
                           </span>
                         )}
-                        {deploy.stage === 'deploying' && deploy.progress_text && (
+                        {(deploy.stage === 'deploying' || deploy.stage === 'queued') && deploy.progress_text && (
                           <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate min-w-0">
                             {deploy.progress_text}
                           </span>
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        {deploy.stage === 'deploying' && (
-                          <span className="font-mono font-semibold text-amber-400">
-                            {(deploy.progress || 0) > 0
-                              ? `${Math.round(deploy.progress)}%`
-                              : '进行中'}
-                          </span>
+                        {(deploy.stage === 'deploying' || deploy.stage === 'queued') && (
+                          <>
+                            <span className="font-mono font-semibold text-amber-400">
+                              {(deploy.progress || 0) > 0
+                                ? `${Math.round(deploy.progress)}%`
+                                : deploy.stage === 'queued'
+                                ? '下发中'
+                                : '进行中'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openTaskLogs('deploy')}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-300 cursor-pointer"
+                            >
+                              <FileText className="w-3 h-3" /> 日志
+                            </button>
+                            <button
+                              type="button"
+                              disabled={cancellingDeploy}
+                              onClick={() => void handleCancelDeploy(session)}
+                              title="终止卡住或进行中的部署，恢复节点可操作状态"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 font-medium cursor-pointer disabled:opacity-50"
+                            >
+                              {cancellingDeploy ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Square className="w-3 h-3" />
+                              )}
+                              停止部署
+                            </button>
+                          </>
                         )}
                         {deploy.stage === 'failed' && (
                           <>
@@ -3352,7 +3475,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       </div>
                     </div>
 
-                    {deploy.stage === 'deploying' && (
+                    {(deploy.stage === 'deploying' || deploy.stage === 'queued') && (
                       <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                         {(deploy.progress || 0) <= 0 ? (
                           <div className="h-full w-1/3 rounded-full bg-amber-500" />
@@ -3388,7 +3511,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               })()}
           </div>
 
-          {!initialProbing && !jasnaReady && overview?.deploy?.stage !== 'deploying' && (
+          {!initialProbing && !jasnaReady && !isDeployActive && (
             <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4 space-y-3">
               <div className="space-y-1 min-w-0">
                 <div className="text-sm font-semibold text-amber-600 dark:text-amber-300 flex items-center gap-2">
@@ -4344,6 +4467,25 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 发送 y 确认
               </button>
             )}
+            {logsKind === 'task' &&
+              logsTargetId === 'deploy' &&
+              (logsData?.stage === 'deploying' ||
+                logsData?.stage === 'queued' ||
+                isDeployActive) && (
+                <button
+                  type="button"
+                  disabled={cancellingDeploy}
+                  onClick={() => void handleCancelDeploy(session)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-xs font-medium disabled:opacity-50 cursor-pointer"
+                >
+                  {cancellingDeploy ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Square className="w-3 h-3" />
+                  )}
+                  停止部署
+                </button>
+              )}
             {logsTask &&
               !logsTask.local_only &&
               !logsTask.tmux_alive &&

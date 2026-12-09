@@ -39,6 +39,8 @@ struct JasnaEnvCardView: View {
     var dispatchDisabled: Bool = false
     var togglingDispatch: Bool = false
     var onToggleDispatch: (() -> Void)? = nil
+    var cancellingDeploy: Bool = false
+    var onCancelDeploy: (() -> Void)? = nil
 
     @ViewBuilder
     private func diskActionContainer<Content: View>(
@@ -88,7 +90,7 @@ struct JasnaEnvCardView: View {
 
     private var shouldShowDeployBanner: Bool {
         guard let deploy = overview.deploy else { return false }
-        return deploy.stage == "deploying" || deploy.stage == "failed" || deploy.needsConfirm == true
+        return deploy.stage == "deploying" || deploy.stage == "queued" || deploy.stage == "failed" || deploy.needsConfirm == true
     }
 
     private var jasnaStatusBadge: (text: String, color: Color, icon: String) {
@@ -669,6 +671,7 @@ struct JasnaEnvCardView: View {
 
     private func deployBanner(_ deploy: JasnaDeployStatus) -> some View {
         let isFailed = deploy.stage == "failed"
+        let isDeploying = deploy.stage == "deploying" || deploy.stage == "queued"
         let accent: Color = isFailed ? .red : .accentColor
         let stages = deploy.stages ?? []
         let doneCount = stages.filter { $0.status == "done" || $0.status == "skipped" }.count
@@ -719,6 +722,23 @@ struct JasnaEnvCardView: View {
                     .font(.caption2)
                     .foregroundColor(.red)
                     .lineLimit(2)
+            }
+
+            if isDeploying, let onCancelDeploy {
+                HStack(spacing: 8) {
+                    ActionPillButton(
+                        title: cancellingDeploy ? "正在停止..." : "停止部署",
+                        icon: "stop.circle.fill",
+                        tint: .red,
+                        variant: .destructive,
+                        size: .compact,
+                        isLoading: cancellingDeploy
+                    ) {
+                        onCancelDeploy()
+                    }
+                    .disabled(cancellingDeploy)
+                    Spacer(minLength: 4)
+                }
             }
 
             if isFailed, let onRetryDeployStage {
@@ -826,7 +846,7 @@ struct JasnaEnvCardView: View {
 
     private var actionBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let deploy = overview.deploy, deploy.stage == "deploying" {
+            if let deploy = overview.deploy, deploy.stage == "deploying" || deploy.stage == "queued" {
                 FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                     ActionPillButton(
                         title: "部署中 (查看日志)",
@@ -836,6 +856,18 @@ struct JasnaEnvCardView: View {
                         isLoading: true
                     ) {
                         onOpenDeployLogs(deploy)
+                    }
+                    if let onCancelDeploy {
+                        ActionPillButton(
+                            title: cancellingDeploy ? "正在停止..." : "停止部署",
+                            icon: "stop.circle.fill",
+                            tint: .red,
+                            variant: .destructive,
+                            size: .compact,
+                            isLoading: cancellingDeploy,
+                            action: onCancelDeploy
+                        )
+                        .disabled(cancellingDeploy)
                     }
                     if let onPreflight {
                         ActionPillButton(

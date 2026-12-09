@@ -3483,3 +3483,145 @@ func TestScanDirItemsUsesResolvedOutputPattern(t *testing.T) {
 		t.Fatalf("expected explicit extension without doubling, got %+v", stExplicit.Items)
 	}
 }
+
+func TestReconcileDeployStatusMarksDeadTmuxFailedAndRespectsGrace(t *testing.T) {
+	prevBase := stateBase
+	prevGrace := deployStartupGrace
+	stateBase = t.TempDir()
+	deployStartupGrace = 10 * time.Second
+	t.Cleanup(func() {
+		stateBase = prevBase
+		deployStartupGrace = prevGrace
+	})
+
+	deployDir := filepath.Join(stateBase, "deploy")
+	if err := os.MkdirAll(deployDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	statusPath := filepath.Join(deployDir, "status.json")
+	logPath := filepath.Join(deployDir, "deploy.log")
+	now := time.Now().UTC()
+
+	// Within grace period -> stays deploying
+	fresh := DeployStatus{
+		Stage:        "deploying",
+		Step:         "LTX 模型权重",
+		CurrentStage: "weights",
+		StartedAt:    now.Add(-2 * time.Second).Format(time.RFC3339),
+		UpdatedAt:    now.Add(-2 * time.Second).Format(time.RFC3339),
+		Stages: []DeployStageStep{
+			{Key: "runtime", Label: "Jasna 运行时", Status: "done", Progress: 100},
+			{Key: "rclone", Label: "远程上传组件 (rclone)", Status: "done", Progress: 100},
+			{Key: "weights", Label: "LTX 模型权重", Status: "active", Progress: 15},
+		},
+	}
+	if err := saveJSONAtomic(statusPath, fresh); err != nil {
+		t.Fatal(err)
+	}
+	gotGrace, reconciledGrace := reconcileDeployStatus(statusPath, logPath, "", false, false, now)
+	if reconciledGrace || gotGrace == nil || gotGrace.Stage != "deploying" {
+		t.Fatalf("expected deploy within grace period to stay deploying, got reconciled=%v st=%+v", reconciledGrace, gotGrace)
+	}
+
+	// Past grace period with dead tmux -> reconciled to failed, preserving done stages
+	stale := fresh
+	stale.StartedAt = now.Add(-2 * time.Minute).Format(time.RFC3339)
+	stale.UpdatedAt = now.Add(-30 * time.Second).Format(time.RFC3339)
+	if err := saveJSONAtomic(statusPath, stale); err != nil {
+		t.Fatal(err)
+	}
+	gotDead, reconciledDead := reconcileDeployStatus(statusPath, logPath, "", false, false, now)
+	if !reconciledDead || gotDead == nil || gotDead.Stage != "failed" || gotDead.FailedStage != "weights" {
+		t.Fatalf("expected stale dead deploy reconciled to failed(weights), got reconciled=%v st=%+v", reconciledDead, gotDead)
+	}
+	if len(gotDead.Stages) != 3 || gotDead.Stages[0].Status != "done" || gotDead.Stages[1].Status != "done" || gotDead.Stages[2].Status != "failed" || !gotDead.Stages[2].Retryable {
+		t.Fatalf("expected runtime/rclone done and weights failed+retryable, got %+v", gotDead.Stages)
+	}
+
+	var persisted DeployStatus
+	if err := loadJSON(statusPath, &persisted); err != nil || persisted.Stage != "failed" {
+		t.Fatalf("expected failed status persisted to disk, err=%v st=%+v", err, persisted)
+	}
+	logRaw, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(logRaw), "已自动将部署状态标记为失败") {
+		t.Fatalf("expected reconciliation note appended to deploy.log, got %q", string(logRaw))
+	}
+}
+
+func TestExecuteDeployPipelineCancelledPersistsFailedStatus(t *testing.T) {
+	cancelRequested.Store(false)
+	t.Cleanup(func() { cancelRequested.Store(false) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	m := &DeployManifest{JasnaRoot: t.TempDir(), Model: "ltx-undistilled"}
+	initial := buildInitialDeployStages(m, m.JasnaRoot, nil)
+	var lastSt DeployStatus
+	err := executeDeployPipeline(ctx, m, m.JasnaRoot, initial, deployStageHooks{}, func(string) {}, func(st DeployStatus) {
+		lastSt = st
+	})
+	if err == nil {
+		t.Fatalf("expected cancelled error")
+	}
+	if lastSt.Stage != "failed" || lastSt.FailedStage != "runtime" || lastSt.Step != "部署已取消" {
+		t.Fatalf("expected cancelled pipeline to emit failed status, got %+v", lastSt)
+	}
+}
+
+func TestCancelDeployStateMarksFailedAndPreservesDoneStages(t *testing.T) {
+	prevBase := stateBase
+	stateBase = t.TempDir()
+	t.Cleanup(func() { stateBase = prevBase })
+
+	deployDir := filepath.Join(stateBase, "deploy")
+	if err := os.MkdirAll(deployDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	statusPath := filepath.Join(deployDir, "status.json")
+	inFlight := DeployStatus{
+		Stage:        "deploying",
+		Step:         "LTX 模型权重",
+		CurrentStage: "weights",
+		Stages: []DeployStageStep{
+			{Key: "runtime", Label: "Jasna 运行时", Status: "done", Progress: 100},
+			{Key: "rclone", Label: "远程上传组件 (rclone)", Status: "done", Progress: 100},
+			{Key: "weights", Label: "LTX 模型权重", Status: "active", Progress: 35},
+		},
+	}
+	if err := saveJSONAtomic(statusPath, inFlight); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := cancelDeployState("", 3)
+	if err != nil {
+		t.Fatalf("cancelDeployState failed: %v", err)
+	}
+	if st.Stage != "failed" || st.FailedStage != "weights" || st.Step != "部署已手动终止" {
+		t.Fatalf("unexpected cancelled deploy status: %+v", st)
+	}
+	if st.Stages[0].Status != "done" || st.Stages[2].Status != "failed" || !st.Stages[2].Retryable {
+		t.Fatalf("expected runtime done and weights failed+retryable, got %+v", st.Stages)
+	}
+}
+
+func TestWithStallWatchdogCancelsOnInactivity(t *testing.T) {
+	ctx, touch, stalled, cleanup := withStallWatchdog(context.Background(), 80*time.Millisecond)
+	defer cleanup()
+
+	time.Sleep(45 * time.Millisecond)
+	touch()
+	time.Sleep(45 * time.Millisecond)
+	if ctx.Err() != nil || stalled() {
+		t.Fatalf("expected touch() to reset stall watchdog")
+	}
+
+	select {
+	case <-ctx.Done():
+	case <-time.After(300 * time.Millisecond):
+		t.Fatalf("expected stall watchdog to cancel after inactivity")
+	}
+	if !stalled() {
+		t.Fatalf("expected stalled() == true after timeout")
+	}
+}

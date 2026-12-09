@@ -27,6 +27,7 @@ struct JasnaTaskCenterView: View {
     @State private var historyNodeFilter: String = "all"
     @State private var historySearchText: String = ""
     @State private var busyTaskId = ""
+    @State private var cancellingDeployNodeKey: String? = nil
     @State private var draggingQueuedTaskId: String? = nil
     @State private var hasMovedDuringDrag: Bool = false
     @State private var activeDragToken: UUID? = nil
@@ -443,6 +444,12 @@ struct JasnaTaskCenterView: View {
                                     Task {
                                         await toggleNodeDispatch(node: node, disabled: disabled)
                                     }
+                                },
+                                cancellingDeploy: cancellingDeployNodeKey == node.nodeKey,
+                                onCancelDeploy: {
+                                    Task {
+                                        await cancelNodeDeploy(node: node)
+                                    }
                                 }
                             ) {
                                 onSelectNodeManage(node.nodeKey)
@@ -795,6 +802,23 @@ struct JasnaTaskCenterView: View {
             )
         } catch {
             store.showToast(.error, title: disabled ? "停用节点失败" : "启用节点失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func cancelNodeDeploy(node: NodeScheduleCandidate) async {
+        guard cancellingDeployNodeKey == nil else { return }
+        cancellingDeployNodeKey = node.nodeKey
+        defer { cancellingDeployNodeKey = nil }
+        do {
+            let res = try await store.api.jasnaCancelDeploy(session: node.nodeKey)
+            await store.refreshTaskPool()
+            if res.remoteReached {
+                store.showToast(.success, title: "已终止「\(node.name)」部署", detail: "可进入节点从中断阶段继续或重新部署")
+            } else {
+                store.showToast(.warning, title: "已强制重置「\(node.name)」部署状态", detail: "远端节点当前离线或网络断开")
+            }
+        } catch {
+            store.showToast(.error, title: "停止部署失败", detail: error.localizedDescription)
         }
     }
 }

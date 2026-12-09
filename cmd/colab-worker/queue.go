@@ -893,15 +893,40 @@ func collectTaskLogs(taskID string, tailLines int) (map[string]any, bool, string
 	dirName := taskID
 	logFile := "task.log"
 	tdir := filepath.Join(stateBase, dirName)
+	if taskID == "deploy" {
+		logFile = "deploy.log"
+		stPath := filepath.Join(tdir, "status.json")
+		logPath := filepath.Join(tdir, logFile)
+		var d DeployStatus
+		if reconciled, _ := reconcileDeployStatus(stPath, logPath, "", isDeployRunning(), false, time.Now().UTC()); reconciled != nil {
+			d = *reconciled
+		}
+		tmuxName := d.TmuxSession
+		if tmuxName == "" {
+			tmuxName = deployTmuxName
+		}
+		alive := d.TmuxAlive
+		logTxt := readTailLines(logPath, tailLines)
+		paneTxt := ""
+		if alive {
+			paneTxt = captureTmuxPane(tmuxName, -120)
+		}
+		payload := map[string]any{
+			"tmux_alive": alive,
+			"stage":      d.Stage,
+			"mode":       "run",
+			"model":      "",
+			"upscale":    "none",
+			"log_text":   logTxt,
+			"pane_text":  paneTxt,
+		}
+		return payload, alive, d.Stage
+	}
 	var st TaskStatus
 	_ = loadJSON(filepath.Join(tdir, "status.json"), &st)
 	tmuxName := st.TmuxSession
 	if tmuxName == "" {
 		tmuxName = "cw_" + taskID
-	}
-	if taskID == "deploy" {
-		logFile = "deploy.log"
-		tmuxName = deployTmuxName
 	}
 	alive := tmuxAlive(tmuxName)
 	if st.Mode == "" {

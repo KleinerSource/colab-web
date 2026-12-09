@@ -47,6 +47,7 @@ import {
   formatPctValue,
   formatTaskDuration,
   formatTaskTime,
+  getNodeDropEligibility,
   getNodeReadinessBadge,
   isNodeLocalManagedTask,
   managedTaskToJasnaStatus,
@@ -72,11 +73,13 @@ interface JasnaTaskCenterPanelProps {
   loading?: boolean;
   busyTaskId?: string;
   togglingNodeKey?: string | null;
+  cancellingDeployNodeKey?: string | null;
   onRefresh: () => void;
   onOpenCreate: () => void;
   onOpenBatchDeploy: () => void;
   onOpenNodeManage: (nodeKey: string) => void;
   onToggleNodeDispatch?: (nodeKey: string, disabled: boolean) => void | Promise<void>;
+  onCancelNodeDeploy?: (nodeKey: string) => void | Promise<void>;
   onSelectTask: (task: ManagedTask) => void;
   onOpenLogs: (taskId: string) => void;
   onEditTask: (task: ManagedTask) => void;
@@ -85,6 +88,7 @@ interface JasnaTaskCenterPanelProps {
   onPauseTask: (task: ManagedTask) => void;
   onUnpauseTask: (task: ManagedTask) => void;
   onDispatchNow: (task: ManagedTask, targetNode?: string) => void;
+  onAssignTaskNode?: (task: ManagedTask, targetNode: string) => void;
   onCancelTask: (task: ManagedTask) => void;
   onRetryTask: (
     task: ManagedTask,
@@ -106,11 +110,13 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
   loading = false,
   busyTaskId = '',
   togglingNodeKey = null,
+  cancellingDeployNodeKey = null,
   onRefresh,
   onOpenCreate,
   onOpenBatchDeploy,
   onOpenNodeManage,
   onToggleNodeDispatch,
+  onCancelNodeDeploy,
   onSelectTask,
   onOpenLogs,
   onEditTask,
@@ -119,6 +125,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
   onPauseTask,
   onUnpauseTask,
   onDispatchNow,
+  onAssignTaskNode,
   onCancelTask,
   onRetryTask,
   onConfirmTask,
@@ -233,8 +240,10 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
     offsetX: number;
     offsetY: number;
   } | null>(null);
+  const [dragHoverNodeKey, setDragHoverNodeKey] = useState<string | null>(null);
 
   const queuedCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const nodeCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const dragSessionRef = useRef<{
     taskId: string;
     initialOrder: string[];
@@ -247,12 +256,19 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
     height: number;
     active: boolean;
     startedFromHandle: boolean;
+    hoveredNodeKey: string | null;
+    lastPointerY: number;
   } | null>(null);
   const cleanupDragListenersRef = useRef<(() => void) | null>(null);
   const suppressCardClickRef = useRef(false);
   const onReorderTasksRef = useRef(onReorderTasks);
   onReorderTasksRef.current = onReorderTasks;
+  const onAssignTaskNodeRef = useRef(onAssignTaskNode);
+  onAssignTaskNodeRef.current = onAssignTaskNode;
+  const sortedNodesRef = useRef(sortedNodes);
+  sortedNodesRef.current = sortedNodes;
   const optimisticClearTimerRef = useRef<number | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
 
   const queuedOrderKey = rawQueuedTasks.map((t) => t.id).join(',');
 
@@ -268,6 +284,10 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
     return () => {
       cleanupDragListenersRef.current?.();
       cleanupDragListenersRef.current = null;
+      if (autoScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(autoScrollRafRef.current);
+        autoScrollRafRef.current = null;
+      }
       document.body.style.userSelect = '';
       if (optimisticClearTimerRef.current !== null) {
         window.clearTimeout(optimisticClearTimerRef.current);
@@ -293,6 +313,13 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
     }
     return ordered;
   }, [rawQueuedTasks, dragDraftOrder, optimisticQueueOrder]);
+  const displayedQueuedTasksRef = useRef(displayedQueuedTasks);
+  displayedQueuedTasksRef.current = displayedQueuedTasks;
+
+  const draggedTask = useMemo(
+    () => (dragTaskId ? displayedQueuedTasks.find((t) => t.id === dragTaskId) ?? null : null),
+    [dragTaskId, displayedQueuedTasks],
+  );
 
   const historyTasks = useMemo(() => {
     return tasks
@@ -329,12 +356,29 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
     return null;
   };
 
+  const findHoveredNodeKey = (x: number, y: number): string | null => {
+    for (const n of sortedNodesRef.current) {
+      const el = nodeCardRefs.current[n.node_key];
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (x >= rect.left - 4 && x <= rect.right + 4 && y >= rect.top - 4 && y <= rect.bottom + 4) {
+        return n.node_key;
+      }
+    }
+    return null;
+  };
+
+  const canDragQueuedTask = (mt: ManagedTask): boolean =>
+    displayedQueuedTasks.length > 1 ||
+    (Boolean(onAssignTaskNode) && sortedNodes.some((n) => getNodeDropEligibility(n, mt).eligible));
+
   const startQueuedPointerDrag = (
     e: React.PointerEvent,
     taskId: string,
     fromHandle: boolean,
   ) => {
-    if ((e.pointerType === 'mouse' && e.button !== 0) || displayedQueuedTasks.length < 2) {
+    const targetTask = displayedQueuedTasks.find((t) => t.id === taskId);
+    if ((e.pointerType === 'mouse' && e.button !== 0) || !targetTask || !canDragQueuedTask(targetTask)) {
       return;
     }
     if (!fromHandle) {
@@ -371,6 +415,26 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
       height: rect.height,
       active: fromHandle,
       startedFromHandle: fromHandle,
+      hoveredNodeKey: null,
+      lastPointerY: e.clientY,
+    };
+
+    const runAutoScroll = () => {
+      const cur = dragSessionRef.current;
+      if (!cur || !cur.active) {
+        autoScrollRafRef.current = null;
+        return;
+      }
+      const edgeThreshold = 72;
+      const y = cur.lastPointerY;
+      if (y < edgeThreshold) {
+        const delta = Math.max(4, Math.round(((edgeThreshold - y) / edgeThreshold) * 16));
+        window.scrollBy(0, -delta);
+      } else if (y > window.innerHeight - edgeThreshold) {
+        const delta = Math.max(4, Math.round(((y - (window.innerHeight - edgeThreshold)) / edgeThreshold) * 16));
+        window.scrollBy(0, delta);
+      }
+      autoScrollRafRef.current = window.requestAnimationFrame(runAutoScroll);
     };
 
     if (fromHandle) {
@@ -380,17 +444,26 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
       setDragDraftOrder(initialOrder);
       setDragPointerPos({ x: e.clientX, y: e.clientY });
       setDragBoxSize({ width: rect.width, height: rect.height, offsetX, offsetY });
+      setDragHoverNodeKey(null);
+      if (autoScrollRafRef.current === null) {
+        autoScrollRafRef.current = window.requestAnimationFrame(runAutoScroll);
+      }
     }
 
     const finishDrag = (cancelled: boolean) => {
       const current = dragSessionRef.current;
       cleanupDragListenersRef.current?.();
       cleanupDragListenersRef.current = null;
+      if (autoScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(autoScrollRafRef.current);
+        autoScrollRafRef.current = null;
+      }
       dragSessionRef.current = null;
       document.body.style.userSelect = '';
       setDragTaskId(null);
       setDragPointerPos(null);
       setDragBoxSize(null);
+      setDragHoverNodeKey(null);
 
       if (!current || !current.active) {
         setDragDraftOrder(null);
@@ -401,6 +474,24 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
       window.setTimeout(() => {
         suppressCardClickRef.current = false;
       }, 0);
+
+      if (!cancelled && current.hoveredNodeKey) {
+        setDragDraftOrder(null);
+        const dropTask = displayedQueuedTasksRef.current.find((t) => t.id === current.taskId);
+        const dropNode = sortedNodesRef.current.find((n) => n.node_key === current.hoveredNodeKey);
+        if (dropTask && dropNode && onAssignTaskNodeRef.current) {
+          const elig = getNodeDropEligibility(dropNode, dropTask);
+          if (elig.eligible && !elig.alreadyAssigned) {
+            setDispatchPickerByTask((prev) => {
+              const next = { ...prev };
+              delete next[dropTask.id];
+              return next;
+            });
+            onAssignTaskNodeRef.current(dropTask, dropNode.node_key);
+          }
+        }
+        return;
+      }
 
       const changed =
         !cancelled && current.draftOrder.some((id, i) => id !== current.initialOrder[i]);
@@ -423,6 +514,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
     const onPointerMove = (ev: PointerEvent) => {
       const current = dragSessionRef.current;
       if (!current) return;
+      current.lastPointerY = ev.clientY;
       if (!current.active) {
         if (Math.hypot(ev.clientX - current.startX, ev.clientY - current.startY) < 6) {
           return;
@@ -438,20 +530,38 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           offsetX: current.offsetX,
           offsetY: current.offsetY,
         });
+        if (autoScrollRafRef.current === null) {
+          autoScrollRafRef.current = window.requestAnimationFrame(runAutoScroll);
+        }
       }
 
       setDragPointerPos({ x: ev.clientX, y: ev.clientY });
 
-      const hoveredId = findHoveredQueuedTaskId(ev.clientX, ev.clientY, current.draftOrder);
-      if (hoveredId && hoveredId !== current.taskId) {
-        const fromIdx = current.draftOrder.indexOf(current.taskId);
-        const toIdx = current.draftOrder.indexOf(hoveredId);
-        if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
-          const next = [...current.draftOrder];
-          const [moved] = next.splice(fromIdx, 1);
-          next.splice(toIdx, 0, moved);
-          current.draftOrder = next;
-          setDragDraftOrder(next);
+      const hoveredNode = findHoveredNodeKey(ev.clientX, ev.clientY);
+      if (hoveredNode) {
+        if (current.hoveredNodeKey !== hoveredNode) {
+          current.hoveredNodeKey = hoveredNode;
+          setDragHoverNodeKey(hoveredNode);
+        }
+        return;
+      }
+      if (current.hoveredNodeKey !== null) {
+        current.hoveredNodeKey = null;
+        setDragHoverNodeKey(null);
+      }
+
+      if (current.initialOrder.length > 1) {
+        const hoveredId = findHoveredQueuedTaskId(ev.clientX, ev.clientY, current.draftOrder);
+        if (hoveredId && hoveredId !== current.taskId) {
+          const fromIdx = current.draftOrder.indexOf(current.taskId);
+          const toIdx = current.draftOrder.indexOf(hoveredId);
+          if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+            const next = [...current.draftOrder];
+            const [moved] = next.splice(fromIdx, 1);
+            next.splice(toIdx, 0, moved);
+            current.draftOrder = next;
+            setDragDraftOrder(next);
+          }
         }
       }
     };
@@ -485,11 +595,11 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
         <div className="space-y-1.5 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0 flex items-center gap-1.5">
-              {displayedQueuedTasks.length > 1 && (
+              {canDragQueuedTask(mt) && (
                 <span
                   role="button"
-                  aria-label="拖拽调整队列顺序"
-                  title="按住拖拽调整顺序"
+                  aria-label="拖拽调整队列顺序或分配至就绪节点"
+                  title="按住拖拽排序，或直接拖到上方就绪节点分配"
                   onPointerDown={
                     isOverlay ? undefined : (e) => startQueuedPointerDrag(e, mt.id, true)
                   }
@@ -571,7 +681,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
             <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400 text-[10px] leading-none whitespace-nowrap">
               {formatDispatchModeLabel(mt.dispatch.mode)}
               {mt.dispatch.mode === 'pinned' && mt.dispatch.target_node
-                ? ` (${mt.dispatch.target_node})`
+                ? ` (${nodes.find((n) => n.node_key === mt.dispatch.target_node)?.name || mt.dispatch.target_node})`
                 : ''}
             </span>
             <span className="inline-flex items-center justify-center h-5 px-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 text-[10px] leading-none whitespace-nowrap">
@@ -772,8 +882,16 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
             <Server className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             算力节点就绪概览（点击节点进入环境管理）
           </div>
-          <span className="text-[11px] text-slate-500">
-            仅「已就绪」节点参与自动调度；未部署 / 未激活 / 暂停节点不可调度
+          <span
+            className={`text-[11px] transition-colors ${
+              draggedTask
+                ? 'text-emerald-500 dark:text-emerald-400 font-medium'
+                : 'text-slate-500'
+            }`}
+          >
+            {draggedTask
+              ? '将任务卡片拖放到高亮的「已就绪」节点上松手，即可将任务指定给该节点'
+              : '支持将下方队列卡片直接拖到就绪节点分配目标节点；未部署 / 未激活 / 暂停节点不可调度'}
           </span>
         </div>
         {nodes.length === 0 ? (
@@ -906,9 +1024,35 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                     node.output_dir || matchedSession?.output_dir,
                   )
                 : null;
+              const dropEligibility = draggedTask ? getNodeDropEligibility(node, draggedTask) : null;
+              const isDropHovered = Boolean(draggedTask && dragHoverNodeKey === node.node_key);
+              const dropCardClass = !dropEligibility
+                ? isDeploying
+                  ? 'border-sky-500/40'
+                  : deployFailed && !node.jasna_installed
+                  ? 'border-rose-500/40'
+                  : isManuallyDisabled
+                  ? 'border-rose-500/35'
+                  : isRunningRepair
+                  ? 'border-emerald-500/45'
+                  : isFullLoad
+                  ? 'border-amber-500/35'
+                  : isPaused
+                  ? 'border-amber-500/30'
+                  : 'border-slate-200 dark:border-slate-800'
+                : isDropHovered && dropEligibility.eligible
+                ? 'border-emerald-400 ring-2 ring-emerald-400/75 bg-emerald-500/15 scale-[1.015] shadow-lg shadow-emerald-500/15'
+                : dropEligibility.eligible
+                ? 'border-dashed border-emerald-400/70 ring-1 ring-emerald-400/35 bg-emerald-500/[0.06]'
+                : isDropHovered
+                ? 'border-rose-400/70 ring-1 ring-rose-400/45 bg-rose-500/10 opacity-85'
+                : 'border-slate-200 dark:border-slate-800 opacity-55';
               return (
                 <div
                   key={node.node_key}
+                  ref={(el) => {
+                    nodeCardRefs.current[node.node_key] = el;
+                  }}
                   role="button"
                   tabIndex={0}
                   onClick={() => onOpenNodeManage(node.node_key)}
@@ -925,21 +1069,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       ? node.ineligible_reasons.join('；')
                       : '点击管理该节点环境'
                   }
-                  className={`w-full flex flex-col justify-start items-stretch gap-1.5 text-left rounded-xl border bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500/40 p-3 cursor-pointer transition-colors ${
-                    isDeploying
-                      ? 'border-sky-500/40'
-                      : deployFailed && !node.jasna_installed
-                      ? 'border-rose-500/40'
-                      : isManuallyDisabled
-                      ? 'border-rose-500/35'
-                      : isRunningRepair
-                      ? 'border-emerald-500/45'
-                      : isFullLoad
-                      ? 'border-amber-500/35'
-                      : isPaused
-                      ? 'border-amber-500/30'
-                      : 'border-slate-200 dark:border-slate-800'
-                  }`}
+                  className={`relative w-full flex flex-col justify-start items-stretch gap-1.5 text-left rounded-xl border bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500/40 p-3 cursor-pointer transition-all ${dropCardClass}`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex items-center gap-1.5">
@@ -1150,13 +1280,34 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           {node.deploy_step ||
                             (node.deploy_stage === 'queued' ? '正在后台下发部署' : '正在部署 Jasna')}
                         </span>
-                        <span className="font-mono text-sky-300 shrink-0">
-                          {deployPct > 0
-                            ? `${deployPct}%`
-                            : node.deploy_stage === 'queued'
-                            ? '下发中'
-                            : '进行中'}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="font-mono text-sky-300">
+                            {deployPct > 0
+                              ? `${deployPct}%`
+                              : node.deploy_stage === 'queued'
+                              ? '下发中'
+                              : '进行中'}
+                          </span>
+                          {onCancelNodeDeploy && (
+                            <button
+                              type="button"
+                              disabled={cancellingDeployNodeKey === node.node_key}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onCancelNodeDeploy(node.node_key);
+                              }}
+                              title="终止卡住或进行中的部署，释放节点状态以便恢复或重新部署"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/35 text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                            >
+                              {cancellingDeployNodeKey === node.node_key ? (
+                                <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                              ) : (
+                                <Square className="w-2.5 h-2.5" />
+                              )}
+                              停止
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                         <div
@@ -1350,9 +1501,11 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
             <Clock className="w-3.5 h-3.5 text-amber-400" />
             本地待调度队列 ({displayedQueuedTasks.length})
           </div>
-          {displayedQueuedTasks.length > 1 && (
+          {displayedQueuedTasks.length > 0 && (
             <span className="text-[11px] text-slate-500">
-              按住拉手或卡片拖拽调整顺序，松手确认（Esc 取消）
+              {displayedQueuedTasks.length > 1
+                ? '按住拉手或卡片拖拽调整顺序，或直接拖到上方就绪节点分配（Esc 取消）'
+                : '按住拉手或卡片直接拖到上方就绪节点即可分配（Esc 取消）'}
             </span>
           )}
         </div>
@@ -1365,7 +1518,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           <div className="grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr))]">
             {displayedQueuedTasks.map((mt, idx) => {
               const isDragging = dragTaskId === mt.id;
-              const canReorder = displayedQueuedTasks.length > 1;
+              const canDrag = canDragQueuedTask(mt);
               return (
                 <div
                   key={mt.id}
@@ -1378,7 +1531,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                     onSelectTask(mt);
                   }}
                   className={`rounded-xl border p-3 flex flex-col justify-between gap-2 cursor-pointer transition-colors ${
-                    canReorder ? 'select-none' : ''
+                    canDrag ? 'select-none' : ''
                   } ${
                     isDragging
                       ? 'border-dashed border-amber-400/80 bg-amber-500/10 opacity-45'
@@ -1396,15 +1549,52 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           const overlayIdx = displayedQueuedTasks.findIndex((t) => t.id === dragTaskId);
           const overlayTask = overlayIdx >= 0 ? displayedQueuedTasks[overlayIdx] : null;
           if (!overlayTask) return null;
+          const hoveredNode = dragHoverNodeKey
+            ? sortedNodes.find((n) => n.node_key === dragHoverNodeKey) ?? null
+            : null;
+          const hoveredDrop = hoveredNode ? getNodeDropEligibility(hoveredNode, overlayTask) : null;
+          const overlayBorderCls = hoveredNode
+            ? hoveredDrop?.eligible
+              ? 'border-emerald-400 ring-2 ring-emerald-400/75'
+              : 'border-rose-400 ring-2 ring-rose-400/60'
+            : 'border-amber-400 ring-2 ring-amber-400/60';
           return (
             <div
-              className="fixed pointer-events-none z-50 rounded-xl border border-amber-400 bg-white/95 dark:bg-slate-900/95 p-3 flex flex-col justify-between gap-2 shadow-2xl ring-2 ring-amber-400/60 scale-[1.02]"
+              className={`fixed pointer-events-none z-50 rounded-xl border bg-white/95 dark:bg-slate-900/95 p-3 flex flex-col justify-between gap-2 shadow-2xl scale-[1.02] ${overlayBorderCls}`}
               style={{
                 left: dragPointerPos.x - dragBoxSize.offsetX,
                 top: dragPointerPos.y - dragBoxSize.offsetY,
                 width: dragBoxSize.width,
               }}
             >
+              {hoveredNode && hoveredDrop && (
+                <div
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-semibold ${
+                    hoveredDrop.eligible
+                      ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                      : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
+                  }`}
+                >
+                  {hoveredDrop.alreadyAssigned ? (
+                    <>
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                      <span className="truncate">当前已分配至 {hoveredNode.name}</span>
+                    </>
+                  ) : hoveredDrop.eligible ? (
+                    <>
+                      <Send className="w-3 h-3 shrink-0" />
+                      <span className="truncate">松手指定节点：{hoveredNode.name}</span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertTriangle className="w-3 h-3 shrink-0" />
+                      <span className="truncate">
+                        不可分配至 {hoveredNode.name}：{hoveredDrop.reason || '节点未就绪'}
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
               {renderQueuedCardContent(overlayTask, overlayIdx, true)}
             </div>
           );

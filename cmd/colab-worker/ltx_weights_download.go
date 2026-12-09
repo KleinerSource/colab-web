@@ -953,12 +953,16 @@ func downloadLTXWeightsHFCLI(
 	if logBoth != nil {
 		logBoth(fmt.Sprintf("[jasna-studio] 使用 %s 下载 %d 个权重文件...", filepath.Base(bin), len(missingFiles)))
 	}
-	cmd := exec.CommandContext(ctx, bin, args...)
+	watchCtx, touch, stalled, cleanup := withStallWatchdog(ctx, ltxSubprocessStallTimeout)
+	defer cleanup()
+
+	cmd := exec.CommandContext(watchCtx, bin, args...)
 	cmd.Dir = sharedWeightDir
 	cmd.Env = buildProxyEnv(opts.HTTPProxy, opts.HTTPSProxy, opts.NoProxy)
 	configureProcessGroupKill(cmd)
 
 	_, combined, rc, runErr := streamProcessWithPTYReply(cmd, "", func(line string, sep byte) {
+		touch()
 		if m := reHFPct.FindStringSubmatch(line); len(m) == 2 {
 			if p, pErr := strconv.ParseFloat(m[1], 64); pErr == nil && onProgress != nil {
 				onProgress(p*0.99, fmt.Sprintf("hf-cli 下载权重 (%.0f%%)", p))
@@ -971,6 +975,9 @@ func downloadLTXWeightsHFCLI(
 		}
 	}, logBoth)
 
+	if stalled() {
+		return errors.New("模型权重下载长时间无响应（可能因网络断开导致连接卡住），已自动终止；请检查网络后点击重试继续断点续传")
+	}
 	if cancelRequested.Load() || ctx.Err() != nil {
 		return errors.New("用户手动取消")
 	}

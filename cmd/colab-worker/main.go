@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	workerVersion = "2.6.10"
+	workerVersion = "2.6.11"
 
 	overviewSentinel             = "__COLAB_WEB_JASNA_OVERVIEW__"
 	logsSentinel                 = "__COLAB_WEB_JASNA_LOGS__"
@@ -25,6 +25,7 @@ const (
 	uploadUpdateSentinel         = "__COLAB_WEB_JASNA_UPLOAD_UPDATED__"
 	upgradeSentinel              = "__COLAB_WEB_WORKER_UPGRADE__"
 	deployUpToDateSentinel       = "__DEPLOY_UP_TO_DATE__"
+	deployCancelSentinel         = "__COLAB_WEB_JASNA_DEPLOY_CANCEL__"
 	downloadSubmitSentinel       = "__COLAB_WEB_DOWNLOAD_SUBMIT__"
 	downloadsListSentinel        = "__COLAB_WEB_DOWNLOADS_LIST__"
 	downloadLogsSentinel         = "__COLAB_WEB_DOWNLOAD_LOGS__"
@@ -77,6 +78,8 @@ func main() {
 		err = cmdDeployStart()
 	case "deploy-run":
 		err = cmdDeployRun()
+	case "deploy-cancel":
+		err = cmdDeployCancel(args)
 	case "activate":
 		err = cmdActivate()
 	case "test-upload":

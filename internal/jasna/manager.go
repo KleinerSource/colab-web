@@ -41,15 +41,18 @@ const (
 	uploadUpdateSentinel   = "__COLAB_WEB_JASNA_UPLOAD_UPDATED__"
 	upgradeSentinel        = "__COLAB_WEB_WORKER_UPGRADE__"
 	deployUpToDateSentinel = "__DEPLOY_UP_TO_DATE__"
+	deployCancelSentinel   = "__COLAB_WEB_JASNA_DEPLOY_CANCEL__"
 	envCompatSentinel      = "__COLAB_ENV_COMPAT__"
-	sysMetricsSentinel = "__COLAB_SYS_METRICS__"
-	jasnaStateBase     = "/tmp/colab-web-jasna"
-	deployTabID       = "jasna_deploy"
-	deployTmuxName    = "cw_jasna_deploy"
+	sysMetricsSentinel     = "__COLAB_SYS_METRICS__"
+	jasnaStateBase         = "/tmp/colab-web-jasna"
+	deployTabID            = "jasna_deploy"
+	deployTmuxName         = "cw_jasna_deploy"
 
 	rcloneQuotaFreshTTL        = 60 * time.Second
 	rcloneQuotaStaleDisplayTTL = 10 * time.Minute
 	rcloneQuotaErrorBackoff    = 3 * time.Minute
+	pendingDeployQueuedTTL     = 6 * time.Minute
+	serverDeadDeployGrace      = 15 * time.Second
 )
 
 var (
@@ -612,7 +615,88 @@ func cloneDeployStatus(src *DeployStatus) *DeployStatus {
 		return nil
 	}
 	cp := *src
+	if len(src.Stages) > 0 {
+		cp.Stages = make([]DeployStageStep, len(src.Stages))
+		copy(cp.Stages, src.Stages)
+	}
 	return &cp
+}
+
+func markServerDeployInterrupted(d *DeployStatus, stepLabel, errMsg string, now time.Time) {
+	if d == nil {
+		return
+	}
+	nowStr := now.UTC().Format(time.RFC3339)
+	interruptedKey := strings.TrimSpace(d.CurrentStage)
+	if interruptedKey == "" {
+		for _, st := range d.Stages {
+			if st.Status == "active" {
+				interruptedKey = st.Key
+				break
+			}
+		}
+	}
+	if interruptedKey == "" {
+		interruptedKey = strings.TrimSpace(d.FailedStage)
+	}
+	if interruptedKey == "" {
+		for _, st := range d.Stages {
+			if st.Status != "done" && st.Status != "skipped" {
+				interruptedKey = st.Key
+				break
+			}
+		}
+	}
+	for i := range d.Stages {
+		st := &d.Stages[i]
+		if st.Status == "active" || (interruptedKey != "" && st.Key == interruptedKey && st.Status != "done" && st.Status != "skipped") {
+			st.Status = "failed"
+			st.Retryable = true
+			st.Error = errMsg
+			st.UpdatedAt = nowStr
+		}
+	}
+	d.Stage = "failed"
+	d.TmuxAlive = false
+	d.FailedStage = interruptedKey
+	d.CurrentStage = ""
+	d.Step = stepLabel
+	d.Error = errMsg
+	d.NeedsConfirm = false
+	d.ConfirmPrompt = ""
+	d.ExitCode = 1
+	d.FinishedAt = nowStr
+	d.UpdatedAt = nowStr
+}
+
+func reconcileStaleDeployInMemory(d *DeployStatus, envInstallLocked bool, now time.Time) bool {
+	if d == nil || d.Stage != "deploying" || d.TmuxAlive || envInstallLocked {
+		return false
+	}
+	tsRaw := strings.TrimSpace(d.UpdatedAt)
+	if tsRaw == "" {
+		tsRaw = strings.TrimSpace(d.StartedAt)
+	}
+	if tsRaw == "" {
+		return false
+	}
+	ts, err := time.Parse(time.RFC3339, tsRaw)
+	if err != nil {
+		ts, err = time.Parse(time.RFC3339Nano, tsRaw)
+		if err != nil {
+			return false
+		}
+	}
+	if now.Sub(ts) < serverDeadDeployGrace {
+		return false
+	}
+	markServerDeployInterrupted(
+		d,
+		"部署意外中断",
+		"设备重启或后台部署进程意外退出，部署已中断（可从失败阶段继续或重新部署）",
+		now,
+	)
+	return true
 }
 
 // MarkDeployQueued marks session as having a background deploy dispatch queued before remote execution starts.
@@ -724,6 +808,18 @@ func (m *Manager) GetPendingDeploy(session string) *DeployStatus {
 		if ts, err := time.Parse(time.RFC3339, pd.FinishedAt); err == nil && time.Since(ts) > 2*time.Minute {
 			delete(m.pendingDeploys, session)
 			return nil
+		}
+	}
+	if pd.Stage == "queued" {
+		tsRaw := strings.TrimSpace(pd.UpdatedAt)
+		if tsRaw == "" {
+			tsRaw = strings.TrimSpace(pd.StartedAt)
+		}
+		if tsRaw != "" {
+			if ts, err := time.Parse(time.RFC3339, tsRaw); err == nil && time.Since(ts) > pendingDeployQueuedTTL {
+				delete(m.pendingDeploys, session)
+				return nil
+			}
 		}
 	}
 	return cloneDeployStatus(pd)
@@ -3256,6 +3352,17 @@ func (m *Manager) cloneOverviewWithQuotaLocked(session string, ov *DeviceOvervie
 	} else {
 		cloned.Env.RcloneQuota = nil
 	}
+	if cloned.Deploy == nil || cloned.Deploy.Stage == "" || cloned.Deploy.Stage == "idle" {
+		pd := m.pendingDeploys[session]
+		if pd == nil {
+			if canon := canonicalSessionKey(session); canon != "" && canon != session {
+				pd = m.pendingDeploys[canon]
+			}
+		}
+		if pd != nil && pd.Stage == "queued" {
+			cloned.Deploy = cloneDeployStatus(pd)
+		}
+	}
 	cloned.Env.StorageTargets = m.cachedStorageTargetsLocked(session, cloned)
 	return cloned
 }
@@ -3530,6 +3637,7 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 	maxConc := effectiveMaxConcurrent(cfg)
 
 	if raw.Deploy != nil {
+		reconcileStaleDeployInMemory(raw.Deploy, raw.Env.InstallLocked, time.Now().UTC())
 		if raw.Deploy.Stage == "deploying" && raw.DeployTail != "" {
 			parseStage := raw.Deploy.Stage
 			if raw.Deploy.CurrentStage != "" {
@@ -4157,6 +4265,119 @@ func (m *Manager) CancelTask(ctx context.Context, session, taskID string) error 
 		m.markOverviewStaleAndRefresh(session, nil)
 	}
 	return err
+}
+
+// CancelDeploy terminates an active Jasna deployment on the remote node (or resets local deploy state if unreachable)
+// so the node can recover immediately from device reboots or network disconnects.
+func (m *Manager) CancelDeploy(ctx context.Context, session string) (*DeployStatus, bool, error) {
+	session = strings.TrimSpace(session)
+	if session == "" {
+		return nil, false, errors.New("节点会话标识不能为空")
+	}
+	canon := canonicalSessionKey(session)
+
+	m.mu.Lock()
+	delete(m.pendingDeploys, session)
+	if canon != "" && canon != session {
+		delete(m.pendingDeploys, canon)
+	}
+	m.mu.Unlock()
+
+	applyLocalCancel := func(stepLabel, errMsg string, parsed *DeployStatus) *DeployStatus {
+		now := time.Now().UTC()
+		var nextDeploy *DeployStatus
+		var broadcastOv *DeviceOverview
+
+		m.mu.Lock()
+		var existing *DeployStatus
+		if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
+			existing = ce.data.Deploy
+		}
+		if parsed != nil {
+			nextDeploy = cloneDeployStatus(parsed)
+			if len(nextDeploy.Stages) == 0 && existing != nil && len(existing.Stages) > 0 {
+				nextDeploy.Stages = cloneDeployStatus(existing).Stages
+			}
+		} else {
+			if existing != nil {
+				nextDeploy = cloneDeployStatus(existing)
+			} else {
+				nextDeploy = &DeployStatus{
+					TmuxSession: deployTmuxName,
+					TabID:       deployTabID,
+				}
+			}
+			markServerDeployInterrupted(nextDeploy, stepLabel, errMsg, now)
+		}
+		if nextDeploy.TmuxSession == "" {
+			nextDeploy.TmuxSession = deployTmuxName
+		}
+		if nextDeploy.TabID == "" {
+			nextDeploy.TabID = deployTabID
+		}
+		nextDeploy.TmuxAlive = false
+
+		if ce, ok := m.overviewCache[session]; ok && ce.data != nil {
+			cloned := cloneOverview(ce.data)
+			cloned.Deploy = cloneDeployStatus(nextDeploy)
+			cloned.Env.InstallLocked = false
+			ce.data = cloned
+			ce.fetchedAt = time.Time{}
+			m.overviewCache[session] = ce
+			broadcastOv = m.cloneOverviewWithQuotaLocked(session, cloned)
+		}
+		hub := m.streamHubs[session]
+		m.mu.Unlock()
+
+		if hub != nil && broadcastOv != nil {
+			hub.broadcast(SessionStreamEvent{Type: "overview", Overview: broadcastOv})
+		}
+		if m.scheduler != nil && broadcastOv != nil {
+			m.scheduler.SyncNodeOverview(session, broadcastOv)
+		}
+		m.maybeNotifyActivityChanged(session)
+		m.EmitTaskPoolSnapshot()
+		return cloneDeployStatus(nextDeploy)
+	}
+
+	if err := m.requireOnlineSession(session); err != nil {
+		st := applyLocalCancel("部署已强制重置", "节点当前离线或网络断开，已强制重置本地部署状态；恢复连接后可重新部署", nil)
+		return st, false, nil
+	}
+
+	cfg := m.sessionJasnaConfig(session)
+	maxConc := effectiveMaxConcurrent(cfg)
+	res, err := m.execWorker(ctx, session, []string{
+		"deploy-cancel",
+		"--jasna-root", cfg.JasnaRoot,
+		"--max-conc", fmt.Sprintf("%d", maxConc),
+	}, nil, 25)
+	if err != nil {
+		if strings.Contains(err.Error(), "unknown subcommand") {
+			_ = m.KillTmuxSession(ctx, session, deployTabID)
+			m.markWorkerUpgradeMandatory(session, "终止部署需要新版 Worker，将在满足条件后自动升级")
+			st := applyLocalCancel("部署已手动终止", "已终止旧版 Worker 部署进程并重置部署状态（建议升级 Worker）", nil)
+			m.markOverviewStaleAndRefresh(session, nil)
+			return st, true, nil
+		}
+		st := applyLocalCancel("部署已强制重置", "远端节点无响应或网络已断开，已强制重置部署状态；待节点恢复连接后可重新部署", nil)
+		return st, false, nil
+	}
+
+	var parsed *DeployStatus
+	for _, line := range strings.Split(strings.ReplaceAll(res.Stdout, "\r\n", "\n"), "\n") {
+		if idx := strings.Index(line, deployCancelSentinel); idx >= 0 {
+			payload := strings.TrimSpace(line[idx+len(deployCancelSentinel):])
+			var st DeployStatus
+			if json.Unmarshal([]byte(payload), &st) == nil {
+				parsed = &st
+				break
+			}
+		}
+	}
+	st := applyLocalCancel("部署已手动终止", "用户手动终止部署（可从中断阶段继续或重新部署）", parsed)
+	m.markOverviewStaleAndRefresh(session, nil)
+	return st, true, nil
 }
 
 // KillTmuxSession terminates a managed cw_* tmux (or screen) background terminal session on the target node
@@ -5367,12 +5588,12 @@ func (m *Manager) DeleteManagedTask(ctx context.Context, id string) error {
 	return m.scheduler.DeleteTask(ctx, id)
 }
 
-// EvaluateNodeReadiness returns live configuration completeness and scheduling scores across all nodes.
+// EvaluateNodeReadiness returns live configuration completeness and overview-sorted readiness across all nodes.
 func (m *Manager) EvaluateNodeReadiness(ctx context.Context) []NodeScheduleCandidate {
 	if m.scheduler == nil {
 		return []NodeScheduleCandidate{}
 	}
-	return m.scheduler.EvaluateNodes(ctx)
+	return m.scheduler.EvaluateNodesForOverview(ctx)
 }
 
 // SetNodeDispatchDisabled toggles whether a compute node accepts new task dispatches.

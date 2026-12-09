@@ -755,6 +755,11 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload || {}),
     }),
+  jasnaCancelDeploy: (session: string) =>
+    request<{ deploy: JasnaDeployStatus; remote_reached: boolean }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/deploy/cancel`,
+      { method: 'POST' }
+    ),
   jasnaUpgradeWorker: (session: string) =>
     request<JasnaWorkerUpgradeResult>(
       `/api/sessions/${encodeURIComponent(session)}/jasna/upgrade-worker`,

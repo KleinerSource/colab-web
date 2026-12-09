@@ -981,11 +981,12 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 	ramUsedGB, ramTotalGB := readMemoryGB()
 
 	activeSlots := countHeldProcessSlots(jasnaRoot)
+	installLockHeld := isInstallLockHeld(jasnaRoot)
 	deployRunning := false
 	if tmuxSnap.isAlive(deployTmuxName) {
 		deployRunning = isTmuxSessionBusy(deployTmuxName)
 	}
-	installBusy := isInstallLockHeld(jasnaRoot) || deployRunning
+	installBusy := installLockHeld || deployRunning
 
 	rcPath := findRcloneConfigPath(jasnaRoot)
 	var rcRemotes []string
@@ -1031,16 +1032,24 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 	var deploy *DeployStatus
 	deployTail := ""
 	deployStatusPath := filepath.Join(stateBase, "deploy", "status.json")
+	deployLogPath := filepath.Join(stateBase, "deploy", "deploy.log")
 	if fileExists(deployStatusPath) {
-		var d DeployStatus
-		if loadJSON(deployStatusPath, &d) == nil {
+		if d, reconciled := reconcileDeployStatus(deployStatusPath, deployLogPath, jasnaRoot, deployRunning, installLockHeld, time.Now().UTC()); d != nil {
+			if reconciled {
+				deployRunning = false
+				installBusy = installLockHeld
+				env.InstallLocked = installBusy
+			}
 			tname := d.TmuxSession
 			if tname == "" {
 				tname = deployTmuxName
 			}
-			d.TmuxAlive = tmuxSnap.isAlive(tname)
-			deploy = &d
-			deployTail = buildSmartTailCached(filepath.Join(stateBase, "deploy", "deploy.log"), tname, state)
+			deploy = d
+			livePane := ""
+			if d.TmuxAlive {
+				livePane = tname
+			}
+			deployTail = buildSmartTailCached(deployLogPath, livePane, state)
 		}
 	}
 

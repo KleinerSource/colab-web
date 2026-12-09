@@ -60,6 +60,7 @@ struct JasnaStudioView: View {
     @State private var showActivateSheet = false
     @State private var inlineLicenseCode = ""
     @State private var deploying = false
+    @State private var cancellingDeploy = false
 
     private var isActivatingCurrentNode: Bool {
         store.activatingJasnaSessions.contains(selectedSession)
@@ -922,6 +923,10 @@ struct JasnaStudioView: View {
                 togglingDispatch: togglingDispatch,
                 onToggleDispatch: {
                     Task { await toggleCurrentNodeDispatch() }
+                },
+                cancellingDeploy: cancellingDeploy,
+                onCancelDeploy: {
+                    Task { await cancelDeploy() }
                 }
             )
         } else if loading {
@@ -1012,11 +1017,12 @@ struct JasnaStudioView: View {
                 SectionHeaderRow(title: "当前推理任务", count: 0)
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: ov.deploy?.stage == "deploying" ? "arrow.down.circle.fill" : "info.circle.fill")
+                        let isDep = ov.deploy?.stage == "deploying" || ov.deploy?.stage == "queued"
+                        Image(systemName: isDep ? "arrow.down.circle.fill" : "info.circle.fill")
                             .font(.subheadline)
-                            .foregroundColor(ov.deploy?.stage == "deploying" ? .accentColor : .orange)
+                            .foregroundColor(isDep ? .accentColor : .orange)
                         Text(
-                            ov.deploy?.stage == "deploying"
+                            isDep
                                 ? "Jasna LTX 正在后台部署中，可提前新建任务暂存在本节点队列，部署激活完成后自动启动。"
                                 : "当前节点尚未部署 Jasna LTX，可提前新建视频任务暂存在本节点队列；在上方环境卡片完成一键部署与在线激活后将自动开始执行。"
                         )
@@ -1544,6 +1550,24 @@ struct JasnaStudioView: View {
             await loadOverview()
         } catch {
             store.showToast(.error, title: "部署失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func cancelDeploy() async {
+        guard sessionExists, !cancellingDeploy else { return }
+        cancellingDeploy = true
+        defer { cancellingDeploy = false }
+        do {
+            let res = try await store.api.jasnaCancelDeploy(session: selectedSession)
+            if res.remoteReached {
+                store.showToast(.success, title: "已终止 Jasna 部署", detail: "已停止远端部署进程，可从中断阶段继续或重新部署")
+            } else {
+                store.showToast(.warning, title: "已强制重置本地部署状态", detail: "远端节点当前离线或网络断开，恢复连接后可重新部署")
+            }
+            await loadOverview(silent: true, isPullRefresh: true)
+            await store.refreshTaskPool()
+        } catch {
+            store.showToast(.error, title: "停止部署失败", detail: error.localizedDescription)
         }
     }
 

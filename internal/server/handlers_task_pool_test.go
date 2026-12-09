@@ -815,3 +815,60 @@ func TestSetJasnaNodeDispatchStateEndpoint(t *testing.T) {
 		t.Fatalf("expected disabled=false after re-enable, got %+v", enPayload)
 	}
 }
+
+func TestJasnaCancelDeployEndpoint(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.AddSSHNode(config.SSHNodeConfig{
+		ID:      "gpu1",
+		Name:    "GPU-1",
+		Host:    "10.0.0.1",
+		User:    "root",
+		Enabled: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &mockRunner{}
+	nodeReg := nodes.NewRegistry(store, nil)
+	defer nodeReg.Shutdown()
+	jasnaMgr := jasna.NewManager(runner, store, nil, nil)
+	jasnaMgr.SetRegistry(nodeReg)
+	defer jasnaMgr.Shutdown()
+	jasnaMgr.MarkDeployQueued("ssh::gpu1", "正在后台下发部署")
+
+	srv := New(Options{
+		Store:   store,
+		NodeReg: nodeReg,
+		Jasna:   jasnaMgr,
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp, err := http.Post(ts.URL+"/api/sessions/ssh::gpu1/jasna/deploy/cancel", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK on deploy cancel, got %d", resp.StatusCode)
+	}
+	var payload struct {
+		Deploy        *jasna.DeployStatus `json:"deploy"`
+		RemoteReached bool                `json:"remote_reached"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.RemoteReached || payload.Deploy == nil || payload.Deploy.Stage != "failed" {
+		t.Fatalf("unexpected cancel deploy response: %+v", payload)
+	}
+	if jasnaMgr.GetPendingDeploy("ssh::gpu1") != nil {
+		t.Fatalf("expected pending deploy cleared after cancel endpoint")
+	}
+}

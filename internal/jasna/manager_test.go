@@ -4118,3 +4118,157 @@ func TestSubmitTaskExpandsTildePathsForColabOutputDir(t *testing.T) {
 		t.Fatalf("expected expanded download_dir /root/jasna-inputs, got %q", dl)
 	}
 }
+
+func TestHydrateRawOverviewReconcilesStaleDeadDeploy(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	// Stale dead deploy (>15s old, !TmuxAlive, !InstallLocked) -> reconciled to failed
+	staleOv := mgr.hydrateRawOverview(context.Background(), "g4", rawOverviewPayload{
+		Env: EnvStatus{InstallLocked: false},
+		Deploy: &DeployStatus{
+			Stage:        "deploying",
+			Step:         "LTX 模型权重",
+			CurrentStage: "weights",
+			TmuxAlive:    false,
+			UpdatedAt:    time.Now().UTC().Add(-60 * time.Second).Format(time.RFC3339),
+			Stages: []DeployStageStep{
+				{Key: "runtime", Label: "Jasna 运行时", Status: "done", Progress: 100},
+				{Key: "weights", Label: "LTX 模型权重", Status: "active", Progress: 10},
+			},
+		},
+	})
+	if staleOv.Deploy == nil || staleOv.Deploy.Stage != "failed" || staleOv.Deploy.FailedStage != "weights" {
+		t.Fatalf("expected stale dead deploy reconciled to failed(weights), got %+v", staleOv.Deploy)
+	}
+
+	// Fresh deploy (<15s old) -> remains deploying
+	freshOv := mgr.hydrateRawOverview(context.Background(), "g4", rawOverviewPayload{
+		Env: EnvStatus{InstallLocked: false},
+		Deploy: &DeployStatus{
+			Stage:        "deploying",
+			Step:         "LTX 模型权重",
+			CurrentStage: "weights",
+			TmuxAlive:    false,
+			UpdatedAt:    time.Now().UTC().Add(-2 * time.Second).Format(time.RFC3339),
+		},
+	})
+	if freshOv.Deploy == nil || freshOv.Deploy.Stage != "deploying" {
+		t.Fatalf("expected fresh deploy to stay deploying within grace, got %+v", freshOv.Deploy)
+	}
+}
+
+func TestCancelDeployOnlineLegacyAndOfflineFallback(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	_ = os.WriteFile(sessionsPath, []byte(`{"sess_online":{"name":"sess_online","endpoint":"ep_online"}}`), 0o600)
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{SessionConfigPath: sessionsPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.AddSSHNode(config.SSHNodeConfig{
+		ID:      "gpu2",
+		Name:    "GPU-2",
+		Host:    "10.0.0.2",
+		User:    "root",
+		Enabled: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var cancelledScript string
+	spy := &spyRunner{
+		onRun: func(_ []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerReadySentinel) {
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			cancelledScript = script
+			b, _ := json.Marshal(DeployStatus{
+				Stage:       "failed",
+				Step:        "部署已手动终止",
+				FailedStage: "weights",
+				Error:       "用户手动终止部署",
+			})
+			return colab.RunResult{Stdout: deployCancelSentinel + string(b) + "\n"}, nil
+		},
+	}
+
+	nodeReg := nodes.NewRegistry(store, nil)
+	mgr := NewManager(spy, store, nil, nil)
+	mgr.SetRegistry(nodeReg)
+	mgr.mu.Lock()
+	mgr.workerReady["sess_online"] = workerbin.SHA256()
+	mgr.overviewCache["sess_online"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Env:    EnvStatus{InstallLocked: true},
+			Deploy: &DeployStatus{Stage: "deploying", CurrentStage: "weights"},
+		},
+	}
+	mgr.overviewCache["ssh::gpu2"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Env:    EnvStatus{InstallLocked: true},
+			Deploy: &DeployStatus{Stage: "deploying", CurrentStage: "runtime"},
+		},
+	}
+	mgr.mu.Unlock()
+	mgr.MarkDeployQueued("sess_online", "正在后台下发部署")
+	mgr.MarkDeployQueued("ssh::gpu2", "正在后台下发部署")
+	defer mgr.Shutdown()
+
+	// 1. Online node invokes worker deploy-cancel
+	stOnline, reached, err := mgr.CancelDeploy(context.Background(), "sess_online")
+	if err != nil || !reached || stOnline == nil || stOnline.Stage != "failed" {
+		t.Fatalf("expected online CancelDeploy to succeed, err=%v reached=%v st=%+v", err, reached, stOnline)
+	}
+	if !strings.Contains(cancelledScript, "deploy-cancel") {
+		t.Fatalf("expected deploy-cancel command, got %q", cancelledScript)
+	}
+	if mgr.GetPendingDeploy("sess_online") != nil {
+		t.Fatalf("expected pendingDeploys cleared for sess_online")
+	}
+
+	// 2. Offline node still clears local deploy state cleanly
+	stOffline, reachedOff, errOff := mgr.CancelDeploy(context.Background(), "ssh::gpu2")
+	if errOff != nil || reachedOff || stOffline == nil || stOffline.Stage != "failed" {
+		t.Fatalf("expected offline CancelDeploy force-reset, err=%v reached=%v st=%+v", errOff, reachedOff, stOffline)
+	}
+	if cached := mgr.CachedOverview("ssh::gpu2"); cached == nil || cached.Env.InstallLocked || cached.Deploy == nil || cached.Deploy.Stage != "failed" {
+		t.Fatalf("expected cached overview cleared of InstallLocked and deploying, got %+v", cached)
+	}
+}
+
+func TestGetPendingDeployExpiresStaleQueued(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	mgr.mu.Lock()
+	mgr.pendingDeploys["ssh::stale"] = &DeployStatus{
+		Stage:     "queued",
+		Step:      "正在后台下发部署",
+		StartedAt: time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339),
+		UpdatedAt: time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339),
+	}
+	mgr.mu.Unlock()
+
+	if pd := mgr.GetPendingDeploy("ssh::stale"); pd != nil {
+		t.Fatalf("expected stale queued pendingDeploy to expire, got %+v", pd)
+	}
+}

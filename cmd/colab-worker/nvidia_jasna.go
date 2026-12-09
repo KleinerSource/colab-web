@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -18,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -727,6 +730,214 @@ func findDeployStageIndex(stages []DeployStageStep, key string) int {
 }
 
 var deployCheckExecFn = isExecFile
+var deployStartupGrace = 5 * time.Second
+
+func markDeployStatusInterrupted(d *DeployStatus, stepLabel, errMsg string, now time.Time) {
+	if d == nil {
+		return
+	}
+	nowStr := now.UTC().Format(time.RFC3339)
+	interruptedKey := strings.TrimSpace(d.CurrentStage)
+	if interruptedKey == "" {
+		for _, st := range d.Stages {
+			if st.Status == "active" {
+				interruptedKey = st.Key
+				break
+			}
+		}
+	}
+	if interruptedKey == "" {
+		interruptedKey = strings.TrimSpace(d.FailedStage)
+	}
+	if interruptedKey == "" {
+		for _, st := range d.Stages {
+			if st.Status != "done" && st.Status != "skipped" {
+				interruptedKey = st.Key
+				break
+			}
+		}
+	}
+	for i := range d.Stages {
+		st := &d.Stages[i]
+		if st.Status == "active" || (interruptedKey != "" && st.Key == interruptedKey && st.Status != "done" && st.Status != "skipped") {
+			st.Status = "failed"
+			st.Retryable = true
+			st.Error = errMsg
+			st.UpdatedAt = nowStr
+		}
+	}
+	d.Stage = "failed"
+	d.TmuxAlive = false
+	d.FailedStage = interruptedKey
+	d.CurrentStage = ""
+	d.Step = stepLabel
+	d.Error = errMsg
+	d.ExitCode = 1
+	d.FinishedAt = nowStr
+	d.UpdatedAt = nowStr
+}
+
+func parseDeployTimestamp(d *DeployStatus) (time.Time, bool) {
+	if d == nil {
+		return time.Time{}, false
+	}
+	for _, raw := range []string{d.UpdatedAt, d.StartedAt} {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if ts, err := time.Parse(time.RFC3339, s); err == nil {
+			return ts, true
+		}
+		if ts, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			return ts, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func reconcileDeployStatus(statusPath, logPath, jasnaRoot string, deployRunning, installLockHeld bool, now time.Time) (*DeployStatus, bool) {
+	var d DeployStatus
+	if loadJSON(statusPath, &d) != nil {
+		return nil, false
+	}
+	d.TmuxAlive = deployRunning
+	if d.Stage != "deploying" || deployRunning || installLockHeld {
+		return &d, false
+	}
+
+	// Double-check live state to avoid transient snapshot race.
+	liveDeploy := isDeployRunning()
+	liveLock := strings.TrimSpace(jasnaRoot) != "" && isInstallLockHeld(jasnaRoot)
+	if liveDeploy || liveLock {
+		d.TmuxAlive = liveDeploy
+		return &d, false
+	}
+
+	var fresh DeployStatus
+	if loadJSON(statusPath, &fresh) == nil && fresh.Stage != "" && fresh.Stage != "deploying" {
+		fresh.TmuxAlive = false
+		return &fresh, false
+	}
+
+	if ts, ok := parseDeployTimestamp(&d); ok && now.Sub(ts) < deployStartupGrace {
+		return &d, false
+	}
+
+	if tmuxAlive(deployTmuxName) {
+		_ = exec.Command("tmux", "kill-session", "-t", "="+deployTmuxName).Run()
+	}
+
+	markDeployStatusInterrupted(
+		&d,
+		"部署意外中断",
+		"设备重启或后台部署进程意外退出，部署已中断（可从失败阶段继续或重新部署）",
+		now,
+	)
+	_ = saveJSONAtomic(statusPath, d)
+	if logPath != "" {
+		appendLog(logPath, fmt.Sprintf("[%s] [jasna-studio] 检测到后台部署进程已退出或设备重启，已自动将部署状态标记为失败以便恢复。", now.Local().Format("2006-01-02 15:04:05")))
+	}
+	return &d, true
+}
+
+func cancelDeployState(jasnaRoot string, maxConc int) (DeployStatus, error) {
+	if tmuxAlive(deployTmuxName) {
+		var pids []int
+		if out, err := exec.Command("tmux", "list-panes", "-t", "="+deployTmuxName, "-F", "#{pane_pid}").Output(); err == nil {
+			for _, row := range strings.Split(string(out), "\n") {
+				if p, err := strconv.Atoi(strings.TrimSpace(row)); err == nil && p > 0 {
+					pids = append(pids, p)
+				}
+			}
+		}
+		_ = exec.Command("tmux", "send-keys", "-t", "="+deployTmuxName, "C-c").Run()
+		for i := 0; i < 12 && tmuxAlive(deployTmuxName); i++ {
+			time.Sleep(250 * time.Millisecond)
+		}
+		if tmuxAlive(deployTmuxName) {
+			for _, pid := range pids {
+				_ = killProcessGroup(pid, syscall.SIGTERM)
+			}
+			for i := 0; i < 8 && tmuxAlive(deployTmuxName); i++ {
+				time.Sleep(250 * time.Millisecond)
+			}
+		}
+		if tmuxAlive(deployTmuxName) {
+			_ = exec.Command("tmux", "kill-session", "-t", "="+deployTmuxName).Run()
+			for _, pid := range pids {
+				_ = killProcessGroup(pid, syscall.SIGKILL)
+			}
+		}
+	}
+
+	deployDir := filepath.Join(stateBase, "deploy")
+	statusPath := filepath.Join(deployDir, "status.json")
+	logPath := filepath.Join(deployDir, "deploy.log")
+	var st DeployStatus
+	if loadJSON(statusPath, &st) != nil {
+		st = DeployStatus{
+			TmuxSession: deployTmuxName,
+			TabID:       deployTabID,
+		}
+	}
+	if st.TmuxSession == "" {
+		st.TmuxSession = deployTmuxName
+	}
+	if st.TabID == "" {
+		st.TabID = deployTabID
+	}
+
+	now := time.Now().UTC()
+	markDeployStatusInterrupted(
+		&st,
+		"部署已手动终止",
+		"用户手动终止部署（可从中断阶段继续或重新部署）",
+		now,
+	)
+	if err := saveJSONAtomic(statusPath, st); err != nil {
+		return st, err
+	}
+	appendLog(logPath, fmt.Sprintf("[%s] [jasna-studio] 用户手动终止部署，已停止后台进程并保留已完成阶段。", now.Local().Format("2006-01-02 15:04:05")))
+
+	resolvedRoot := resolveJasnaRoot(jasnaRoot)
+	if strings.TrimSpace(jasnaRoot) != "" && isExecFile(filepath.Join(resolvedRoot, "current", "jasna")) {
+		_ = withQueueLock(func() error {
+			_, _ = dispatchNextWaitingLocked("", clampMaxConc(maxConc), resolvedRoot)
+			return nil
+		})
+	}
+	return st, nil
+}
+
+func cmdDeployCancel(args []string) error {
+	var jasnaRoot string
+	maxConc := 3
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--jasna-root":
+			if i+1 < len(args) {
+				jasnaRoot = args[i+1]
+				i++
+			}
+		case "--max-conc":
+			if i+1 < len(args) {
+				maxConc, _ = strconv.Atoi(args[i+1])
+				i++
+			}
+		}
+	}
+	st, err := cancelDeployState(jasnaRoot, clampMaxConc(maxConc))
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	fmt.Println(deployCancelSentinel + string(b))
+	return nil
+}
 
 func buildInitialDeployStages(m *DeployManifest, jasnaRoot string, prev *DeployStatus) []DeployStageStep {
 	stageMode := "all"
@@ -1080,9 +1291,13 @@ func cmdDeployStart() error {
 	_ = writeFileAtomic(filepath.Join(deployDir, "deploy.log"), []byte{}, 0o600)
 
 	if err := ensureTmux(); err != nil {
+		markDeployStatusInterrupted(&initSt, "启动部署失败", err.Error(), time.Now().UTC())
+		_ = saveJSONAtomic(filepath.Join(deployDir, "status.json"), initSt)
 		return err
 	}
 	if err := launchTmux(deployTmuxName, 50000, nil, selfExePath(), "deploy-run"); err != nil {
+		markDeployStatusInterrupted(&initSt, "启动部署失败", err.Error(), time.Now().UTC())
+		_ = saveJSONAtomic(filepath.Join(deployDir, "status.json"), initSt)
 		return err
 	}
 	fmt.Println("__DEPLOY_LAUNCHED__")
@@ -1187,13 +1402,22 @@ func executeDeployPipeline(
 	}
 
 	for _, key := range toRun {
-		if ctx != nil && ctx.Err() != nil {
-			return errors.New("部署已取消")
-		}
 		idx := findDeployStageIndex(stages, key)
 		if idx < 0 {
 			stages = append(stages, DeployStageStep{Key: key, Label: deployStageLabel(key)})
 			idx = len(stages) - 1
+		}
+		if (ctx != nil && ctx.Err() != nil) || cancelRequested.Load() {
+			errMsg := "部署已取消"
+			stages[idx].Status = "failed"
+			stages[idx].Error = errMsg
+			stages[idx].Retryable = true
+			stages[idx].UpdatedAt = utcNow()
+			if logBoth != nil {
+				logBoth("[jasna-studio] " + errMsg)
+			}
+			emitStatus("failed", errMsg, "", key, stages[idx].Progress, stages[idx].Detail, 1, errMsg)
+			return errors.New(errMsg)
 		}
 		label := stages[idx].Label
 		lastRanLabel = label
@@ -1364,9 +1588,47 @@ func cmdDeployRun() error {
 		_ = saveJSONAtomic(statusPath, st)
 	}
 
+	cancelRequested.Store(false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	go func() {
+		select {
+		case <-sigCh:
+			cancelRequested.Store(true)
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	var runErr error
+	defer func() {
+		if r := recover(); r != nil {
+			runErr = fmt.Errorf("部署过程发生异常: %v", r)
+			logBoth("[jasna-studio] " + runErr.Error())
+		}
+		var cur DeployStatus
+		if loadJSON(statusPath, &cur) == nil && cur.Stage == "deploying" {
+			stepLabel := "部署意外中断"
+			errMsg := "部署进程意外退出，请检查日志后重试"
+			if cancelRequested.Load() || ctx.Err() != nil {
+				stepLabel = "部署已手动终止"
+				errMsg = "用户手动终止部署（可从中断阶段继续或重新部署）"
+			} else if runErr != nil {
+				stepLabel = "部署失败"
+				errMsg = runErr.Error()
+			}
+			markDeployStatusInterrupted(&cur, stepLabel, errMsg, time.Now().UTC())
+			saveStatus(cur)
+		}
+	}()
+
 	hooks := deployStageHooks{
 		runRuntime: func() (bool, string, string, error) {
-			return installOrCheckJasna(&m, jasnaRoot, logBoth, logPath)
+			return installOrCheckJasna(ctx, &m, jasnaRoot, logBoth, logPath)
 		},
 		afterRuntime: func(resolvedTag string) {
 			preserveOrSeedEnvProbeCache(jasnaRoot, resolvedTag)
@@ -1395,9 +1657,13 @@ func cmdDeployRun() error {
 					logBoth("已下发一次性 rclone.conf 到当前节点：" + rcPath)
 					remote := strings.SplitN(m.DriveDest, ":", 2)[0] + ":"
 					if reRcloneRemote.MatchString(remote) {
-						cmd := exec.Command(rcloneBin, "lsd", remote)
+						lsdCtx, lsdCancel := context.WithTimeout(ctx, 20*time.Second)
+						cmd := exec.CommandContext(lsdCtx, rcloneBin, "lsd", remote)
 						cmd.Env = append(buildProxyEnv(m.HTTPProxy, m.HTTPSProxy, m.NoProxy), "RCLONE_CONFIG="+rcPath)
-						if out, err := cmd.CombinedOutput(); err == nil {
+						configureProcessGroupKill(cmd)
+						out, err := cmd.CombinedOutput()
+						lsdCancel()
+						if err == nil {
 							logBoth("Google Drive (rclone) 连接校验通过。")
 						} else {
 							logBoth("提示：rclone 连接校验未通过（可稍后在控制台重试）：" + strings.TrimSpace(string(out)))
@@ -1432,7 +1698,7 @@ func cmdDeployRun() error {
 			logBoth(fmt.Sprintf("[jasna-studio] 准备通过「%s」预下载 LTX 模型权重（模型: %s）",
 				weightDownloadMethodLabel(m.WeightDownloadMethod), modelOrReason))
 			fileCount, branch, err := ensureLTXModelWeightsOfficial(
-				context.Background(),
+				ctx,
 				OfficialWeightDownloadOptions{
 					JasnaRoot:            jasnaRoot,
 					JasnaVersion:         ver,
@@ -1455,7 +1721,8 @@ func cmdDeployRun() error {
 		},
 	}
 
-	return executeDeployPipeline(context.Background(), &m, jasnaRoot, prevSt.Stages, hooks, logBoth, saveStatus)
+	runErr = executeDeployPipeline(ctx, &m, jasnaRoot, prevSt.Stages, hooks, logBoth, saveStatus)
+	return runErr
 }
 
 func buildProxyEnv(httpProxy, httpsProxy, noProxy string) []string {
@@ -1473,6 +1740,10 @@ func buildProxyEnv(httpProxy, httpsProxy, noProxy string) []string {
 }
 
 func installMissingSystemPackages(logPath string, pkgs []string) error {
+	return installMissingSystemPackagesContext(context.Background(), logPath, pkgs)
+}
+
+func installMissingSystemPackagesContext(ctx context.Context, logPath string, pkgs []string) error {
 	if len(pkgs) == 0 {
 		return nil
 	}
@@ -1488,10 +1759,11 @@ func installMissingSystemPackages(logPath string, pkgs []string) error {
 	}
 	var cmdStr string
 	joined := strings.Join(pkgs, " ")
+	aptOpts := "-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=2"
 	if isRootUser() {
 		switch pm {
 		case "apt-get":
-			cmdStr = fmt.Sprintf("DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y %s ca-certificates", joined)
+			cmdStr = fmt.Sprintf("DEBIAN_FRONTEND=noninteractive apt-get %s update && DEBIAN_FRONTEND=noninteractive apt-get %s install -y %s ca-certificates", aptOpts, aptOpts, joined)
 		case "dnf":
 			cmdStr = fmt.Sprintf("dnf install -y %s ca-certificates", joined)
 		case "yum":
@@ -1502,7 +1774,7 @@ func installMissingSystemPackages(logPath string, pkgs []string) error {
 	} else {
 		switch pm {
 		case "apt-get":
-			cmdStr = fmt.Sprintf("sudo -n apt-get update && sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y %s ca-certificates", joined)
+			cmdStr = fmt.Sprintf("sudo -n apt-get %s update && sudo -n DEBIAN_FRONTEND=noninteractive apt-get %s install -y %s ca-certificates", aptOpts, aptOpts, joined)
 		case "dnf":
 			cmdStr = fmt.Sprintf("sudo -n dnf install -y %s ca-certificates", joined)
 		case "yum":
@@ -1511,10 +1783,10 @@ func installMissingSystemPackages(logPath string, pkgs []string) error {
 			cmdStr = fmt.Sprintf("sudo -n pacman -Sy --noconfirm %s ca-certificates", joined)
 		}
 	}
-	return runStreamedCmd(logPath, "", nil, "bash", "-lc", cmdStr)
+	return runStreamedCmdContext(ctx, logPath, "", nil, "bash", "-lc", cmdStr)
 }
 
-func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(string), logPath string) (skipped bool, resolvedTag string, skipReason string, err error) {
+func installOrCheckJasna(ctx context.Context, m *DeployManifest, jasnaRoot string, logBoth func(string), logPath string) (skipped bool, resolvedTag string, skipReason string, err error) {
 	if runtime.GOARCH != "amd64" {
 		return false, "", "", errors.New("需要 Linux x86_64 (amd64) 系统。")
 	}
@@ -1639,7 +1911,7 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 		logBoth("系统运行依赖检查通过（无需额外安装软件包）。")
 	} else {
 		logBoth("检测到缺失系统依赖：" + strings.Join(missingNames, ", ") + "，准备自动安装...")
-		if err := installMissingSystemPackages(logPath, installPkgs); err != nil {
+		if err := installMissingSystemPackagesContext(ctx, logPath, installPkgs); err != nil {
 			return false, "", "", err
 		}
 	}
@@ -1647,7 +1919,7 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 	tag := preFetchedTag
 	assets := preFetchedAssets
 	if tag == "" || len(assets) == 0 {
-		tag, assets, err = fetchJasnaReleaseAssetsWithProxy(endpoint, 30*time.Second, 3, m.HTTPProxy, m.HTTPSProxy)
+		tag, assets, err = fetchJasnaReleaseAssetsWithProxyContext(ctx, endpoint, 30*time.Second, 3, m.HTTPProxy, m.HTTPSProxy)
 		if err != nil {
 			return false, "", "", err
 		}
@@ -1660,8 +1932,11 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 	dlEnv := buildProxyEnv(m.HTTPProxy, m.HTTPSProxy, m.NoProxy)
 	parts := make([]string, 0, len(assets))
 	for _, a := range assets {
+		if ctx != nil && ctx.Err() != nil {
+			return false, "", "", errors.New("部署已取消")
+		}
 		logBoth("正在下载 " + a.Name)
-		if err := runStreamedCmd(logPath, "", dlEnv, "wget", "-c", "-P", dlDir, a.URL); err != nil {
+		if err := runStreamedCmdContext(ctx, logPath, "", dlEnv, "wget", "-c", "--connect-timeout=20", "--read-timeout=30", "--tries=3", "--waitretry=3", "-P", dlDir, a.URL); err != nil {
 			return false, "", "", fmt.Errorf("下载 %s 失败: %w", a.Name, err)
 		}
 		parts = append(parts, filepath.Join(dlDir, a.Name))
@@ -1679,7 +1954,7 @@ func installOrCheckJasna(m *DeployManifest, jasnaRoot string, logBoth func(strin
 	}
 	extractScript := fmt.Sprintf(`stage="$1"; shift; cat "$@" | zstd -dc | tar -xpf - %s -C "$stage"`, ownerFlag)
 	extractArgs := append([]string{"-c", extractScript, "_", stageDir}, parts...)
-	if err := runStreamedCmd(logPath, "", nil, "sh", extractArgs...); err != nil {
+	if err := runStreamedCmdContext(ctx, logPath, "", nil, "sh", extractArgs...); err != nil {
 		return false, "", "", fmt.Errorf("解压发行包失败: %w", err)
 	}
 
@@ -1751,6 +2026,13 @@ func fetchJasnaReleaseAssetsWithOptions(endpoint string, timeout time.Duration, 
 }
 
 func fetchJasnaReleaseAssetsWithProxy(endpoint string, timeout time.Duration, retries int, httpProxy, httpsProxy string) (string, []releaseAsset, error) {
+	return fetchJasnaReleaseAssetsWithProxyContext(context.Background(), endpoint, timeout, retries, httpProxy, httpsProxy)
+}
+
+func fetchJasnaReleaseAssetsWithProxyContext(ctx context.Context, endpoint string, timeout time.Duration, retries int, httpProxy, httpsProxy string) (string, []releaseAsset, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
@@ -1761,7 +2043,13 @@ func fetchJasnaReleaseAssetsWithProxy(endpoint string, timeout time.Duration, re
 	if proxyStr == "" {
 		proxyStr = strings.TrimSpace(httpProxy)
 	}
-	tr := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 15 * time.Second}
+	tr := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           dialer.DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 20 * time.Second,
+	}
 	if proxyStr != "" {
 		if u, uErr := url.Parse(proxyStr); uErr == nil {
 			tr.Proxy = http.ProxyURL(u)
@@ -1771,10 +2059,17 @@ func fetchJasnaReleaseAssetsWithProxy(endpoint string, timeout time.Duration, re
 	var lastErr error
 	var body []byte
 	for attempt := 0; attempt < retries; attempt++ {
-		if attempt > 0 {
-			time.Sleep(time.Second)
+		if ctx.Err() != nil {
+			return "", nil, errors.New("部署已取消")
 		}
-		req, _ := http.NewRequest(http.MethodGet, endpoint, nil)
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return "", nil, errors.New("部署已取消")
+			case <-time.After(time.Second):
+			}
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		req.Header.Set("User-Agent", "colab-worker/1.0")
 		req.Header.Set("Accept", "application/vnd.github+json")
 		resp, err := client.Do(req)
@@ -1830,7 +2125,15 @@ func fetchJasnaReleaseAssetsWithProxy(endpoint string, timeout time.Duration, re
 }
 
 func runStreamedCmd(logPath, dir string, env []string, name string, args ...string) error {
-	cmd := exec.Command(name, args...)
+	return runStreamedCmdContext(context.Background(), logPath, dir, env, name, args...)
+}
+
+func runStreamedCmdContext(ctx context.Context, logPath, dir string, env []string, name string, args ...string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	configureProcessGroupKill(cmd)
 	if dir != "" {
 		cmd.Dir = dir
 	}

@@ -23,19 +23,55 @@ enum TaskCenterHelpers {
         return node.freeSlots > 0 ? 1 : 2
     }
 
+    private static func clampPercentInt(_ value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        return Int(min(100.0, max(0.0, value)).rounded())
+    }
+
+    private static func rank3SubRank(_ node: NodeScheduleCandidate) -> Int {
+        let cooldownEmpty = (node.licenseCooldownUntil ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if node.colabDispatchBlocked && !node.dispatchDisabled && cooldownEmpty {
+            return 0
+        }
+        if node.dispatchDisabled {
+            return 1
+        }
+        return 2
+    }
+
+    private static func isDeploying(_ node: NodeScheduleCandidate) -> Bool {
+        node.deployBusy || node.deployStage == "queued" || node.deployStage == "deploying"
+    }
+
+    private static func colabRemainingHours(_ node: NodeScheduleCandidate) -> Double? {
+        guard let hours = node.colabRemainingHours, hours.isFinite else { return nil }
+        return hours
+    }
+
     static func sortedNodes(
         _ nodes: [NodeScheduleCandidate],
         runningTasks: [ManagedTask] = []
     ) -> [NodeScheduleCandidate] {
         var runningByNode: [String: Int] = [:]
+        var maxProgressByNode: [String: Int] = [:]
         for task in runningTasks where (task.state == .running || task.state == .dispatching) &&
             task.effectiveStage != "waiting" &&
             !(task.effectiveStage == "uploading" || (task.effectiveStage == "retrying" && task.lastStage == "uploading")) &&
             !task.assignedNode.isEmpty {
             runningByNode[task.assignedNode, default: 0] += 1
+            let pct = clampPercentInt(task.progress)
+            if let prev = maxProgressByNode[task.assignedNode] {
+                if pct > prev { maxProgressByNode[task.assignedNode] = pct }
+            } else {
+                maxProgressByNode[task.assignedNode] = pct
+            }
         }
         func runningCount(for node: NodeScheduleCandidate) -> Int {
             max(node.runningTaskCount, max(node.activeSlots, runningByNode[node.nodeKey] ?? 0))
+        }
+        func maxProgress(for nodeKey: String) -> Int {
+            guard !nodeKey.isEmpty else { return -1 }
+            return maxProgressByNode[nodeKey] ?? -1
         }
         return nodes.sorted { lhs, rhs in
             let lCount = runningCount(for: lhs)
@@ -43,9 +79,36 @@ enum TaskCenterHelpers {
             let rl = nodeSortRank(lhs, runningCount: lCount)
             let rr = nodeSortRank(rhs, runningCount: rCount)
             if rl != rr { return rl < rr }
+            if rl == 3 {
+                let subL = rank3SubRank(lhs)
+                let subR = rank3SubRank(rhs)
+                if subL != subR { return subL < subR }
+            }
+            if rl == 5 {
+                let depL = isDeploying(lhs)
+                let depR = isDeploying(rhs)
+                if depL != depR { return depL }
+                if depL {
+                    let dpL = clampPercentInt(lhs.deployProgress)
+                    let dpR = clampPercentInt(rhs.deployProgress)
+                    if dpL != dpR { return dpL > dpR }
+                }
+            }
+            if rl == 0 || rl == 3 {
+                let pl = maxProgress(for: lhs.nodeKey)
+                let pr = maxProgress(for: rhs.nodeKey)
+                if pl != pr { return pl > pr }
+            }
+            let lRem = colabRemainingHours(lhs)
+            let rRem = colabRemainingHours(rhs)
+            if (lRem != nil) != (rRem != nil) {
+                return lRem != nil
+            }
+            if let lRem, let rRem, lRem != rRem {
+                return lRem < rRem
+            }
             if (rl == 0 || rl == 3) && lCount != rCount { return lCount > rCount }
             if rl == 1 && lhs.freeSlots != rhs.freeSlots { return lhs.freeSlots > rhs.freeSlots }
-            if (rl == 0 || rl == 1 || rl == 2) && lhs.score != rhs.score { return lhs.score > rhs.score }
             let nameOrder = lhs.name.localizedStandardCompare(rhs.name)
             if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
             return lhs.nodeKey < rhs.nodeKey
@@ -387,6 +450,8 @@ struct TaskCenterNodeCard: View {
     var colabCreatedAt: String? = nil
     var colabMaxRuntimeHours: Double? = nil
     var onToggleDispatch: ((Bool) -> Void)? = nil
+    var cancellingDeploy: Bool = false
+    var onCancelDeploy: (() -> Void)? = nil
     let onSelect: () -> Void
 
     @State private var showBadgeReasonPopover = false
@@ -681,6 +746,30 @@ struct TaskCenterNodeCard: View {
                         )
                         .font(.caption2.monospacedDigit().weight(.semibold))
                         .foregroundColor(.blue)
+                        if let onCancelDeploy {
+                            Button {
+                                onCancelDeploy()
+                            } label: {
+                                HStack(spacing: 3) {
+                                    if cancellingDeploy {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "stop.fill")
+                                            .font(.system(size: 8))
+                                    }
+                                    Text("停止")
+                                        .font(.caption2.weight(.semibold))
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .foregroundColor(.red)
+                                .background(Color.red.opacity(0.14))
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(cancellingDeploy)
+                        }
                     }
                     LinearProgressTrack(progress: max(0.08, Double(deployPct) / 100.0), tint: .blue, height: 5)
                     if node.deployNeedsConfirm {

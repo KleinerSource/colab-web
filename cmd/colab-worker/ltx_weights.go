@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -651,6 +652,60 @@ func parseOfficialTqdmDownloadLine(line string) (pct float64, detail string, ok 
 	return v, tail, true
 }
 
+var ltxSubprocessStallTimeout = 90 * time.Second
+
+func withStallWatchdog(parent context.Context, stallTimeout time.Duration) (ctx context.Context, touch func(), stalled func() bool, cleanup func()) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if stallTimeout <= 0 {
+		return parent, func() {}, func() bool { return false }, func() {}
+	}
+	wCtx, cancel := context.WithCancel(parent)
+	var didStall atomic.Bool
+	pingCh := make(chan struct{}, 1)
+	doneCh := make(chan struct{})
+
+	go func() {
+		defer close(doneCh)
+		timer := time.NewTimer(stallTimeout)
+		defer timer.Stop()
+		for {
+			select {
+			case <-wCtx.Done():
+				return
+			case <-pingCh:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(stallTimeout)
+			case <-timer.C:
+				didStall.Store(true)
+				cancel()
+				return
+			}
+		}
+	}()
+
+	touchFn := func() {
+		select {
+		case pingCh <- struct{}{}:
+		default:
+		}
+	}
+	stalledFn := func() bool {
+		return didStall.Load()
+	}
+	cleanupFn := func() {
+		cancel()
+		<-doneCh
+	}
+	return wCtx, touchFn, stalledFn, cleanupFn
+}
+
 func runOfficialJasnaPreDownloadPTY(
 	ctx context.Context,
 	curDir, jasnaBin string,
@@ -658,7 +713,10 @@ func runOfficialJasnaPreDownloadPTY(
 	logBoth func(string),
 	onProgress func(float64, string),
 ) ([]string, string, int, error) {
-	cmd := exec.CommandContext(ctx, jasnaBin, args...)
+	watchCtx, touch, stalled, cleanup := withStallWatchdog(ctx, ltxSubprocessStallTimeout)
+	defer cleanup()
+
+	cmd := exec.CommandContext(watchCtx, jasnaBin, args...)
 	cmd.Dir = curDir
 	cmd.Env = env
 	configureProcessGroupKill(cmd)
@@ -666,6 +724,7 @@ func runOfficialJasnaPreDownloadPTY(
 	var lastProgressLogAt time.Time
 	lastLoggedPct := -1.0
 	onLine := func(txt string, sep byte) {
+		touch()
 		if pct, detail, ok := parseOfficialTqdmDownloadLine(txt); ok {
 			if onProgress != nil {
 				onProgress(pct, detail)
@@ -685,7 +744,11 @@ func runOfficialJasnaPreDownloadPTY(
 		}
 	}
 
-	return streamProcessWithPTY(cmd, true, onLine, logBoth)
+	lines, combined, rc, runErr := streamProcessWithPTY(cmd, true, onLine, logBoth)
+	if stalled() {
+		return lines, combined, rc, errors.New("模型权重下载长时间无响应（可能因网络断开导致连接卡住），已自动终止；请检查网络后点击重试继续断点续传")
+	}
+	return lines, combined, rc, runErr
 }
 
 func pickMostRelevantErrorLine(combined string) string {

@@ -587,6 +587,49 @@ export function isNodeLocalManagedTask(mt?: ManagedTask | null): boolean {
   return Boolean(mt.input_items?.some((it) => it.source === 'remote'));
 }
 
+export interface NodeDropEligibility {
+  eligible: boolean;
+  alreadyAssigned: boolean;
+  reason?: string;
+}
+
+export function getNodeDropEligibility(
+  node: NodeScheduleCandidate,
+  task?: ManagedTask | null,
+): NodeDropEligibility {
+  if (!task) {
+    return { eligible: false, alreadyAssigned: false };
+  }
+  const modeReady = task.spec.mode === 'trial' ? node.eligible_for_trial : node.eligible_for_run;
+  if (!modeReady) {
+    const reason =
+      node.ineligible_reasons?.[0] ||
+      (node.dispatch_disabled
+        ? '节点已停用'
+        : !node.online
+        ? '节点离线'
+        : '节点未就绪');
+    return { eligible: false, alreadyAssigned: false, reason };
+  }
+  if (isNodeLocalManagedTask(task)) {
+    const origNode = (task.dispatch.target_node || task.assigned_node || '').trim();
+    if (origNode && origNode !== node.node_key) {
+      return {
+        eligible: false,
+        alreadyAssigned: false,
+        reason: '节点本地文件仅限原节点',
+      };
+    }
+  }
+  const alreadyAssigned =
+    task.dispatch.mode === 'pinned' &&
+    (task.dispatch.target_node || '').trim() === node.node_key;
+  return {
+    eligible: true,
+    alreadyAssigned,
+  };
+}
+
 export function managedTaskToJasnaStatus(mt: ManagedTask): JasnaTaskStatus {
   const rawStage =
     mt.stage ||
@@ -775,19 +818,55 @@ export function getNodeOverviewSortRank(node: NodeScheduleCandidate, runningCoun
   return (node.free_slots ?? 0) > 0 ? 1 : 2;
 }
 
+const clampNodeSortPercentInt = (v?: number): number => {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return 0;
+  return Math.round(Math.max(0, Math.min(100, v)));
+};
+
+const isUploadOnlyManagedTask = (t: ManagedTask): boolean =>
+  t.stage === 'uploading' || (t.stage === 'retrying' && t.last_stage === 'uploading');
+
+const getNodeRank3SubRank = (n: NodeScheduleCandidate): number => {
+  if (n.colab_dispatch_blocked && !n.dispatch_disabled && !(n.license_cooldown_until || '').trim()) {
+    return 0;
+  }
+  if (n.dispatch_disabled) return 1;
+  return 2;
+};
+
+const isNodeOverviewDeploying = (n: NodeScheduleCandidate): boolean =>
+  Boolean(n.deploy_busy) || n.deploy_stage === 'queued' || n.deploy_stage === 'deploying';
+
+const getNodeColabRemainingHours = (n: NodeScheduleCandidate): number | null =>
+  typeof n.colab_remaining_hours === 'number' && Number.isFinite(n.colab_remaining_hours)
+    ? n.colab_remaining_hours
+    : null;
+
 export function sortNodeCandidatesForOverview(
   nodes: NodeScheduleCandidate[],
   runningTasks: ManagedTask[] = [],
 ): NodeScheduleCandidate[] {
   if (nodes.length <= 1) return nodes;
   const runningByNode = new Map<string, number>();
+  const maxProgressByNode = new Map<string, number>();
   for (const t of runningTasks) {
-    if ((t.state === 'running' || t.state === 'dispatching') && t.stage !== 'waiting' && t.assigned_node) {
+    if (
+      (t.state === 'running' || t.state === 'dispatching') &&
+      t.stage !== 'waiting' &&
+      t.assigned_node &&
+      !isUploadOnlyManagedTask(t)
+    ) {
       runningByNode.set(t.assigned_node, (runningByNode.get(t.assigned_node) || 0) + 1);
+      const pct = clampNodeSortPercentInt(t.progress);
+      const prev = maxProgressByNode.get(t.assigned_node);
+      if (prev === undefined || pct > prev) {
+        maxProgressByNode.set(t.assigned_node, pct);
+      }
     }
   }
   const getRunningCount = (n: NodeScheduleCandidate) =>
     Math.max(n.running_task_count ?? 0, n.active_slots ?? 0, runningByNode.get(n.node_key) || 0);
+  const getMaxProgress = (nodeKey: string): number => maxProgressByNode.get(nodeKey) ?? -1;
 
   return [...nodes].sort((a, b) => {
     const raCount = getRunningCount(a);
@@ -796,16 +875,36 @@ export function sortNodeCandidatesForOverview(
     const rb = getNodeOverviewSortRank(b, rbCount);
     if (ra !== rb) return ra - rb;
     if (ra === 3) {
-      const aPaused = Boolean(a.colab_dispatch_blocked && !a.license_cooldown_until);
-      const bPaused = Boolean(b.colab_dispatch_blocked && !b.license_cooldown_until);
-      if (aPaused !== bPaused) return aPaused ? -1 : 1;
+      const subA = getNodeRank3SubRank(a);
+      const subB = getNodeRank3SubRank(b);
+      if (subA !== subB) return subA - subB;
+    }
+    if (ra === 5) {
+      const depA = isNodeOverviewDeploying(a);
+      const depB = isNodeOverviewDeploying(b);
+      if (depA !== depB) return depA ? -1 : 1;
+      if (depA) {
+        const dpA = clampNodeSortPercentInt(a.deploy_progress);
+        const dpB = clampNodeSortPercentInt(b.deploy_progress);
+        if (dpA !== dpB) return dpB - dpA;
+      }
+    }
+    if (ra === 0 || ra === 3) {
+      const pa = getMaxProgress(a.node_key);
+      const pb = getMaxProgress(b.node_key);
+      if (pa !== pb) return pb - pa;
+    }
+    const aRem = getNodeColabRemainingHours(a);
+    const bRem = getNodeColabRemainingHours(b);
+    if ((aRem !== null) !== (bRem !== null)) {
+      return aRem !== null ? -1 : 1;
+    }
+    if (aRem !== null && bRem !== null && aRem !== bRem) {
+      return aRem - bRem;
     }
     if ((ra === 0 || ra === 3) && raCount !== rbCount) return rbCount - raCount;
     if (ra === 1 && (a.free_slots ?? 0) !== (b.free_slots ?? 0)) {
       return (b.free_slots ?? 0) - (a.free_slots ?? 0);
-    }
-    if ((ra === 0 || ra === 1 || ra === 2) && (a.score ?? 0) !== (b.score ?? 0)) {
-      return (b.score ?? 0) - (a.score ?? 0);
     }
     const nameCmp = (a.name || '').localeCompare(b.name || '', undefined, {
       numeric: true,

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -105,7 +106,11 @@ func newRcloneHTTPClient(httpProxy, httpsProxy, noProxy string, timeout time.Dur
 	hp := strings.TrimSpace(httpProxy)
 	hsp := strings.TrimSpace(httpsProxy)
 	np := strings.TrimSpace(noProxy)
+	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 15 * time.Second}
 	tr := &http.Transport{
+		DialContext:           dialer.DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 25 * time.Second,
 		Proxy: func(req *http.Request) (*url.URL, error) {
 			if req != nil && req.URL != nil && matchesNoProxyHost(req.URL.Hostname(), np) {
 				return nil, nil

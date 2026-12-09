@@ -823,7 +823,7 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			deviceType := config.ResolveColabDeviceType(sess.Accelerator, sess.Hardware, sess.Variant, gpuNames...)
 			cand.ColabDeviceType = deviceType
 			if remHours, _, ok := resolveColabRemainingHours(sess, appCfg, now); ok {
-				remRounded := math.Round(remHours*100) / 100
+				remRounded := math.Round(remHours*3600) / 3600
 				cand.ColabRemainingHours = &remRounded
 				if minMins := appCfg.ColabDispatchMinRemainingMinutesForTierDevice(sess.AccountSubscriptionTier, deviceType); minMins > 0 && remHours*60.0 < float64(minMins) {
 					cand.ColabDispatchMinMinutes = minMins
@@ -3980,6 +3980,22 @@ func (s *Scheduler) BuildSnapshot(ctx context.Context) TaskPoolSnapshot {
 	}
 }
 
+// EvaluateNodesForOverview returns live node candidates sorted identically to BuildSnapshot's overview list.
+func (s *Scheduler) EvaluateNodesForOverview(ctx context.Context) []NodeScheduleCandidate {
+	var poolTasks []ManagedTask
+	if s.poolStore != nil {
+		poolTasks = s.poolStore.List()
+	}
+	nodesList := s.EvaluateNodes(ctx)
+	extTasks := s.collectExternalTasks(nodesList, poolTasks)
+
+	tasks := make([]ManagedTask, 0, len(poolTasks)+len(extTasks))
+	tasks = append(tasks, poolTasks...)
+	tasks = append(tasks, extTasks...)
+	sortNodeCandidatesForOverview(nodesList, tasks)
+	return nodesList
+}
+
 func nodeOverviewRunningCount(n NodeScheduleCandidate, runningByNode map[string]int) int {
 	cnt := n.RunningTaskCount
 	if n.ActiveSlots > cnt {
@@ -4020,15 +4036,123 @@ func nodeOverviewSortRank(n NodeScheduleCandidate, runningCount int) int {
 	return 2
 }
 
+func clampPercentInt(v float64) int {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return int(math.Round(v))
+}
+
+func isNodeOverviewDeploying(n NodeScheduleCandidate) bool {
+	return n.DeployBusy || n.DeployStage == "queued" || n.DeployStage == "deploying"
+}
+
+func nodeOverviewRank3SubRank(n NodeScheduleCandidate) int {
+	if n.ColabDispatchBlocked && !n.DispatchDisabled && strings.TrimSpace(n.LicenseCooldownUntil) == "" {
+		return 0
+	}
+	if n.DispatchDisabled {
+		return 1
+	}
+	return 2
+}
+
+func nodeColabRemainingHours(n NodeScheduleCandidate) (float64, bool) {
+	if n.ColabRemainingHours == nil {
+		return 0, false
+	}
+	v := *n.ColabRemainingHours
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
+}
+
+func compareNodeNameNatural(a, b string) int {
+	sa := strings.ToLower(strings.TrimSpace(a))
+	sb := strings.ToLower(strings.TrimSpace(b))
+	isDigit := func(c byte) bool { return c >= '0' && c <= '9' }
+	ia, ib := 0, 0
+	for ia < len(sa) && ib < len(sb) {
+		if isDigit(sa[ia]) && isDigit(sb[ib]) {
+			ja := ia
+			for ja < len(sa) && isDigit(sa[ja]) {
+				ja++
+			}
+			jb := ib
+			for jb < len(sb) && isDigit(sb[jb]) {
+				jb++
+			}
+			ta := strings.TrimLeft(sa[ia:ja], "0")
+			tb := strings.TrimLeft(sb[ib:jb], "0")
+			if len(ta) != len(tb) {
+				if len(ta) < len(tb) {
+					return -1
+				}
+				return 1
+			}
+			if ta != tb {
+				if ta < tb {
+					return -1
+				}
+				return 1
+			}
+			if (ja - ia) != (jb - ib) {
+				if (ja - ia) < (jb - ib) {
+					return -1
+				}
+				return 1
+			}
+			ia, ib = ja, jb
+			continue
+		}
+		if sa[ia] != sb[ib] {
+			if sa[ia] < sb[ib] {
+				return -1
+			}
+			return 1
+		}
+		ia++
+		ib++
+	}
+	if ia == len(sa) && ib == len(sb) {
+		return 0
+	}
+	if ia == len(sa) {
+		return -1
+	}
+	return 1
+}
+
 func sortNodeCandidatesForOverview(nodesList []NodeScheduleCandidate, tasks []ManagedTask) {
 	if len(nodesList) <= 1 {
 		return
 	}
 	runningByNode := make(map[string]int)
+	maxProgressByNode := make(map[string]int)
 	for _, t := range tasks {
 		if (t.State == StateRunning || t.State == StateDispatching) && t.Stage != "waiting" && t.AssignedNode != "" && !isManagedTaskUploadOnly(t) {
 			runningByNode[t.AssignedNode]++
+			pct := clampPercentInt(t.Progress)
+			if prev, exists := maxProgressByNode[t.AssignedNode]; !exists || pct > prev {
+				maxProgressByNode[t.AssignedNode] = pct
+			}
 		}
+	}
+	maxProgressForNode := func(nodeKey string) int {
+		if nodeKey == "" {
+			return -1
+		}
+		if pct, ok := maxProgressByNode[nodeKey]; ok {
+			return pct
+		}
+		return -1
 	}
 	sort.SliceStable(nodesList, func(i, j int) bool {
 		a, b := nodesList[i], nodesList[j]
@@ -4039,19 +4163,50 @@ func sortNodeCandidatesForOverview(nodesList []NodeScheduleCandidate, tasks []Ma
 		if ra != rb {
 			return ra < rb
 		}
+		if ra == 3 {
+			subA := nodeOverviewRank3SubRank(a)
+			subB := nodeOverviewRank3SubRank(b)
+			if subA != subB {
+				return subA < subB
+			}
+		}
+		if ra == 5 {
+			depA := isNodeOverviewDeploying(a)
+			depB := isNodeOverviewDeploying(b)
+			if depA != depB {
+				return depA
+			}
+			if depA {
+				dpA := clampPercentInt(a.DeployProgress)
+				dpB := clampPercentInt(b.DeployProgress)
+				if dpA != dpB {
+					return dpA > dpB
+				}
+			}
+		}
+		if ra == 0 || ra == 3 {
+			pa := maxProgressForNode(a.NodeKey)
+			pb := maxProgressForNode(b.NodeKey)
+			if pa != pb {
+				return pa > pb
+			}
+		}
+		aRem, aHasColab := nodeColabRemainingHours(a)
+		bRem, bHasColab := nodeColabRemainingHours(b)
+		if aHasColab != bHasColab {
+			return aHasColab
+		}
+		if aHasColab && aRem != bRem {
+			return aRem < bRem
+		}
 		if (ra == 0 || ra == 3) && raCount != rbCount {
 			return raCount > rbCount
 		}
 		if ra == 1 && a.FreeSlots != b.FreeSlots {
 			return a.FreeSlots > b.FreeSlots
 		}
-		if (ra == 0 || ra == 1 || ra == 2) && a.Score != b.Score {
-			return a.Score > b.Score
-		}
-		na := strings.ToLower(strings.TrimSpace(a.Name))
-		nb := strings.ToLower(strings.TrimSpace(b.Name))
-		if na != nb {
-			return na < nb
+		if cmp := compareNodeNameNatural(a.Name, b.Name); cmp != 0 {
+			return cmp < 0
 		}
 		return a.NodeKey < b.NodeKey
 	})

@@ -74,6 +74,7 @@ struct JasnaTaskLogsSheet: View {
     @State private var streamTask: Task<Void, Never>?
     @State private var streamDone = false
     @State private var resuming = false
+    @State private var cancellingDeploy = false
 
     var body: some View {
         NavigationStack {
@@ -120,9 +121,10 @@ struct JasnaTaskLogsSheet: View {
                         }
 
                         let hasResume = target.kind == .task && !logs.tmuxAlive && !target.localOnly && (currentStage == "failed" || currentStage == "cancelled")
+                        let hasCancelDeploy = target.kind == .deploy && (currentStage == "deploying" || currentStage == "queued") && !session.isEmpty
                         let hasAttach = logs.tmuxAlive && (target.kind == .managed ? onAttachTerminal != nil : (!session.isEmpty && !target.tabId.isEmpty))
 
-                        if hasResume || hasAttach {
+                        if hasResume || hasCancelDeploy || hasAttach {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
                                     if hasResume {
@@ -137,6 +139,20 @@ struct JasnaTaskLogsSheet: View {
                                             Task { await resumeCurrentTask() }
                                         }
                                         .disabled(resuming)
+                                    }
+
+                                    if hasCancelDeploy {
+                                        ActionPillButton(
+                                            title: cancellingDeploy ? "正在停止..." : "停止部署",
+                                            icon: "stop.circle.fill",
+                                            tint: .red,
+                                            variant: .destructive,
+                                            size: .compact,
+                                            isLoading: cancellingDeploy
+                                        ) {
+                                            Task { await cancelCurrentDeploy() }
+                                        }
+                                        .disabled(cancellingDeploy)
                                     }
 
                                     if hasAttach {
@@ -451,6 +467,25 @@ struct JasnaTaskLogsSheet: View {
             onTaskStateChanged?()
         } catch {
             store.showToast(.error, title: "断点续传失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func cancelCurrentDeploy() async {
+        guard !session.isEmpty, !cancellingDeploy else { return }
+        cancellingDeploy = true
+        defer { cancellingDeploy = false }
+        do {
+            let res = try await store.api.jasnaCancelDeploy(session: session)
+            if res.remoteReached {
+                store.showToast(.success, title: "已终止 Jasna 部署")
+            } else {
+                store.showToast(.warning, title: "已强制重置本地部署状态", detail: "远端节点当前离线或网络断开")
+            }
+            await loadLogs()
+            await store.refreshTaskPool()
+            onTaskStateChanged?()
+        } catch {
+            store.showToast(.error, title: "停止部署失败", detail: error.localizedDescription)
         }
     }
 }

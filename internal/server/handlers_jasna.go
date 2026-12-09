@@ -948,6 +948,32 @@ func (s *Server) handleJasnaDeploy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, map[string]any{"deploy": st})
 }
 
+func (s *Server) handleJasnaCancelDeploy(w http.ResponseWriter, r *http.Request) {
+	if !s.requireJasna(w) {
+		return
+	}
+	session := r.PathValue("name")
+	st, remoteReached, err := s.jasna.CancelDeploy(r.Context(), session)
+	if err != nil {
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryJasna, "jasna.deploy_cancel_failed", "终止 Jasna 部署失败", extractErrDetail(err), session, "", "jasna")
+		writeCLIError(w, http.StatusBadRequest, err)
+		return
+	}
+	lvl := eventlog.LevelInfo
+	title := "已终止 Jasna 环境部署"
+	detail := ""
+	if !remoteReached {
+		lvl = eventlog.LevelWarning
+		title = "远端无响应，已强制重置 Jasna 部署状态"
+		detail = "远端节点当前离线或网络断开，本地状态已解除占用"
+	}
+	s.recordEvent(lvl, eventlog.CategoryJasna, "jasna.deploy_cancelled", title, detail, session, "", "jasna")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deploy":         st,
+		"remote_reached": remoteReached,
+	})
+}
+
 func (s *Server) handleJasnaUpgradeWorker(w http.ResponseWriter, r *http.Request) {
 	if !s.requireJasna(w) {
 		return

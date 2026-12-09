@@ -48,7 +48,6 @@ struct JasnaStudioView: View {
     @State private var cfgMeta: JasnaConfigResponse?
     @State private var sessionCfgMeta: SessionJasnaConfigResponse?
     @State private var loading = false
-    @State private var autoPoll = true
     @State private var streamTask: Task<Void, Never>?
 
     @State private var showCreateDownload = false
@@ -433,15 +432,6 @@ struct JasnaStudioView: View {
                         Divider()
 
                         Button {
-                            autoPoll.toggle()
-                        } label: {
-                            Label(
-                                autoPoll ? "暂停实时监听" : "开启实时监听",
-                                systemImage: autoPoll ? "pause.circle" : "dot.radiowaves.left.and.right"
-                            )
-                        }
-
-                        Button {
                             Task { await loadOverview(isPullRefresh: true) }
                         } label: {
                             Label("刷新节点状态", systemImage: "arrow.clockwise")
@@ -495,22 +485,13 @@ struct JasnaStudioView: View {
                     Task { await loadRcloneQuota(force: false) }
                 }
             }
-            .onChange(of: autoPoll) { enabled in
-                if enabled {
-                    if workspaceMode == 1 {
-                        startStreaming()
-                    }
-                } else {
-                    streamTask?.cancel()
-                }
-            }
             .onChange(of: scenePhase) { phase in
                 if phase == .background {
                     streamTask?.cancel()
                 } else if phase == .active {
                     if workspaceMode == 0 {
                         Task { await store.refreshTaskPool() }
-                    } else if autoPoll {
+                    } else {
                         startStreaming()
                     }
                 }
@@ -1570,7 +1551,7 @@ struct JasnaStudioView: View {
         streamTask?.cancel()
         streamTask = nil
         let targetSession = selectedSession
-        guard workspaceMode == 1 && autoPoll && sessionExists && !targetSession.isEmpty else {
+        guard workspaceMode == 1 && sessionExists && !targetSession.isEmpty else {
             if cfgMeta == nil {
                 streamTask = Task { await loadConfig() }
             }
@@ -1585,7 +1566,7 @@ struct JasnaStudioView: View {
             var consecutiveFailures = 0
 
             while !Task.isCancelled {
-                guard workspaceMode == 1 && autoPoll && sessionExists && selectedSession == targetSession else { break }
+                guard workspaceMode == 1 && sessionExists && selectedSession == targetSession else { break }
                 do {
                     let req = try store.api.jasnaStreamRequest(session: targetSession)
                     for try await evt in SSEClient.streamJasna(request: req) {

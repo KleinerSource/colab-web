@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"jasna-studio/internal/colab"
@@ -439,6 +441,106 @@ func (s *Service) OpenDownloadStream(ctx context.Context, session, remotePath st
 		return "", 0, nil, nil, err
 	}
 	return base, size, rc, release, nil
+}
+
+var filesvcZipDownloadSeq atomic.Uint64
+
+func isProtectedZipSource(p string) bool {
+	norm := path.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
+	switch norm {
+	case "", ".", "/", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/var", "/proc", "/sys", "/dev":
+		return true
+	default:
+		return false
+	}
+}
+
+// OpenDownloadZipStream packs a target file/directory into a temporary .zip archive and streams it,
+// cleaning up the temporary archive once closed.
+func (s *Service) OpenDownloadZipStream(ctx context.Context, session, remotePath string) (string, int64, io.ReadCloser, func(), error) {
+	nk, err := nodes.ParseNodeKey(session)
+	if err != nil {
+		return "", 0, nil, nil, err
+	}
+	if nk.Provider == nodes.ProviderColab {
+		return s.colabSvc.OpenDownloadZipStream(ctx, nk.Raw, remotePath)
+	}
+	var target string
+	if nk.Provider == nodes.ProviderLocal && filepath.IsAbs(strings.TrimSpace(remotePath)) {
+		target = filepath.Clean(strings.TrimSpace(remotePath))
+	} else {
+		target = s.resolvePath(ctx, nk, remotePath)
+	}
+	if isProtectedZipSource(target) {
+		return "", 0, nil, nil, fmt.Errorf("禁止直接打包下载受保护目录 %q", target)
+	}
+	slashTarget := strings.TrimRight(filepath.ToSlash(target), "/")
+	base := path.Base(slashTarget)
+	if base == "" || base == "/" || base == "." {
+		base = "archive"
+	}
+	zipName := base
+	if !strings.HasSuffix(strings.ToLower(zipName), ".zip") {
+		zipName += ".zip"
+	}
+
+	if nk.Provider == nodes.ProviderLocal {
+		tmpFile, cErr := os.CreateTemp("", "jasna-dl-*.zip")
+		if cErr != nil {
+			return "", 0, nil, nil, cErr
+		}
+		tmpZip := tmpFile.Name()
+		_ = tmpFile.Close()
+		if zErr := compressLocalZip([]string{target}, tmpZip); zErr != nil {
+			_ = os.Remove(tmpZip)
+			return "", 0, nil, nil, zErr
+		}
+		f, oErr := os.Open(tmpZip)
+		if oErr != nil {
+			_ = os.Remove(tmpZip)
+			return "", 0, nil, nil, oErr
+		}
+		var size int64 = -1
+		if st, stErr := f.Stat(); stErr == nil {
+			size = st.Size()
+		}
+		var once sync.Once
+		cleanupFn := func() {
+			once.Do(func() {
+				_ = f.Close()
+				_ = os.Remove(tmpZip)
+			})
+		}
+		return zipName, size, f, cleanupFn, nil
+	}
+
+	seq := filesvcZipDownloadSeq.Add(1)
+	tmpRemoteZip := fmt.Sprintf("/tmp/jasna_dl_%d_%d.zip", time.Now().UnixNano(), seq)
+	if _, cErr := s.CompressPaths(ctx, session, []string{target}, tmpRemoteZip); cErr != nil {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, _ = s.DeletePaths(cleanCtx, session, []string{tmpRemoteZip})
+		cancel()
+		return "", 0, nil, nil, cErr
+	}
+	_, size, rc, release, rErr := s.OpenDownloadStream(ctx, session, tmpRemoteZip)
+	if rErr != nil {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, _ = s.DeletePaths(cleanCtx, session, []string{tmpRemoteZip})
+		cancel()
+		return "", 0, nil, nil, rErr
+	}
+	var once sync.Once
+	cleanupFn := func() {
+		once.Do(func() {
+			if release != nil {
+				release()
+			}
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_, _ = s.DeletePaths(cleanCtx, session, []string{tmpRemoteZip})
+			cancel()
+		})
+	}
+	return zipName, size, rc, cleanupFn, nil
 }
 
 // ReadTextFile reads a UTF-8 text file up to 2MB.
@@ -1207,8 +1309,12 @@ with zipfile.ZipFile(_out, "w", zipfile.ZIP_DEFLATED) as _zf:
         _base = os.path.dirname(_src.rstrip("/"))
         if os.path.isdir(_src):
             for _root, _dirs, _files in os.walk(_src):
+                if not _files and not _dirs:
+                    _zf.write(_root, os.path.relpath(_root, _base))
                 for _f in _files:
                     _fp = os.path.join(_root, _f)
+                    if os.path.abspath(_fp) == os.path.abspath(_out):
+                        continue
                     _zf.write(_fp, os.path.relpath(_fp, _base))
         elif os.path.exists(_src):
             _zf.write(_src, os.path.basename(_src))
@@ -1232,9 +1338,14 @@ func compressLocalZip(sources []string, outPath string) error {
 	if err != nil {
 		return err
 	}
-	defer zfFile.Close()
 	zw := zip.NewWriter(zfFile)
-	defer zw.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = zw.Close()
+			_ = zfFile.Close()
+		}
+	}()
 
 	for _, src := range sources {
 		info, err := os.Stat(src)
@@ -1244,8 +1355,24 @@ func compressLocalZip(sources []string, outPath string) error {
 		baseDir := filepath.Dir(src)
 		if info.IsDir() {
 			if err := filepath.WalkDir(src, func(p string, d os.DirEntry, walkErr error) error {
-				if walkErr != nil || d.IsDir() {
+				if walkErr != nil {
 					return walkErr
+				}
+				if d.IsDir() {
+					entries, rErr := os.ReadDir(p)
+					if rErr == nil && len(entries) == 0 {
+						rel, err := filepath.Rel(baseDir, p)
+						if err != nil {
+							return err
+						}
+						slash := filepath.ToSlash(rel)
+						if !strings.HasSuffix(slash, "/") {
+							slash += "/"
+						}
+						_, err = zw.Create(slash)
+						return err
+					}
+					return nil
 				}
 				rel, err := filepath.Rel(baseDir, p)
 				if err != nil {
@@ -1281,7 +1408,12 @@ func compressLocalZip(sources []string, outPath string) error {
 			}
 		}
 	}
-	return nil
+	closed = true
+	if err := zw.Close(); err != nil {
+		_ = zfFile.Close()
+		return err
+	}
+	return zfFile.Close()
 }
 
 // ChmodPath changes UNIX file permissions.

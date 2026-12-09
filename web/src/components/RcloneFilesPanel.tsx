@@ -30,6 +30,7 @@ import { formatBytesCompact, formatBytesHuman } from '../utils/storage';
 import { RcloneRemoteManagerModal } from './RcloneRemoteManagerModal';
 import { useToast } from './Toast';
 import { useConfirm } from './ui/ConfirmDialog';
+import { FloatingMenu } from './ui/FloatingMenu';
 import { INPUT_SM_CLASS } from './ui/FormControls';
 import { Modal } from './ui/Modal';
 
@@ -137,7 +138,7 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
   const [sortAsc, setSortAsc] = useState(false);
 
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
-  const [rowMenuPath, setRowMenuPath] = useState<string | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ entry: RcloneEntry; anchorEl: HTMLButtonElement } | null>(null);
   const [modal, setModal] = useState<RcloneModalAction | null>(null);
   const [draggingFromLocal, setDraggingFromLocal] = useState(false);
   const [remoteManagerOpen, setRemoteManagerOpen] = useState(false);
@@ -153,20 +154,13 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
   const currentPathRef = useRef(currentPath);
   currentPathRef.current = currentPath;
 
-  useEffect(() => {
-    if (!rowMenuPath) return;
-    const onDocClick = () => setRowMenuPath(null);
-    window.addEventListener('click', onDocClick);
-    return () => window.removeEventListener('click', onDocClick);
-  }, [rowMenuPath]);
-
   const loadDirectory = useCallback(
     async (targetPath: string, forceAbout = false) => {
       if (!session || !sessionExists) return;
       setLoading(true);
       setErrorMsg('');
       setSelectedPaths([]);
-      setRowMenuPath(null);
+      setRowMenu(null);
       try {
         const res = await api.jasnaRcloneFiles(session, targetPath, {
           includeAbout: true,
@@ -194,7 +188,7 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
     setErrorMsg('');
     setSearchQuery('');
     setSelectedPaths([]);
-    setRowMenuPath(null);
+    setRowMenu(null);
   }, [session, initialPath]);
 
   useEffect(() => {
@@ -988,7 +982,7 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
                 const isArchive = /\.(zip|tar|gz|7z|rar)$/i.test(lowerName);
                 const busyDelete = deletingPath === entry.path;
                 const checked = selectedPaths.includes(entry.path);
-                const menuOpen = rowMenuPath === entry.path;
+                const menuOpen = rowMenu?.entry.path === entry.path;
 
                 return (
                   <div
@@ -1055,7 +1049,7 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
                       </span>
                     )}
 
-                    <div className="flex items-center gap-0.5 shrink-0 relative">
+                    <div className="flex items-center gap-0.5 shrink-0">
                       {onRequestTransferToLocal && (
                         <button
                           type="button"
@@ -1073,99 +1067,40 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
                       )}
                       <button
                         type="button"
+                        onClick={() => void handleCopyPath(entry.path)}
+                        title="复制 rclone 路径"
+                        className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-300 cursor-pointer"
+                      >
+                        <ClipboardCopy className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
                         disabled={busyDelete}
                         title={entry.is_dir ? '删除文件夹' : '删除文件'}
                         onClick={() => void handleDeleteEntry(entry)}
-                        className="hidden sm:inline-flex p-1 rounded-lg hover:bg-rose-500/15 text-slate-500 hover:text-rose-500 cursor-pointer disabled:opacity-40"
+                        className="inline-flex p-1 rounded-lg hover:bg-rose-500/15 text-slate-500 hover:text-rose-500 cursor-pointer disabled:opacity-40"
                       >
                         {busyDelete ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
                       </button>
 
                       <button
                         type="button"
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setRowMenuPath(menuOpen ? null : entry.path);
+                          const btn = e.currentTarget;
+                          setRowMenu((prev) =>
+                            prev?.entry.path === entry.path ? null : { entry, anchorEl: btn }
+                          );
                         }}
                         title="更多操作"
-                        className="p-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-400 cursor-pointer"
+                        className={`p-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer ${
+                          menuOpen ? 'bg-slate-200/70 dark:bg-slate-800 text-slate-800 dark:text-slate-100' : 'text-slate-400'
+                        }`}
                       >
                         <MoreHorizontal className="w-3.5 h-3.5" />
                       </button>
-
-                      {menuOpen && (
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          className="absolute right-0 top-7 z-30 w-44 rounded-xl border border-slate-700 bg-slate-900 shadow-xl py-1 text-xs text-slate-200"
-                        >
-                          {onRequestTransferToLocal && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRowMenuPath(null);
-                                onRequestTransferToLocal(
-                                  [{ path: entry.path, name: entry.name, is_dir: entry.is_dir }],
-                                  'dialog'
-                                );
-                              }}
-                              className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                            >
-                              <Download className="w-3.5 h-3.5 text-sky-400" /> 复制 / 移动到本地...
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRowMenuPath(null);
-                              setModal({ type: 'rename', entry, draft: entry.name });
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5 text-amber-400" /> 重命名
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRowMenuPath(null);
-                              setRcloneClipboard('copy', [entry]);
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                          >
-                            <Copy className="w-3.5 h-3.5 text-emerald-400" /> 复制
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRowMenuPath(null);
-                              setRcloneClipboard('cut', [entry]);
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                          >
-                            <Scissors className="w-3.5 h-3.5 text-amber-300" /> 剪切
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRowMenuPath(null);
-                              void handleCopyPath(entry.path);
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                          >
-                            <Copy className="w-3.5 h-3.5 text-slate-400" /> 复制 rclone 路径
-                          </button>
-                          <div className="my-1 border-t border-slate-800" />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRowMenuPath(null);
-                              void handleDeleteEntry(entry);
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-rose-500/15 text-rose-400 flex items-center gap-2 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" /> 删除
-                          </button>
-                        </div>
-                      )}
                     </div>
                   </div>
                 );
@@ -1174,6 +1109,67 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
           )}
         </div>
       </div>
+
+      <FloatingMenu
+        open={rowMenu !== null}
+        anchorEl={rowMenu?.anchorEl ?? null}
+        onClose={() => setRowMenu(null)}
+        widthClass="w-48"
+        zIndexClass="z-[95]"
+      >
+        {rowMenu && (() => {
+          const entry = rowMenu.entry;
+          return (
+            <>
+              {onRequestTransferToLocal && localTargetDir && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRowMenu(null);
+                    onRequestTransferToLocal(
+                      [{ path: entry.path, name: entry.name, is_dir: entry.is_dir }],
+                      'dialog'
+                    );
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400" /> 选择目录传输到本地...
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setRowMenu(null);
+                  setModal({ type: 'rename', entry, draft: entry.name });
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" /> 重命名
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRowMenu(null);
+                  setRcloneClipboard('copy', [entry]);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" /> 复制
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRowMenu(null);
+                  setRcloneClipboard('cut', [entry]);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                <Scissors className="w-3.5 h-3.5 text-amber-500 dark:text-amber-300" /> 剪切
+              </button>
+            </>
+          );
+        })()}
+      </FloatingMenu>
 
       {/* Mkdir / Rename Modal */}
       <Modal

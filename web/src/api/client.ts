@@ -574,9 +574,10 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path, mode }),
     }),
-  downloadFileUrl: (session: string, path: string) => {
+  downloadFileUrl: (session: string, path: string, archiveZip = false) => {
     const token = getSavedToken();
     const qs = new URLSearchParams({ path });
+    if (archiveZip) qs.set('archive', 'zip');
     if (token) qs.set('token', token);
     return `/api/sessions/${encodeURIComponent(session)}/files/download?${qs.toString()}`;
   },

@@ -12,9 +12,11 @@ import {
   Download,
   Eye,
   EyeOff,
+  File as FileIcon,
   FileArchive,
   FileCode2,
   FilePlus,
+  Film,
   Folder,
   FolderInput,
   FolderPlus,
@@ -39,8 +41,10 @@ import type { FileEntry, SharedFileClipboard } from '../types';
 import { QuickDirBar } from './QuickDirBar';
 import { useToast } from './Toast';
 import { useConfirm } from './ui/ConfirmDialog';
+import { FloatingMenu } from './ui/FloatingMenu';
 import { CHECKBOX_CLASS, INPUT_SM_CLASS } from './ui/FormControls';
 import { Modal } from './ui/Modal';
+import { RemoteDirPicker, isMoveDestInvalid } from './RemoteDirPicker';
 import {
   getBuiltinQuickDirs,
   loadCustomQuickDirs,
@@ -114,6 +118,96 @@ function isScriptName(name: string): boolean {
   return low.endsWith('.sh') || low.endsWith('.py') || low.endsWith('.bash');
 }
 
+function isVideoName(name: string): boolean {
+  const low = name.toLowerCase();
+  return (
+    low.endsWith('.mp4') ||
+    low.endsWith('.mkv') ||
+    low.endsWith('.mov') ||
+    low.endsWith('.avi') ||
+    low.endsWith('.webm') ||
+    low.endsWith('.ts') ||
+    low.endsWith('.flv') ||
+    low.endsWith('.m4v') ||
+    low.endsWith('.wmv')
+  );
+}
+
+const EDITABLE_TEXT_EXACT_NAMES = new Set([
+  'readme',
+  'license',
+  'makefile',
+  'dockerfile',
+  '.env',
+  '.gitignore',
+  '.dockerignore',
+  '.bashrc',
+  '.zshrc',
+  '.profile',
+]);
+
+const EDITABLE_TEXT_EXTS = new Set([
+  'txt',
+  'json',
+  'jsonl',
+  'ndjson',
+  'jsonc',
+  'srt',
+  'ass',
+  'ssa',
+  'vtt',
+  'lrc',
+  'md',
+  'markdown',
+  'log',
+  'csv',
+  'tsv',
+  'yaml',
+  'yml',
+  'toml',
+  'ini',
+  'conf',
+  'cfg',
+  'env',
+  'properties',
+  'xml',
+  'sh',
+  'bash',
+  'zsh',
+  'py',
+  'js',
+  'mjs',
+  'cjs',
+  'jsx',
+  'tsx',
+  'css',
+  'html',
+  'htm',
+  'sql',
+  'go',
+  'rs',
+  'swift',
+  'c',
+  'h',
+  'cpp',
+  'hpp',
+  'java',
+  'rb',
+  'php',
+]);
+
+function isEditableTextFileName(name: string): boolean {
+  const base = (name.split('/').pop() || name).trim().toLowerCase();
+  if (!base) return false;
+  if (EDITABLE_TEXT_EXACT_NAMES.has(base) || base.startsWith('.env.')) {
+    return true;
+  }
+  const dotIdx = base.lastIndexOf('.');
+  if (dotIdx < 0 || dotIdx === base.length - 1) return false;
+  const ext = base.slice(dotIdx + 1);
+  return EDITABLE_TEXT_EXTS.has(ext);
+}
+
 function parentDirOf(p: string): string {
   const clean = p.replace(/\/+$/, '');
   if (!clean || clean === '/') return '/';
@@ -152,7 +246,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
 
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [clipboard, setClipboard] = useState<{ op: 'copy' | 'cut'; paths: string[] } | null>(null);
-  const [rowMenuPath, setRowMenuPath] = useState<string | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ item: FileEntry; anchorEl: HTMLButtonElement } | null>(null);
   const [modal, setModal] = useState<ModalAction | null>(null);
 
   const [editingPath, setEditingPath] = useState<string | null>(null);
@@ -186,13 +280,6 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     uploadChangeRef.current?.(active);
   }, [uploads]);
 
-  useEffect(() => {
-    if (!rowMenuPath) return;
-    const onDocClick = () => setRowMenuPath(null);
-    window.addEventListener('click', onDocClick);
-    return () => window.removeEventListener('click', onDocClick);
-  }, [rowMenuPath]);
-
   const rememberWorkingDir = (dirPath: string) => {
     if (!session || !dirPath) return;
     const excluded = [
@@ -206,7 +293,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     if (!targetSession || !sessionExists) return;
     setLoading(true);
     setSelectedPaths([]);
-    setRowMenuPath(null);
+    setRowMenu(null);
     try {
       const res = await api.listFiles(targetSession, targetPath, true);
       setCwd(res.path);
@@ -265,6 +352,15 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
 
   const openFileEditor = async (remotePath: string) => {
     if (!session || !sessionExists) return;
+    const fileName = remotePath.split('/').pop() || remotePath;
+    if (!isEditableTextFileName(fileName)) {
+      pushToast({
+        type: 'info',
+        title: '该文件不支持在线打开',
+        detail: '仅支持 txt / json / srt 等常见文本格式在线编辑，请使用下载功能获取文件。',
+      });
+      return;
+    }
     setLoadingFile(true);
     setEditingPath(remotePath);
     try {
@@ -486,21 +582,27 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
         pushToast({ type: 'error', title: '下载失败', detail: `远端文件不存在: ${item.path}` });
         return;
       }
-      if (st.is_dir) {
-        pushToast({ type: 'error', title: '暂不支持直接下载文件夹', detail: '请先点 ... -> 打包为 ZIP 后下载' });
-        return;
-      }
       rememberWorkingDir(cwd);
-      pushToast({
-        type: 'success',
-        title: `开始${st.stream_via_ssh ? '流式直连' : ''}下载 ${item.name} (${formatSize(st.size)})`,
-        detail: st.stream_via_ssh
-          ? '已在浏览器启动直连二进制流下载，请查看浏览器下载栏实时速度与进度'
-          : '正在通过标准通道准备下载；大文件建议在设置生成 SSH 密钥以启用秒级流式下载',
-      });
+      const isDirArchive = st.is_dir || item.is_dir;
+      const downloadName = isDirArchive ? `${item.name}.zip` : item.name;
+      if (isDirArchive) {
+        pushToast({
+          type: 'success',
+          title: `正在打包并下载 ${downloadName}`,
+          detail: '已在后台临时打包 ZIP 并开始流式下载，完成后将自动清理临时文件',
+        });
+      } else {
+        pushToast({
+          type: 'success',
+          title: `开始${st.stream_via_ssh ? '流式直连' : ''}下载 ${item.name} (${formatSize(st.size)})`,
+          detail: st.stream_via_ssh
+            ? '已在浏览器启动直连二进制流下载，请查看浏览器下载栏实时速度与进度'
+            : '正在通过标准通道准备下载；大文件建议在设置生成 SSH 密钥以启用秒级流式下载',
+        });
+      }
       const a = document.createElement('a');
-      a.href = api.downloadFileUrl(session, item.path);
-      a.download = item.name;
+      a.href = api.downloadFileUrl(session, item.path, isDirArchive);
+      a.download = downloadName;
       a.style.display = 'none';
       document.body.appendChild(a);
       a.click();
@@ -533,13 +635,19 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
         rememberWorkingDir(cwd);
         pushToast({ type: 'success', title: `已重命名为 ${modal.draft.trim()}` });
       } else if (modal.type === 'move') {
+        const dest = modal.destDir.trim();
+        if (!dest || isMoveDestInvalid(dest, modal.paths)) {
+          pushToast({ type: 'error', title: '目标目录无效', detail: '不能将文件夹移动到其自身或子目录中' });
+          setBusyOp(false);
+          return;
+        }
         const res = await api.moveFiles(session, {
           sources: modal.paths,
-          dest_dir: modal.destDir.trim(),
+          dest_dir: dest,
           overwrite: modal.overwrite,
         });
-        rememberWorkingDir(modal.destDir.trim());
-        pushToast({ type: 'success', title: `已移动 ${res.paths.length} 项到 ${modal.destDir.trim()}` });
+        rememberWorkingDir(dest);
+        pushToast({ type: 'success', title: `已移动 ${res.paths.length} 项到 ${dest}` });
       } else if (modal.type === 'compress') {
         const out = await api.compressFiles(session, modal.paths, modal.outputZip.trim());
         rememberWorkingDir(cwd);
@@ -1104,8 +1212,9 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
             {filteredEntries.map((item) => {
               const checked = selectedPaths.includes(item.path);
               const isArchive = !item.is_dir && isArchiveName(item.name);
-              const isScript = !item.is_dir && isScriptName(item.name);
-              const menuOpen = rowMenuPath === item.path;
+              const isVideo = !item.is_dir && isVideoName(item.name);
+              const canOpenText = !item.is_dir && isEditableTextFileName(item.name);
+              const menuOpen = rowMenu?.item.path === item.path;
 
               return (
                 <div
@@ -1133,20 +1242,35 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                       onChange={() => toggleRowSelect(item.path)}
                       className="accent-amber-500 shrink-0 cursor-pointer"
                     />
-                    <button
-                      type="button"
-                      onClick={() => (item.is_dir ? loadDir(session, item.path) : openFileEditor(item.path))}
-                      className="flex items-center gap-2 min-w-0 text-left flex-1 py-0.5 cursor-pointer"
-                    >
-                      {item.is_dir ? (
-                        <Folder className="w-4 h-4 text-amber-400 shrink-0" />
-                      ) : isArchive ? (
-                        <FileArchive className="w-4 h-4 text-violet-400 shrink-0" />
-                      ) : (
-                        <FileCode2 className="w-4 h-4 text-sky-400 shrink-0" />
-                      )}
-                      <span className="font-mono truncate">{item.name}</span>
-                    </button>
+                    {item.is_dir || canOpenText ? (
+                      <button
+                        type="button"
+                        onClick={() => (item.is_dir ? loadDir(session, item.path) : openFileEditor(item.path))}
+                        title={item.is_dir ? '进入目录' : '点击在线查看/编辑文本'}
+                        className="flex items-center gap-2 min-w-0 text-left flex-1 py-0.5 cursor-pointer"
+                      >
+                        {item.is_dir ? (
+                          <Folder className="w-4 h-4 text-amber-400 shrink-0" />
+                        ) : (
+                          <FileCode2 className="w-4 h-4 text-sky-400 shrink-0" />
+                        )}
+                        <span className="font-mono truncate">{item.name}</span>
+                      </button>
+                    ) : (
+                      <div
+                        title="仅支持常见文本格式在线打开，请点击右侧下载按钮下载"
+                        className="flex items-center gap-2 min-w-0 text-left flex-1 py-0.5 cursor-default select-text"
+                      >
+                        {isArchive ? (
+                          <FileArchive className="w-4 h-4 text-violet-400 shrink-0" />
+                        ) : isVideo ? (
+                          <Film className="w-4 h-4 text-emerald-400 shrink-0" />
+                        ) : (
+                          <FileIcon className="w-4 h-4 text-slate-400 shrink-0" />
+                        )}
+                        <span className="font-mono truncate">{item.name}</span>
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0 text-slate-500">
@@ -1156,11 +1280,8 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                     {!item.is_dir && item.size !== undefined && (
                       <span className="font-mono text-[11px]">{formatSize(item.size)}</span>
                     )}
-                    {downloadingPath === item.path && (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 sm:hidden" />
-                    )}
 
-                    <div className="flex items-center gap-0.5 relative">
+                    <div className="flex items-center gap-0.5">
                       {onRequestTransferToRclone && (
                         <button
                           type="button"
@@ -1182,271 +1303,68 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                           type="button"
                           onClick={() => onSendToTerminal(`${shellQuote(item.path)} `)}
                           title={`插入路径到终端: ${item.path}`}
-                          className="hidden sm:inline-flex items-center justify-center p-1 rounded-lg hover:bg-emerald-500/15 text-emerald-400 cursor-pointer"
+                          className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-emerald-500/15 text-emerald-400 cursor-pointer"
                         >
                           <ArrowLeftToLine className="w-3.5 h-3.5" />
                         </button>
                       )}
 
-                      {!compact && !splitMode && (
-                        <div className="hidden md:flex items-center gap-0.5">
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyPath(item.path)}
-                            title="复制路径"
-                            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-                          >
-                            <ClipboardCopy className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setModal({ type: 'rename', entry: item, draft: item.name, overwrite: false })}
-                            title="重命名"
-                            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setModal({ type: 'move', paths: [item.path], destDir: cwd, overwrite: false })}
-                            title="移动到..."
-                            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-                          >
-                            <FolderInput className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setLocalClipboardItems('copy', [item]);
-                              pushToast({ type: 'info', title: `已复制 ${item.name}` });
-                            }}
-                            title="复制"
-                            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-                          >
-                            <Copy className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setLocalClipboardItems('cut', [item]);
-                              pushToast({ type: 'info', title: `已剪切 ${item.name}` });
-                            }}
-                            title="剪切"
-                            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-                          >
-                            <Scissors className="w-3.5 h-3.5" />
-                          </button>
-                          {isArchive && (
-                            <button
-                              type="button"
-                              onClick={() => handleExtract(item)}
-                              title="解压到当前目录"
-                              className="p-1 rounded-lg hover:bg-violet-500/20 text-violet-400 cursor-pointer"
-                            >
-                              <FileArchive className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {isScript && (
-                            <button
-                              type="button"
-                              onClick={() => handleChmodExec(item)}
-                              title="授予执行权限 (chmod 755)"
-                              className="p-1 rounded-lg hover:bg-emerald-500/20 text-emerald-400 cursor-pointer"
-                            >
-                              <ShieldCheck className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDownload(item)}
+                        disabled={downloadingPath === item.path}
+                        title={
+                          item.is_dir
+                            ? '打包为 ZIP 并下载'
+                            : canOpenText
+                            ? '流式下载到本地'
+                            : '该文件不支持在线打开，点击下载到本地'
+                        }
+                        className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 disabled:opacity-50 cursor-pointer"
+                      >
+                        {downloadingPath === item.path ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                      </button>
 
-                      {!item.is_dir && (
-                        <button
-                          type="button"
-                          onClick={() => handleDownload(item)}
-                          disabled={downloadingPath === item.path}
-                          title="流式下载到本地"
-                          className="hidden sm:inline-flex items-center justify-center p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-300 disabled:opacity-50 cursor-pointer"
-                        >
-                          {downloadingPath === item.path ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                          ) : (
-                            <Download className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyPath(item.path)}
+                        title="复制路径"
+                        className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                      >
+                        <ClipboardCopy className="w-3.5 h-3.5" />
+                      </button>
 
                       <button
                         type="button"
                         onClick={() => handleDeletePaths([item.path])}
                         title="删除"
-                        className="hidden sm:inline-flex items-center justify-center p-1 rounded-lg hover:bg-rose-500/20 text-rose-400 cursor-pointer"
+                        className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-rose-500/20 text-rose-400 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
 
-                      {/* Overflow menu for mobile / compact mode (and extra actions like Copy Path / Compress / Extract) */}
                       <button
                         type="button"
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setRowMenuPath(menuOpen ? null : item.path);
+                          const btn = e.currentTarget;
+                          setRowMenu((prev) =>
+                            prev?.item.path === item.path ? null : { item, anchorEl: btn }
+                          );
                         }}
                         title="更多操作"
-                        className="p-1.5 sm:p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 cursor-pointer"
+                        className={`p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer ${
+                          menuOpen ? 'bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100' : 'text-slate-400'
+                        }`}
                       >
                         <MoreHorizontal className="w-3.5 h-3.5" />
                       </button>
-
-                      {menuOpen && (
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          className="absolute right-0 top-7 z-30 w-44 rounded-xl border border-slate-700 bg-slate-900 shadow-xl py-1 text-xs text-slate-200"
-                        >
-                          {onRequestTransferToRclone && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRowMenuPath(null);
-                                rememberWorkingDir(cwd);
-                                onRequestTransferToRclone(
-                                  [{ path: item.path, name: item.name, is_dir: item.is_dir }],
-                                  'dialog'
-                                );
-                              }}
-                              className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                            >
-                              <CloudUpload className="w-3.5 h-3.5 text-emerald-400" /> 复制 / 移动到云盘...
-                            </button>
-                          )}
-                          {!item.is_dir && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRowMenuPath(null);
-                                handleDownload(item);
-                              }}
-                              disabled={downloadingPath === item.path}
-                              className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 disabled:opacity-50 cursor-pointer"
-                            >
-                              {downloadingPath === item.path ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                              ) : (
-                                <Download className="w-3.5 h-3.5 text-sky-400" />
-                              )}
-                              流式下载到本地
-                            </button>
-                          )}
-                          {onSendToTerminal && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRowMenuPath(null);
-                                onSendToTerminal(`${shellQuote(item.path)} `);
-                              }}
-                              className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                            >
-                              <ArrowLeftToLine className="w-3.5 h-3.5 text-emerald-400" /> 插入路径到终端
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRowMenuPath(null);
-                              setModal({ type: 'rename', entry: item, draft: item.name, overwrite: false });
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5 text-amber-400" /> 重命名
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRowMenuPath(null);
-                              setModal({ type: 'move', paths: [item.path], destDir: cwd, overwrite: false });
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                          >
-                            <FolderInput className="w-3.5 h-3.5 text-sky-400" /> 移动到...
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRowMenuPath(null);
-                              setLocalClipboardItems('copy', [item]);
-                              pushToast({ type: 'info', title: `已复制 ${item.name}` });
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                          >
-                            <Copy className="w-3.5 h-3.5 text-emerald-400" /> 复制
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRowMenuPath(null);
-                              setLocalClipboardItems('cut', [item]);
-                              pushToast({ type: 'info', title: `已剪切 ${item.name}` });
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                          >
-                            <Scissors className="w-3.5 h-3.5 text-amber-300" /> 剪切
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRowMenuPath(null);
-                              openCompressModal([item.path]);
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                          >
-                            <Archive className="w-3.5 h-3.5 text-violet-400" /> 打包为 ZIP
-                          </button>
-                          {isArchive && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRowMenuPath(null);
-                                handleExtract(item);
-                              }}
-                              className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                            >
-                              <FileArchive className="w-3.5 h-3.5 text-violet-400" /> 解压到当前目录
-                            </button>
-                          )}
-                          {isScript && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRowMenuPath(null);
-                                handleChmodExec(item);
-                              }}
-                              className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                            >
-                              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> 设为可执行 (755)
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRowMenuPath(null);
-                              handleCopyPath(item.path);
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
-                          >
-                            <Copy className="w-3.5 h-3.5 text-slate-400" /> 复制绝对路径
-                          </button>
-                          <div className="my-1 border-t border-slate-800" />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRowMenuPath(null);
-                              handleDeletePaths([item.path]);
-                            }}
-                            className="w-full text-left px-3 py-1.5 hover:bg-rose-500/15 text-rose-400 flex items-center gap-2 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" /> 删除
-                          </button>
-                        </div>
-                      )}
                     </div>
                   </div>
                 </div>
@@ -1455,6 +1373,116 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
           </div>
         )}
       </div>
+
+      <FloatingMenu
+        open={rowMenu !== null}
+        anchorEl={rowMenu?.anchorEl ?? null}
+        onClose={() => setRowMenu(null)}
+        widthClass="w-48"
+        zIndexClass="z-[95]"
+      >
+        {rowMenu && (() => {
+          const item = rowMenu.item;
+          const isArchive = !item.is_dir && isArchiveName(item.name);
+          const isScript = !item.is_dir && isScriptName(item.name);
+          return (
+            <>
+              {onRequestTransferToRclone && rcloneTargetDir && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRowMenu(null);
+                    rememberWorkingDir(cwd);
+                    onRequestTransferToRclone(
+                      [{ path: item.path, name: item.name, is_dir: item.is_dir }],
+                      'dialog'
+                    );
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                >
+                  <CloudUpload className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" /> 选择目标传输到云盘...
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setRowMenu(null);
+                  setModal({ type: 'rename', entry: item, draft: item.name, overwrite: false });
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" /> 重命名
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRowMenu(null);
+                  setModal({ type: 'move', paths: [item.path], destDir: cwd, overwrite: false });
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                <FolderInput className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400" /> 移动到...
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRowMenu(null);
+                  setLocalClipboardItems('copy', [item]);
+                  pushToast({ type: 'info', title: `已复制 ${item.name}` });
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" /> 复制
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRowMenu(null);
+                  setLocalClipboardItems('cut', [item]);
+                  pushToast({ type: 'info', title: `已剪切 ${item.name}` });
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                <Scissors className="w-3.5 h-3.5 text-amber-500 dark:text-amber-300" /> 剪切
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRowMenu(null);
+                  openCompressModal([item.path]);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                <Archive className="w-3.5 h-3.5 text-violet-500 dark:text-violet-400" /> 打包为 ZIP（远程）
+              </button>
+              {isArchive && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRowMenu(null);
+                    handleExtract(item);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                >
+                  <FileArchive className="w-3.5 h-3.5 text-violet-500 dark:text-violet-400" /> 解压到当前目录
+                </button>
+              )}
+              {isScript && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRowMenu(null);
+                    handleChmodExec(item);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" /> 设为可执行 (755)
+                </button>
+              )}
+            </>
+          );
+        })()}
+      </FloatingMenu>
 
       {compact && !actionsDisabled && (
         <div className="text-[11px] text-slate-500 border-t border-slate-200 dark:border-slate-800 pt-1.5 shrink-0">
@@ -1540,7 +1568,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   );
 
   const movePresets = Array.from(
-    new Set([parentDirOf(cwd), ...builtinQuickDirs.map((q) => q.path), ...customQuickDirs.map((q) => q.path)].filter(Boolean))
+    new Set([cwd, parentDirOf(cwd), ...builtinQuickDirs.map((q) => q.path), ...customQuickDirs.map((q) => q.path)].filter(Boolean))
   ).slice(0, 6);
 
   const actionModal = (
@@ -1548,7 +1576,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
       open={modal !== null}
       onClose={() => setModal(null)}
       busy={busyOp}
-      maxWidth="lg"
+      maxWidth={modal?.type === 'move' ? 'xl' : 'lg'}
       zIndexClass={modalZIndexClass}
       title={
         modal?.type === 'rename'
@@ -1590,28 +1618,16 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
 
           {modal.type === 'move' && (
             <div className="space-y-3 text-xs">
-              <div>
-                <label className="block text-slate-500 dark:text-slate-400 mb-1">目标目录绝对路径</label>
-                <input
-                  autoFocus
-                  required
-                  value={modal.destDir}
-                  onChange={(e) => setModal({ ...modal, destDir: e.target.value })}
-                  className={`${INPUT_SM_CLASS} font-mono`}
-                />
-                <div className="flex flex-wrap gap-1.5 mt-2">
-                  {movePresets.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setModal({ ...modal, destDir: preset })}
-                      className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 font-mono text-[11px] cursor-pointer"
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <RemoteDirPicker
+                session={session}
+                value={modal.destDir}
+                onChange={(nextDir) =>
+                  setModal((prev) => (prev && prev.type === 'move' ? { ...prev, destDir: nextDir } : prev))
+                }
+                excludedPaths={modal.paths}
+                presets={movePresets}
+                disabled={busyOp}
+              />
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1663,7 +1679,11 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
             </button>
             <button
               type="submit"
-              disabled={busyOp}
+              disabled={
+                busyOp ||
+                (modal.type === 'move' &&
+                  (!modal.destDir.trim() || isMoveDestInvalid(modal.destDir, modal.paths)))
+              }
               className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer disabled:opacity-50"
             >
               {busyOp ? '执行中...' : '确定'}

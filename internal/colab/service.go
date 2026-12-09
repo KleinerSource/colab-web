@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jasna-studio/internal/config"
@@ -2372,6 +2373,55 @@ func (s *Service) OpenDownloadStream(ctx context.Context, session, remotePath st
 		_ = os.RemoveAll(tmpDir)
 	}
 	return base, size, f, closeFn, nil
+}
+
+var colabZipDownloadSeq atomic.Uint64
+
+// OpenDownloadZipStream packs a remote file or directory into a temporary .zip archive
+// and returns a streaming reader whose cleanup removes the temporary remote archive.
+func (s *Service) OpenDownloadZipStream(ctx context.Context, session, remotePath string) (string, int64, io.ReadCloser, func(), error) {
+	if _, err := s.requireLocalSessionRef(session); err != nil {
+		return "", 0, nil, nil, err
+	}
+	target := NormalizeRemotePath(remotePath)
+	if isProtectedPath(target) {
+		return "", 0, nil, nil, fmt.Errorf("禁止直接打包下载受保护目录 %q", target)
+	}
+	base := path.Base(strings.TrimRight(target, "/"))
+	if base == "" || base == "/" || base == "." {
+		base = "archive"
+	}
+	zipName := base
+	if !strings.HasSuffix(strings.ToLower(zipName), ".zip") {
+		zipName += ".zip"
+	}
+	seq := colabZipDownloadSeq.Add(1)
+	tmpRemoteZip := fmt.Sprintf("/tmp/jasna_dl_%d_%d.zip", time.Now().UnixNano(), seq)
+	if _, err := s.CompressPaths(ctx, session, []string{target}, tmpRemoteZip); err != nil {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, _ = s.DeletePaths(cleanCtx, session, []string{tmpRemoteZip})
+		cancel()
+		return "", 0, nil, nil, err
+	}
+	_, size, rc, release, err := s.OpenDownloadStream(ctx, session, tmpRemoteZip)
+	if err != nil {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, _ = s.DeletePaths(cleanCtx, session, []string{tmpRemoteZip})
+		cancel()
+		return "", 0, nil, nil, err
+	}
+	var once sync.Once
+	cleanupFn := func() {
+		once.Do(func() {
+			if release != nil {
+				release()
+			}
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_, _ = s.DeletePaths(cleanCtx, session, []string{tmpRemoteZip})
+			cancel()
+		})
+	}
+	return zipName, size, rc, cleanupFn, nil
 }
 
 // DownloadFile downloads a remote file and returns its bytes in memory (used for small text editor files <= 2MB).

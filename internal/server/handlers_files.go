@@ -188,6 +188,7 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "缺少 path 参数", "")
 		return
 	}
+	archiveZip := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("archive")), "zip")
 	var (
 		filename string
 		size     int64
@@ -195,10 +196,18 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 		closeFn  func()
 		err      error
 	)
-	if s.fileSvc != nil {
-		filename, size, rc, closeFn, err = s.fileSvc.OpenDownloadStream(r.Context(), session, remotePath)
+	if archiveZip {
+		if s.fileSvc != nil {
+			filename, size, rc, closeFn, err = s.fileSvc.OpenDownloadZipStream(r.Context(), session, remotePath)
+		} else {
+			filename, size, rc, closeFn, err = s.colabSvc.OpenDownloadZipStream(r.Context(), session, remotePath)
+		}
 	} else {
-		filename, size, rc, closeFn, err = s.colabSvc.OpenDownloadStream(r.Context(), session, remotePath)
+		if s.fileSvc != nil {
+			filename, size, rc, closeFn, err = s.fileSvc.OpenDownloadStream(r.Context(), session, remotePath)
+		} else {
+			filename, size, rc, closeFn, err = s.colabSvc.OpenDownloadStream(r.Context(), session, remotePath)
+		}
 	}
 	if err != nil {
 		writeCLIError(w, http.StatusBadGateway, err)
@@ -241,7 +250,11 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 	// Stream via chunked transfer (omitting Content-Length) so actively appended
 	// or rotated files (e.g. live logs) never fail with ErrContentLength /
 	// ERR_CONTENT_LENGTH_MISMATCH when size changes after stat.
-	w.Header().Set("Content-Type", "application/octet-stream")
+	if archiveZip {
+		w.Header().Set("Content-Type", "application/zip")
+	} else {
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiFallback, escaped))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")

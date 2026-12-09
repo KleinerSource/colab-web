@@ -33,6 +33,35 @@ struct FileEntry: Codable, Identifiable, Hashable {
             lower.hasSuffix($0)
         }
     }
+
+    var isEditableText: Bool {
+        if isDir { return false }
+        let base = ((name as NSString).lastPathComponent).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if base.isEmpty { return false }
+        if Self.editableTextExactNames.contains(base) || base.hasPrefix(".env.") {
+            return true
+        }
+        guard let dotIdx = base.lastIndex(of: "."), dotIdx < base.index(before: base.endIndex) else {
+            return false
+        }
+        let ext = String(base[base.index(after: dotIdx)...])
+        return Self.editableTextExtensions.contains(ext)
+    }
+
+    private static let editableTextExactNames: Set<String> = [
+        "readme", "license", "makefile", "dockerfile",
+        ".env", ".gitignore", ".dockerignore", ".bashrc", ".zshrc", ".profile"
+    ]
+
+    private static let editableTextExtensions: Set<String> = [
+        "txt", "json", "jsonl", "ndjson", "jsonc",
+        "srt", "ass", "ssa", "vtt", "lrc",
+        "md", "markdown", "log", "csv", "tsv",
+        "yaml", "yml", "toml", "ini", "conf", "cfg", "env", "properties", "xml",
+        "sh", "bash", "zsh", "py",
+        "js", "mjs", "cjs", "jsx", "tsx", "css", "html", "htm", "sql",
+        "go", "rs", "swift", "c", "h", "cpp", "hpp", "java", "rb", "php"
+    ]
 }
 
 struct FileListResponse: Codable {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
 	"jasna-studio/internal/eventlog"
+	"jasna-studio/internal/filesvc"
 )
 
 type downloadMockSSH struct {
@@ -259,5 +262,96 @@ func TestHandleDownloadFileMidStreamErrorAbortsConnection(t *testing.T) {
 	}
 	if evtLog.LatestSeq() != 0 {
 		t.Fatalf("expected recoveryMiddleware to pass through ErrAbortHandler without logging panic, got seq=%d", evtLog.LatestSeq())
+	}
+}
+
+func TestHandleDownloadDirectoryAsZip(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	targetDir := filepath.Join(tmp, "my_folder")
+	nestedDir := filepath.Join(targetDir, "nested")
+	emptySubDir := filepath.Join(targetDir, "empty_sub")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(emptySubDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nestedFile := filepath.Join(nestedDir, "notes.txt")
+	if err := os.WriteFile(nestedFile, []byte("hello folder zip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	colabSvc := colab.NewService(&mockRunner{}, store)
+	fsvc := filesvc.NewService(colabSvc, nil, nil, store)
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  colabSvc,
+		FileSvc:   fsvc,
+		EventLog:  eventlog.NewStore("", 50),
+		UIHandler: http.NotFoundHandler(),
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	reqURL := ts.URL + "/api/sessions/" + url.PathEscape("local::host") + "/files/download?path=" + url.QueryEscape(targetDir) + "&archive=zip"
+	resp, err := ts.Client().Get(reqURL)
+	if err != nil {
+		t.Fatalf("GET archive=zip failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected 200 OK, got %d: %s", resp.StatusCode, string(bodyBytes))
+	}
+	if gotCT := resp.Header.Get("Content-Type"); gotCT != "application/zip" {
+		t.Fatalf("expected Content-Type application/zip, got %q", gotCT)
+	}
+	if gotCD := resp.Header.Get("Content-Disposition"); !strings.Contains(gotCD, "my_folder.zip") {
+		t.Fatalf("expected Content-Disposition to contain my_folder.zip, got %q", gotCD)
+	}
+
+	rawZip, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read zip body: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rawZip), int64(len(rawZip)))
+	if err != nil {
+		t.Fatalf("invalid zip payload: %v", err)
+	}
+
+	seenFile := false
+	seenEmptyDir := false
+	for _, f := range zr.File {
+		switch f.Name {
+		case "my_folder/nested/notes.txt":
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatalf("open zip entry: %v", err)
+			}
+			b, _ := io.ReadAll(rc)
+			_ = rc.Close()
+			if string(b) != "hello folder zip" {
+				t.Fatalf("unexpected zip file content: %q", string(b))
+			}
+			seenFile = true
+		case "my_folder/empty_sub/":
+			seenEmptyDir = true
+		}
+	}
+	if !seenFile || !seenEmptyDir {
+		t.Fatalf("missing expected entries (seenFile=%v, seenEmptyDir=%v)", seenFile, seenEmptyDir)
 	}
 }

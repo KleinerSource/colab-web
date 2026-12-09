@@ -14,6 +14,15 @@
 
 ### 功能与体验优化
 
+- **文件管理器「移动到 / 复制到」升级为可视化目录选择器，并重构 Web 行内与「更多」菜单分层（Web + iOS，[`RemoteDirPicker.tsx`](web/src/components/RemoteDirPicker.tsx)、[`FloatingMenu.tsx`](web/src/components/ui/FloatingMenu.tsx)、[`FileManagerPanel.tsx`](web/src/components/FileManagerPanel.tsx)、[`RcloneFilesPanel.tsx`](web/src/components/RcloneFilesPanel.tsx)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)）**：
+  - Web 与 iOS 端节点文件管理器的「移动到...」（含 iOS「复制到...」）从纯文本路径输入框升级为可视化远程目录浏览器：支持逐层进入子目录、面包屑与返回上级、快捷目录切换、当前位置新建子文件夹、手动输入路径点击「定位」同步跳转，以及移动时自动屏蔽/拦截源目录及其子目录；
+  - Web 端节点与 Rclone 文件列表的 `...`「更多操作」弹窗改为基于 `document.body` Portal 全局浮层定位并自动上下翻转，彻底避免被列表滚动容器裁切；同时重新划分高频与低频操作，行外保留传云盘、插路径到终端、下载、复制路径与删除，行外与 `...` 菜单之间完全去重。
+- **文件管理器支持文件夹一键「打包 ZIP 并下载」（后端 + Web + iOS，[`service.go`](internal/filesvc/service.go)、[`service.go`](internal/colab/service.go)、[`handlers_files.go`](internal/server/handlers_files.go)、[`FileManagerPanel.tsx`](web/src/components/FileManagerPanel.tsx)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)）**：
+  - 后端 `/api/sessions/{name}/files/download` 新增 `archive=zip` 模式：针对本机、SSH 与 Colab 节点的指定目录（含空子目录），在临时目录打包 ZIP 后直接流式下发 `<目录名>.zip`，并在传输完成或中断后自动清理临时压缩包，不污染原目录；同步补充服务端 ZIP 流式下载单元测试（[`handlers_files_test.go`](internal/server/handlers_files_test.go)）；
+  - Web 与 iOS 端文件管理器在文件夹行与菜单中提供统一下载图标及「打包 ZIP 并下载」入口，点击即可自动打包并下载到本地或调用系统分享。
+- **文件管理器限制仅常见文本格式可在线打开，其余文件禁止打开并仅提供下载（Web + iOS，[`FileManagerPanel.tsx`](web/src/components/FileManagerPanel.tsx)、[`FileModels.swift`](ios/ColabManager/Core/Models/FileModels.swift)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)）**：
+  - 统一 Web 与 iOS 端节点文件管理器的可编辑文本白名单（支持 `.txt`、`.json`、`.srt`、`.ass`、`.vtt`、`.md`、`.log`、`.yaml`/`.yml`、`.toml`、`.ini`、`.conf`、常见脚本与源码等，明确排除 `.ts` 视频与二进制格式）；
+  - 非文本文件禁止在线打开与编辑，Web 行内与 iOS 列表行统一使用纯下载图标操作（保持整列对齐），右键/长按菜单同步隐藏在线编辑入口并仅保留下载与文件管理操作。
 - **文件管理器新增选择文件批量「复制路径」功能（Web + iOS，[`FileManagerPanel.tsx`](web/src/components/FileManagerPanel.tsx)、[`RcloneFilesPanel.tsx`](web/src/components/RcloneFilesPanel.tsx)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)、[`RcloneFilesPanelView.swift`](ios/ColabManager/Features/More/Files/RcloneFilesPanelView.swift)）**：
   - Web 与 iOS 端的节点文件管理器和 Rclone 云盘文件管理器在多选工具栏均新增「复制路径」按钮：按当前列表显示顺序提取已选条目完整路径，多选时以换行符分隔批量写入系统剪贴板（Web 同步补充非 HTTPS 局域网剪贴板兜底与桌面端行内快捷复制按钮；iOS 为批量工具栏补充横向平滑滚动避免小屏按钮换行），方便直接粘贴到 Jasna 批量任务输入或终端中使用。
 - **重构 Web「批量部署 Jasna」弹窗部署选项卡片排版（[`JasnaBatchDeployModal.tsx`](web/src/components/JasnaBatchDeployModal.tsx)）**：

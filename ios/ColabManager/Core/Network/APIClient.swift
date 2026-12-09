@@ -799,11 +799,15 @@ final class APIClient {
         return res.uploaded ?? []
     }
 
-    func downloadRemoteFile(session: String, remotePath: String, filename: String) async throws -> URL {
+    func downloadRemoteFile(session: String, remotePath: String, filename: String, archiveZip: Bool = false) async throws -> URL {
         let seg = Self.encodePathSegment(session)
+        var query = [URLQueryItem(name: "path", value: remotePath)]
+        if archiveZip {
+            query.append(URLQueryItem(name: "archive", value: "zip"))
+        }
         let req = try buildRequest(
             path: "/api/sessions/\(seg)/files/download",
-            query: [URLQueryItem(name: "path", value: remotePath)],
+            query: query,
             timeout: 600
         )
         return try await downloadToTemp(request: req, suggestedFilename: filename)

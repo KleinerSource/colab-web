@@ -56,9 +56,10 @@ struct FileManagerView: View {
     @State private var chmodText = "755"
     @State private var statResult: FileStat?
 
-    @State private var batchMoveMode: String? // "move" | "copy" | "compress"
+    @State private var batchMoveMode: String? // "compress"
     @State private var batchTargetPaths: [String] = []
     @State private var batchDestInput = "/content"
+    @State private var directoryTransferDraft: DirectoryTransferDraft?
     @State private var confirmDeletePaths: [String] = []
     @State private var showDeleteConfirm = false
     @State private var downloadingPath: String?
@@ -171,6 +172,24 @@ struct FileManagerView: View {
                     Task { await deletePaths(confirmDeletePaths) }
                 }
                 Button("取消", role: .cancel) {}
+            }
+            .sheet(item: $directoryTransferDraft) { draft in
+                RemoteDirectoryPickerSheet(
+                    session: selectedSession,
+                    mode: draft.mode,
+                    sourcePaths: draft.paths,
+                    initialDir: draft.initialDir,
+                    workDir: selectedSessionObj?.effectiveWorkDir ?? "/content",
+                    onConfirm: { destDir, overwrite in
+                        await performDirectoryTransfer(
+                            mode: draft.mode,
+                            paths: draft.paths,
+                            dest: destDir,
+                            overwrite: overwrite
+                        )
+                    }
+                )
+                .environmentObject(store)
             }
             .sheet(isPresented: $showEditor) {
                 if let path = editingFilePath {
@@ -373,7 +392,7 @@ struct FileManagerView: View {
                                 }
                             } footer: {
                                 if !isTransitionLoading && !entries.isEmpty {
-                                    Text("点击文件夹进入目录，长按项目打开全部操作菜单")
+                                    Text("点击文件夹进入目录，常见文本文件支持在线打开，其他文件仅提供下载，长按打开全部操作")
                                         .font(.caption2)
                                         .foregroundColor(.secondary)
                                 }
@@ -717,9 +736,39 @@ struct FileManagerView: View {
     private func fileRow(_ entry: FileEntry) -> some View {
         Group {
             if entry.isDir && editMode != .active {
+                HStack(spacing: 10) {
+                    Button {
+                        triggerNavHaptic()
+                        Task { await loadDir(entry.path, direction: .forward) }
+                    } label: {
+                        fileRowContent(entry, showTrailingAccessory: false)
+                    }
+                    .buttonStyle(.plain)
+
+                    if downloadingPath == entry.path {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Button {
+                            Task { await downloadAndShare(entry) }
+                        } label: {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.body)
+                                .foregroundColor(.accentColor)
+                        }
+                        .accessibilityLabel("打包 ZIP 并下载")
+                        .buttonStyle(.borderless)
+                        .disabled(downloadingPath != nil)
+                    }
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            } else if !entry.isDir && entry.isEditableText && editMode != .active {
                 Button {
-                    triggerNavHaptic()
-                    Task { await loadDir(entry.path, direction: .forward) }
+                    editingFilePath = entry.path
+                    showEditor = true
                 } label: {
                     fileRowContent(entry)
                 }
@@ -732,9 +781,9 @@ struct FileManagerView: View {
         }
     }
 
-    private func fileRowContent(_ entry: FileEntry) -> some View {
+    private func fileRowContent(_ entry: FileEntry, showTrailingAccessory: Bool = true) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: entry.isDir ? "folder.fill" : (entry.isVideo ? "film.fill" : (entry.isArchive ? "doc.zipper" : "doc.text")))
+            Image(systemName: entry.isDir ? "folder.fill" : (entry.isVideo ? "film.fill" : (entry.isArchive ? "doc.zipper" : (entry.isEditableText ? "doc.text" : "doc"))))
                 .foregroundColor(entry.isDir ? .accentColor : .secondary)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
@@ -754,13 +803,26 @@ struct FileManagerView: View {
                 .foregroundColor(.secondary)
             }
             Spacer()
-            if downloadingPath == entry.path {
-                ProgressView()
-                    .controlSize(.small)
-            } else if entry.isDir {
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+            if showTrailingAccessory {
+                if downloadingPath == entry.path {
+                    ProgressView()
+                        .controlSize(.small)
+                } else if entry.isDir {
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else if editMode != .active {
+                    Button {
+                        Task { await downloadAndShare(entry) }
+                    } label: {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.body)
+                            .foregroundColor(.accentColor)
+                    }
+                    .accessibilityLabel("下载")
+                    .buttonStyle(.borderless)
+                    .disabled(downloadingPath != nil)
+                }
             }
         }
         .contentShape(Rectangle())
@@ -768,12 +830,22 @@ struct FileManagerView: View {
 
     @ViewBuilder
     private func fileContextMenu(_ entry: FileEntry) -> some View {
-        if !entry.isDir {
+        if entry.isDir {
             Button {
-                editingFilePath = entry.path
-                showEditor = true
+                Task { await downloadAndShare(entry) }
             } label: {
-                Label("在线文本编辑", systemImage: "pencil")
+                Label("打包 ZIP 并下载", systemImage: "arrow.down.circle")
+            }
+            .disabled(downloadingPath != nil)
+            Divider()
+        } else {
+            if entry.isEditableText {
+                Button {
+                    editingFilePath = entry.path
+                    showEditor = true
+                } label: {
+                    Label("在线文本编辑", systemImage: "pencil")
+                }
             }
             Button {
                 Task { await downloadAndShare(entry) }
@@ -812,16 +884,20 @@ struct FileManagerView: View {
                 Divider()
             }
             Button {
-                batchTargetPaths = [entry.path]
-                batchDestInput = currentPath
-                batchMoveMode = "move"
+                directoryTransferDraft = DirectoryTransferDraft(
+                    mode: "move",
+                    paths: [entry.path],
+                    initialDir: currentPath
+                )
             } label: {
                 Label("移动到...", systemImage: "folder")
             }
             Button {
-                batchTargetPaths = [entry.path]
-                batchDestInput = currentPath
-                batchMoveMode = "copy"
+                directoryTransferDraft = DirectoryTransferDraft(
+                    mode: "copy",
+                    paths: [entry.path],
+                    initialDir: currentPath
+                )
             } label: {
                 Label("复制到...", systemImage: "plus.square.on.square")
             }
@@ -910,14 +986,18 @@ struct FileManagerView: View {
                         }
                     }
                     Button("移动") {
-                        batchTargetPaths = Array(selection)
-                        batchDestInput = currentPath
-                        batchMoveMode = "move"
+                        directoryTransferDraft = DirectoryTransferDraft(
+                            mode: "move",
+                            paths: Array(selection),
+                            initialDir: currentPath
+                        )
                     }
                     Button("复制") {
-                        batchTargetPaths = Array(selection)
-                        batchDestInput = currentPath
-                        batchMoveMode = "copy"
+                        directoryTransferDraft = DirectoryTransferDraft(
+                            mode: "copy",
+                            paths: Array(selection),
+                            initialDir: currentPath
+                        )
                     }
                     Button("压缩") {
                         batchTargetPaths = Array(selection)
@@ -1252,12 +1332,21 @@ struct FileManagerView: View {
     }
 
     private func downloadAndShare(_ entry: FileEntry) async {
-        guard !entry.isDir, downloadingPath == nil else { return }
+        guard downloadingPath == nil else { return }
         downloadingPath = entry.path
         defer { downloadingPath = nil }
+        let targetName = entry.isDir ? "\(entry.name).zip" : entry.name
         do {
-            store.showToast(.info, title: "正在下载 \(entry.name)...")
-            let localURL = try await store.api.downloadRemoteFile(session: selectedSession, remotePath: entry.path, filename: entry.name)
+            store.showToast(
+                .info,
+                title: entry.isDir ? "正在打包并下载 \(targetName)..." : "正在下载 \(entry.name)..."
+            )
+            let localURL = try await store.api.downloadRemoteFile(
+                session: selectedSession,
+                remotePath: entry.path,
+                filename: targetName,
+                archiveZip: entry.isDir
+            )
             shareItem = ShareSheetItem(url: localURL)
         } catch {
             store.showToast(.error, title: "下载失败", detail: error.localizedDescription)
@@ -1307,6 +1396,54 @@ struct FileManagerView: View {
             await loadDir(currentPath)
         } catch {
             store.showToast(.error, title: "批量操作失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func performDirectoryTransfer(
+        mode: String,
+        paths: [String],
+        dest: String,
+        overwrite: Bool
+    ) async {
+        let cleanDest = RemoteDirectoryPickerSheet.normalizePath(dest)
+        guard !paths.isEmpty, !cleanDest.isEmpty else { return }
+
+        let label = mode == "move"
+            ? "正在移动 (\(paths.count) 项)..."
+            : "正在复制 (\(paths.count) 项)..."
+        withAnimation(.easeInOut(duration: 0.16)) {
+            busyOperationLabel = label
+        }
+        defer {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                busyOperationLabel = nil
+            }
+        }
+
+        do {
+            if mode == "move" {
+                try await store.api.moveFiles(
+                    session: selectedSession,
+                    sources: paths,
+                    destDir: cleanDest,
+                    overwrite: overwrite
+                )
+            } else {
+                try await store.api.copyFiles(
+                    session: selectedSession,
+                    sources: paths,
+                    destDir: cleanDest,
+                    overwrite: overwrite
+                )
+            }
+            if editMode == .active {
+                selection.removeAll()
+                editMode = .inactive
+            }
+            store.showToast(.success, title: mode == "move" ? "移动完成" : "复制完成", detail: cleanDest)
+            await loadDir(currentPath)
+        } catch {
+            store.showToast(.error, title: "操作失败", detail: error.localizedDescription)
         }
     }
 
@@ -1637,5 +1774,478 @@ struct FileSkeletonRow: View {
         .onDisappear {
             shimmer = false
         }
+    }
+}
+
+private struct DirectoryTransferDraft: Identifiable {
+    let id = UUID()
+    let mode: String // "move" | "copy"
+    let paths: [String]
+    let initialDir: String
+}
+
+private struct RemoteDirectoryPickerSheet: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    let session: String
+    let mode: String
+    let sourcePaths: [String]
+    let initialDir: String
+    let workDir: String
+    let onConfirm: (String, Bool) async -> Void
+
+    @State private var browseDir: String
+    @State private var pathInput: String
+    @State private var dirs: [FileEntry] = []
+    @State private var loading = false
+    @State private var errorMessage: String?
+    @State private var loadSeq = 0
+    @State private var overwrite = false
+    @State private var submitting = false
+
+    @State private var showMkdirAlert = false
+    @State private var newFolderName = ""
+    @State private var mkdirBusy = false
+
+    init(
+        session: String,
+        mode: String,
+        sourcePaths: [String],
+        initialDir: String,
+        workDir: String,
+        onConfirm: @escaping (String, Bool) async -> Void
+    ) {
+        self.session = session
+        self.mode = mode
+        self.sourcePaths = sourcePaths
+        self.initialDir = initialDir
+        self.workDir = workDir
+        self.onConfirm = onConfirm
+        let start = Self.normalizePath(initialDir)
+        _browseDir = State(initialValue: start)
+        _pathInput = State(initialValue: start)
+    }
+
+    static func normalizePath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "/" { return "/" }
+        var collapsed = trimmed
+        while collapsed.contains("//") {
+            collapsed = collapsed.replacingOccurrences(of: "//", with: "/")
+        }
+        while collapsed.count > 1 && collapsed.hasSuffix("/") {
+            collapsed.removeLast()
+        }
+        return collapsed.isEmpty ? "/" : collapsed
+    }
+
+    private static func parentDir(of path: String) -> String {
+        let norm = normalizePath(path)
+        if norm == "/" { return "/" }
+        let parent = (norm as NSString).deletingLastPathComponent
+        return parent.isEmpty ? "/" : parent
+    }
+
+    static func isInvalidMoveDest(_ dest: String, sources: [String]) -> Bool {
+        let cleanDest = normalizePath(dest)
+        return sources.contains { rawSrc in
+            let src = normalizePath(rawSrc)
+            if src == "/" { return true }
+            return cleanDest == src || cleanDest.hasPrefix(src + "/")
+        }
+    }
+
+    private var isMove: Bool {
+        mode == "move"
+    }
+
+    private var quickPresets: [(label: String, path: String)] {
+        var result: [(label: String, path: String)] = []
+        var seen = Set<String>()
+        let candidates: [(String, String)] = [
+            ("当前目录", Self.normalizePath(initialDir)),
+            ("上级目录", Self.parentDir(of: initialDir)),
+            ("工作目录", Self.normalizePath(workDir)),
+            ("/content", "/content"),
+            ("根目录 /", "/")
+        ]
+        for (label, path) in candidates where !path.isEmpty && seen.insert(path).inserted {
+            result.append((label: label, path: path))
+        }
+        return result
+    }
+
+    private var breadcrumbs: [(label: String, path: String)] {
+        if browseDir == "/" { return [] }
+        let parts = browseDir.split(separator: "/").map(String.init)
+        var acc = ""
+        return parts.map { part in
+            acc += "/" + part
+            return (part, acc)
+        }
+    }
+
+    private var resolvedDest: String {
+        Self.normalizePath(pathInput)
+    }
+
+    private var isDestInvalidForMove: Bool {
+        guard isMove else { return false }
+        let trimmed = pathInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        return Self.isInvalidMoveDest(trimmed, sources: sourcePaths)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: isMove ? "folder.badge.gearshape" : "plus.rectangle.on.folder")
+                            .foregroundStyle(Color.accentColor)
+                        Text(isMove ? "将移动 \(sourcePaths.count) 项到：" : "将复制 \(sourcePaths.count) 项到：")
+                            .font(.subheadline.weight(.medium))
+                        Spacer(minLength: 4)
+                        Text(resolvedDest)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("输入目标目录路径", text: $pathInput)
+                            .font(.callout.monospaced())
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .submitLabel(.go)
+                            .onSubmit {
+                                jumpToInput()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(Color(UIColor.secondarySystemGroupedBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        Button("定位") {
+                            jumpToInput()
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color(UIColor.tertiarySystemFill))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(quickPresets, id: \.path) { preset in
+                                let active = Self.normalizePath(preset.path) == resolvedDest
+                                Button {
+                                    navigate(to: preset.path)
+                                } label: {
+                                    Text(preset.label)
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(
+                                            active
+                                            ? Color.accentColor.opacity(0.18)
+                                            : Color(UIColor.tertiarySystemFill)
+                                        )
+                                        .foregroundStyle(active ? Color.accentColor : Color.primary)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        if browseDir != "/" {
+                            Button {
+                                navigate(to: Self.parentDir(of: browseDir))
+                            } label: {
+                                Label("上级", systemImage: "arrow.up")
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color(UIColor.tertiarySystemFill))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 4) {
+                                Button {
+                                    navigate(to: "/")
+                                } label: {
+                                    Text("/")
+                                        .font(.caption.monospaced().weight(browseDir == "/" ? .semibold : .regular))
+                                        .foregroundStyle(browseDir == "/" ? Color.accentColor : .secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3)
+                                }
+                                .buttonStyle(.plain)
+
+                                ForEach(Array(breadcrumbs.enumerated()), id: \.element.path) { idx, seg in
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                    let isLast = idx == breadcrumbs.count - 1
+                                    Button {
+                                        navigate(to: seg.path)
+                                    } label: {
+                                        Text(seg.label)
+                                            .font(.caption.monospaced().weight(isLast ? .semibold : .regular))
+                                            .foregroundStyle(isLast ? Color.accentColor : .secondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 3)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(Color(UIColor.systemGroupedBackground))
+
+                Divider()
+
+                List {
+                    if loading && dirs.isEmpty {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("正在读取子目录...")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 24)
+                    } else if let errorMessage {
+                        VStack(spacing: 10) {
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .multilineTextAlignment(.center)
+                            HStack(spacing: 12) {
+                                Button("重试") {
+                                    Task { await loadSubdirs(browseDir) }
+                                }
+                                .buttonStyle(.bordered)
+                                if browseDir != "/" {
+                                    Button("回到上级") {
+                                        navigate(to: Self.parentDir(of: browseDir))
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 20)
+                    } else if dirs.isEmpty {
+                        VStack(spacing: 6) {
+                            Image(systemName: "folder")
+                                .font(.title2)
+                                .foregroundStyle(.tertiary)
+                            Text("当前目录下没有子文件夹")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Text("可直接点击下方按钮选择此目录")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 28)
+                    } else {
+                        ForEach(dirs) { entry in
+                            let blocked = isMove && Self.isInvalidMoveDest(entry.path, sources: sourcePaths)
+                            Button {
+                                guard !blocked else { return }
+                                navigate(to: entry.path)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "folder.fill")
+                                        .foregroundStyle(blocked ? Color.secondary : Color.orange)
+                                    Text(entry.name)
+                                        .font(.body.monospaced())
+                                        .foregroundStyle(blocked ? .secondary : .primary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 8)
+                                    if blocked {
+                                        Text("源目录")
+                                            .font(.caption2)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color(UIColor.tertiarySystemFill))
+                                            .foregroundStyle(.secondary)
+                                            .clipShape(Capsule())
+                                    } else {
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(blocked)
+                        }
+                    }
+                }
+                .listStyle(.insetGrouped)
+
+                Divider()
+
+                VStack(spacing: 10) {
+                    Toggle("覆盖目标目录中的同名文件", isOn: $overwrite)
+                        .font(.subheadline)
+
+                    if isDestInvalidForMove {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                            Text("不能将文件夹移动到其自身或子目录中")
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    Button {
+                        Task { await confirmSelection() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if submitting {
+                                ProgressView()
+                                    .tint(.white)
+                            }
+                            Text(
+                                submitting
+                                ? "执行中..."
+                                : (isMove ? "移动到此目录" : "复制到此目录")
+                            )
+                            .fontWeight(.semibold)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(
+                        submitting
+                        || mkdirBusy
+                        || pathInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || isDestInvalidForMove
+                    )
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(Color(UIColor.systemGroupedBackground))
+            }
+            .navigationTitle(isMove ? "移动到..." : "复制到...")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .disabled(submitting)
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        newFolderName = ""
+                        showMkdirAlert = true
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                    }
+                    .disabled(submitting || mkdirBusy)
+                }
+            }
+            .alert("在当前目录新建文件夹", isPresented: $showMkdirAlert) {
+                TextField("文件夹名称", text: $newFolderName)
+                    .textInputAutocapitalization(.never)
+                Button("创建并进入") {
+                    Task { await createSubFolder() }
+                }
+                Button("取消", role: .cancel) {}
+            }
+            .task(id: browseDir) {
+                await loadSubdirs(browseDir)
+            }
+        }
+    }
+
+    private func navigate(to target: String) {
+        let norm = Self.normalizePath(target)
+        pathInput = norm
+        if browseDir == norm {
+            Task { await loadSubdirs(norm) }
+        } else {
+            browseDir = norm
+        }
+    }
+
+    private func jumpToInput() {
+        let norm = Self.normalizePath(pathInput)
+        navigate(to: norm)
+    }
+
+    private func loadSubdirs(_ targetDir: String) async {
+        guard !session.isEmpty else { return }
+        let norm = Self.normalizePath(targetDir)
+        loadSeq += 1
+        let mySeq = loadSeq
+        loading = true
+        errorMessage = nil
+        do {
+            let res = try await store.api.listFiles(session: session, path: norm, detail: false)
+            guard mySeq == loadSeq else { return }
+            let resolved = Self.normalizePath(res.path)
+            if resolved != browseDir {
+                browseDir = resolved
+            }
+            dirs = res.entries
+                .filter(\.isDir)
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard mySeq == loadSeq, !Task.isCancelled else { return }
+            dirs = []
+            errorMessage = error.localizedDescription
+        }
+        if mySeq == loadSeq {
+            loading = false
+        }
+    }
+
+    private func createSubFolder() async {
+        let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !mkdirBusy else { return }
+        if name.contains("/") {
+            store.showToast(.warning, title: "目录名无效", detail: "目录名称不能包含 /")
+            return
+        }
+        mkdirBusy = true
+        defer { mkdirBusy = false }
+        let target = browseDir == "/" ? "/\(name)" : "\(browseDir)/\(name)"
+        do {
+            try await store.api.makeDir(session: session, path: target)
+            navigate(to: target)
+        } catch {
+            store.showToast(.error, title: "新建文件夹失败", detail: error.localizedDescription)
+        }
+    }
+
+    private func confirmSelection() async {
+        guard !submitting else { return }
+        let dest = resolvedDest
+        guard !dest.isEmpty, !isDestInvalidForMove else { return }
+        submitting = true
+        await onConfirm(dest, overwrite)
+        submitting = false
+        dismiss()
     }
 }

@@ -880,7 +880,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
             <Server className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            算力节点就绪概览（点击节点进入环境管理）
+            算力节点概览
           </div>
           <span
             className={`text-[11px] transition-colors ${

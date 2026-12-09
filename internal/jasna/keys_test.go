@@ -2,15 +2,21 @@ package jasna
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"jasna-studio/internal/colab"
 	"jasna-studio/internal/config"
 	"jasna-studio/internal/nodes"
 )
@@ -624,5 +630,307 @@ func TestManualKeyRemainingQuotaEnforcementAndScheduler(t *testing.T) {
 				t.Fatalf("expected 0-slot block reason, got %+v", c)
 			}
 		}
+	}
+}
+
+func TestNodeTaskCountDrivesKeyUsageWithoutWorkerKeyID(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	for _, id := range []string{"a", "b", "c"} {
+		if _, err := store.AddSSHNode(config.SSHNodeConfig{
+			ID: id, Name: "Node-" + strings.ToUpper(id), Host: "10.2.0." + id, User: "root", Enabled: true, MaxConcurrent: 4,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reg := nodes.NewRegistry(store, nil)
+	nowSec := time.Now().Unix()
+	for _, id := range []string{"a", "b", "c"} {
+		reg.UpdateProbeCache("ssh::"+id, nodes.ProbeSummary{Online: true, GPUNames: []string{"L4"}, GPUCount: 1, ProbedAtSec: nowSec})
+	}
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	ks := mgr.GetKeyStore()
+	k1, err := ks.Add(CreateJasnaKeyInput{Name: "Shared-Key", LicenseCode: "KEY-SHARED-9999"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Bind k1 on all 3 nodes purely on server side; worker overviews report standard Activated=true without any ActivatedKeyIDs or task KeyIDs.
+	for _, id := range []string{"a", "b", "c"} {
+		ks.SetNodeBinding(k1.ID, "ssh::"+id, "Node-"+strings.ToUpper(id), time.Now())
+	}
+
+	mgr.SeedOverviewForTest("ssh::a", &DeviceOverview{
+		Session: "ssh::a",
+		GPUs:    []GPUStatus{{Index: 0, Name: "L4"}},
+		Env:     EnvStatus{JasnaInstalled: true, Activated: true, LegacyActivated: true, WorkerReady: true, WorkerVersion: "2.7.1", RcloneInstalled: true, RcloneConfigured: true, DiskFreeGB: 100, TmuxReady: true},
+		Tasks: []TaskStatus{
+			{ID: "jasna_a1", Mode: "run", Stage: "processing", TmuxAlive: true},
+		},
+		MaxConcurrent: 4,
+	})
+	mgr.SeedOverviewForTest("ssh::b", &DeviceOverview{
+		Session: "ssh::b",
+		GPUs:    []GPUStatus{{Index: 0, Name: "L4"}},
+		Env:     EnvStatus{JasnaInstalled: true, Activated: true, LegacyActivated: true, WorkerReady: true, WorkerVersion: "2.7.1", RcloneInstalled: true, RcloneConfigured: true, DiskFreeGB: 100, TmuxReady: true},
+		Tasks: []TaskStatus{
+			{ID: "jasna_b1", Mode: "run", Stage: "encoding", TmuxAlive: true},
+			{ID: "jasna_b2", Mode: "run", Stage: "downloading", TmuxAlive: true},
+		},
+		MaxConcurrent: 4,
+	})
+	// Node c is running a trial task (should NOT occupy a license slot) and 0 run tasks.
+	mgr.SeedOverviewForTest("ssh::c", &DeviceOverview{
+		Session: "ssh::c",
+		GPUs:    []GPUStatus{{Index: 0, Name: "L4"}},
+		Env:     EnvStatus{JasnaInstalled: true, Activated: true, LegacyActivated: true, WorkerReady: true, WorkerVersion: "2.7.1", RcloneInstalled: true, RcloneConfigured: true, DiskFreeGB: 100, TmuxReady: true},
+		Tasks: []TaskStatus{
+			{ID: "jasna_c_trial", Mode: "trial", Stage: "processing", TmuxAlive: true},
+		},
+		MaxConcurrent: 4,
+	})
+
+	snap := mgr.GetKeyPoolSnapshot()
+	if len(snap.Keys) != 1 || snap.Keys[0].ActiveProcesses != 3 || snap.Keys[0].FreeProcessSlots != 0 || snap.Keys[0].ActiveDevices != 3 {
+		t.Fatalf("expected 3 active run processes (ignoring trial) and 3 active devices from server-side bindings, got %+v", snap.Keys)
+	}
+
+	ev := mgr.scheduler.EvaluateNodes(context.Background())
+	var candC *NodeScheduleCandidate
+	for i := range ev {
+		if ev[i].NodeKey == "ssh::c" {
+			candC = &ev[i]
+		}
+	}
+	if candC == nil || candC.LegacyActivated || candC.FreeSlots != 0 || !strings.Contains(candC.KeyBlockedReason, "3/3") {
+		t.Fatalf("expected ssh::c governed by bound key (LegacyActivated=false) and blocked at 3/3 parallel slots, got %+v", candC)
+	}
+
+	if _, _, subErr := mgr.resolveKeyForDirectSubmit("ssh::c", "", ""); subErr == nil {
+		t.Fatalf("expected resolveKeyForDirectSubmit on ssh::c to reject when shared key is full")
+	}
+
+	// Verify SetNodeBinding replaces previous key binding on the same node exclusively.
+	k2, err := ks.Add(CreateJasnaKeyInput{Name: "Second-Key", LicenseCode: "KEY-SECOND-8888"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks.SetNodeBinding(k2.ID, "ssh::c", "Node-C", time.Now())
+	if gotIDs := ks.KeyIDsForNode("ssh::c"); len(gotIDs) != 1 || gotIDs[0] != k2.ID {
+		t.Fatalf("expected exclusive binding [%s] on ssh::c, got %v", k2.ID, gotIDs)
+	}
+}
+
+func TestActivateDoesNotSendKeyMetadataAndRedactsSecret(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"m-s-test"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	reCmd := regexp.MustCompile(`(?m)^_cmd = json\.loads\((.+)\)$`)
+	reIn := regexp.MustCompile(`(?m)^_in = base64\.b64decode\("([^"]*)"\)$`)
+
+	var lastSubcmd string
+	var lastPayload map[string]any
+	failActivate := false
+	secretCode := "JASNA-TOPSECRET-9876"
+
+	runner := &spyRunner{
+		onRun: func(_ []string, script string) (colab.RunResult, error) {
+			if strings.Contains(script, workerReadySentinel) {
+				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
+			}
+			if mCmd := reCmd.FindStringSubmatch(script); len(mCmd) == 2 {
+				unquoted, uErr := strconv.Unquote(mCmd[1])
+				if uErr != nil {
+					unquoted = mCmd[1]
+				}
+				var cmdSlice []string
+				_ = json.Unmarshal([]byte(unquoted), &cmdSlice)
+				if len(cmdSlice) >= 2 {
+					lastSubcmd = cmdSlice[len(cmdSlice)-1]
+				}
+			}
+			if mIn := reIn.FindStringSubmatch(script); len(mIn) == 2 {
+				if raw, decErr := base64.StdEncoding.DecodeString(mIn[1]); decErr == nil {
+					var obj map[string]any
+					if json.Unmarshal(raw, &obj) == nil {
+						lastPayload = obj
+					}
+				}
+			}
+			if lastSubcmd == "activate" && failActivate {
+				return colab.RunResult{Stdout: "activation failed for key " + secretCode}, errors.New("exit status 1")
+			}
+			if lastSubcmd == "task-submit" {
+				return colab.RunResult{Stdout: submitSentinel + "{\"id\":\"jasna_12345678\",\"stage\":\"waiting\"}\n"}, nil
+			}
+			return colab.RunResult{Stdout: "Jasna activated OK: " + secretCode}, nil
+		},
+	}
+
+	mgr := NewManager(runner, store, nil, nil)
+	defer mgr.Shutdown()
+
+	ks := mgr.GetKeyStore()
+	rec, err := ks.Add(CreateJasnaKeyInput{Name: "Secret-Key", LicenseCode: secretCode})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	actRes, err := mgr.ActivateOnlineWithOptions(context.Background(), "default::g4", ActivateNodeRequest{KeyID: rec.ID})
+	if err != nil {
+		t.Fatalf("ActivateOnlineWithOptions failed: %v", err)
+	}
+	if lastSubcmd != "activate" {
+		t.Fatalf("expected activate subcommand, got %q", lastSubcmd)
+	}
+	if _, hasKeyID := lastPayload["key_id"]; hasKeyID {
+		t.Fatalf("activate payload must NOT send key_id to node: %+v", lastPayload)
+	}
+	if _, hasFP := lastPayload["code_fingerprint"]; hasFP {
+		t.Fatalf("activate payload must NOT send code_fingerprint to node: %+v", lastPayload)
+	}
+	if gotCode, _ := lastPayload["license_code"].(string); gotCode != secretCode {
+		t.Fatalf("expected license_code in activate payload")
+	}
+	if strings.Contains(actRes.Output, secretCode) {
+		t.Fatalf("expected secretCode redacted from activation output, got %q", actRes.Output)
+	}
+
+	// Error output containing plaintext key must also be redacted.
+	failActivate = true
+	_, failErr := mgr.ActivateOnlineWithOptions(context.Background(), "default::g4", ActivateNodeRequest{KeyID: rec.ID})
+	if failErr == nil || strings.Contains(failErr.Error(), secretCode) {
+		t.Fatalf("expected redacted error on failed activation, got %v", failErr)
+	}
+
+	// Verify SubmitTask does not embed key_id or key_name in worker task manifest.
+	failActivate = false
+	mgr.SeedOverviewForTest("default::g4", &DeviceOverview{
+		Session: "default::g4",
+		Env:     EnvStatus{JasnaInstalled: true, Activated: true, LegacyActivated: true, WorkerReady: true, TmuxReady: true},
+	})
+	if _, subErr := mgr.SubmitTask(context.Background(), "default::g4", SubmitTaskRequest{
+		Mode:        "run",
+		InputSource: "remote",
+		InputPath:   "/content/demo.mp4",
+		Model:       "ltx-undistilled",
+	}); subErr != nil {
+		t.Fatalf("SubmitTask failed: %v", subErr)
+	}
+	if lastSubcmd != "task-submit" {
+		t.Fatalf("expected task-submit subcommand, got %q", lastSubcmd)
+	}
+	manifestMap, ok := lastPayload["manifest"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected manifest object in task-submit payload, got %+v", lastPayload)
+	}
+	if _, hasKeyID := manifestMap["key_id"]; hasKeyID {
+		t.Fatalf("worker submit manifest must NOT contain key_id: %+v", manifestMap)
+	}
+	if _, hasKeyName := manifestMap["key_name"]; hasKeyName {
+		t.Fatalf("worker submit manifest must NOT contain key_name: %+v", manifestMap)
+	}
+}
+
+func TestColabReleaseAutoCleansKeyBindings(t *testing.T) {
+	tmp := t.TempDir()
+	sessFile := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessFile, []byte(`{"g4":{"name":"g4","endpoint":"m-s-g4"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{
+		SessionConfigPath: sessFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.AddSSHNode(config.SSHNodeConfig{
+		ID: "n1", Name: "SSH-N1", Host: "10.3.0.1", User: "root", Enabled: true, MaxConcurrent: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	var sseCount atomic.Int32
+	mgr.SetKeysChangeHook(func(_ JasnaKeysSnapshot) {
+		sseCount.Add(1)
+	})
+
+	ks := mgr.GetKeyStore()
+	k1, err := ks.Add(CreateJasnaKeyInput{Name: "Colab-Clean-Key", LicenseCode: "KEY-CLEAN-1234"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Explicit Colab release via InvalidateSession cleans Colab binding & cooldown, preserves SSH binding.
+	ks.SetNodeBinding(k1.ID, "default::g4", "g4", time.Now())
+	ks.SetNodeBinding(k1.ID, "ssh::n1", "SSH-N1", time.Now())
+	mgr.scheduler.recordKeyNodeCooldown(k1.ID, "default::g4", time.Now().Add(-1*time.Minute), "模拟冷却")
+
+	mgr.InvalidateSession("default::g4")
+
+	if gotColab := ks.KeyIDsForNode("default::g4"); len(gotColab) != 0 {
+		t.Fatalf("expected default::g4 key binding cleaned on InvalidateSession, got %v", gotColab)
+	}
+	if gotSSH := ks.KeyIDsForNode("ssh::n1"); len(gotSSH) != 1 || gotSSH[0] != k1.ID {
+		t.Fatalf("expected ssh::n1 key binding preserved, got %v", gotSSH)
+	}
+	for _, b := range ks.ListBindings() {
+		if canonicalSessionKey(b.NodeKey) == "default::g4" {
+			t.Fatalf("expected all persisted binding/cooldown rows removed for default::g4, got %+v", b)
+		}
+	}
+	if sseCount.Load() == 0 {
+		t.Fatalf("expected SSE keys change hook to fire on Colab key cleanup")
+	}
+
+	// 2. Unreadable/corrupted sessions.json must NOT spuriously wipe Colab bindings during pollOnlineSessions.
+	ks.SetNodeBinding(k1.ID, "default::g4", "g4", time.Now())
+	if err := os.WriteFile(sessFile, []byte(`{broken`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr.pollOnlineSessions()
+	if gotColab := ks.KeyIDsForNode("default::g4"); len(gotColab) != 1 {
+		t.Fatalf("expected default::g4 binding preserved when sessions.json is unreadable, got %v", gotColab)
+	}
+
+	// 3. External Colab reclaim (clean empty sessions.json even with no cached overview) auto-cleans Colab binding.
+	if err := os.WriteFile(sessFile, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beforeSSE := sseCount.Load()
+	mgr.pollOnlineSessions()
+	if gotColab := ks.KeyIDsForNode("default::g4"); len(gotColab) != 0 {
+		t.Fatalf("expected default::g4 binding auto-cleaned after pollOnlineSessions sees empty sessions.json, got %v", gotColab)
+	}
+	if sseCount.Load() <= beforeSSE {
+		t.Fatalf("expected SSE hook to fire after pollOnlineSessions pruned Colab key binding")
+	}
+	if gotSSH := ks.KeyIDsForNode("ssh::n1"); len(gotSSH) != 1 {
+		t.Fatalf("expected ssh::n1 binding still preserved after Colab reclaim, got %v", gotSSH)
 	}
 }

@@ -602,10 +602,26 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		cand.JasnaInstalled = ov.Env.JasnaInstalled
 		cand.JasnaVersion = ov.Env.JasnaVersion
 		cand.Activated = ov.Env.Activated
-		if len(ov.Env.ActivatedKeyIDs) > 0 {
-			cand.ActivatedKeyIDs = append([]string(nil), ov.Env.ActivatedKeyIDs...)
-			cand.ActivatedKeyNames = make([]string, 0, len(ov.Env.ActivatedKeyIDs))
+		mergedKeySet := make(map[string]struct{})
+		for _, kid := range s.mgr.boundKeyIDsForNode(nkKey) {
+			mergedKeySet[kid] = struct{}{}
+		}
+		if ov.Env.Activated {
 			for _, kid := range ov.Env.ActivatedKeyIDs {
+				if trimmed := strings.TrimSpace(kid); trimmed != "" {
+					mergedKeySet[trimmed] = struct{}{}
+				}
+			}
+		}
+		if len(mergedKeySet) > 0 {
+			mergedKeys := make([]string, 0, len(mergedKeySet))
+			for kid := range mergedKeySet {
+				mergedKeys = append(mergedKeys, kid)
+			}
+			sort.Strings(mergedKeys)
+			cand.ActivatedKeyIDs = mergedKeys
+			cand.ActivatedKeyNames = make([]string, 0, len(mergedKeys))
+			for _, kid := range mergedKeys {
 				kname := s.mgr.lookupKeyName(kid)
 				if kname == "" {
 					kname = kid
@@ -613,10 +629,7 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 				cand.ActivatedKeyNames = append(cand.ActivatedKeyNames, kname)
 			}
 		}
-		cand.LegacyActivated = ov.Env.LegacyActivated
-		if ov.Env.Activated && !ov.Env.LegacyActivated && len(ov.Env.ActivatedKeyIDs) == 0 {
-			cand.LegacyActivated = true
-		}
+		cand.LegacyActivated = ov.Env.Activated && len(cand.ActivatedKeyIDs) == 0
 		cand.WorkerVersion = ov.Env.WorkerVersion
 		cand.DeployBusy = cand.DeployBusy || ov.Env.InstallLocked
 		if ov.Env.InstallLocked && cand.DeployStage == "" {
@@ -3209,6 +3222,28 @@ func (s *Scheduler) snapshotKeyRuntimeState() schedulerKeyRuntimeSnapshot {
 	}
 }
 
+func (s *Scheduler) clearKeyNodeCooldownForNode(nodeKey string) bool {
+	canon := canonicalSessionKey(nodeKey)
+	if canon == "" {
+		canon = strings.TrimSpace(nodeKey)
+	}
+	if canon == "" && strings.TrimSpace(nodeKey) == "" {
+		return false
+	}
+	removed := false
+	s.mu.Lock()
+	for bk := range s.keyNodeCooldown {
+		if _, nk, ok := strings.Cut(bk, "|"); ok {
+			if nk == canon || nk == nodeKey || canonicalSessionKey(nk) == canon {
+				delete(s.keyNodeCooldown, bk)
+				removed = true
+			}
+		}
+	}
+	s.mu.Unlock()
+	return removed
+}
+
 func (s *Scheduler) recordKeyNodeCooldown(keyID, nodeKey string, jasnaStart time.Time, reason string) {
 	kid := strings.TrimSpace(keyID)
 	if kid == "" || kid == "legacy" {
@@ -3305,6 +3340,8 @@ func (s *Scheduler) buildGlobalKeyRuntimeUsage(
 	}
 
 	// Apply persisted bindings & cooldown leases
+	boundKeyByNode := make(map[string]string)
+	boundAtByNode := make(map[string]string)
 	for _, b := range ks.ListBindings() {
 		st := res[b.KeyID]
 		if st == nil {
@@ -3313,6 +3350,12 @@ func (s *Scheduler) buildGlobalKeyRuntimeUsage(
 		nk := inFlightKey(b.NodeKey)
 		if nk == "" {
 			continue
+		}
+		if b.ActivatedAt != "" {
+			if prevAt, has := boundAtByNode[nk]; !has || b.ActivatedAt > prevAt {
+				boundKeyByNode[nk] = b.KeyID
+				boundAtByNode[nk] = b.ActivatedAt
+			}
 		}
 		if until, ok := parseTaskTimestamp(b.CooldownUntil); ok && until.After(now) {
 			st.ActiveDevices[nk] = struct{}{}
@@ -3390,6 +3433,15 @@ func (s *Scheduler) buildGlobalKeyRuntimeUsage(
 		ov := s.mgr.cachedOverviewClone(nodeKey)
 		activeRemoteIDs := make(map[string]struct{})
 		activePoolIDs := make(map[string]struct{})
+		nodeBoundKey := boundKeyByNode[nk]
+		if nodeBoundKey == "" && ov != nil && len(ov.Env.ActivatedKeyIDs) == 1 && res[ov.Env.ActivatedKeyIDs[0]] != nil {
+			nodeBoundKey = ov.Env.ActivatedKeyIDs[0]
+		}
+		if online && nodeBoundKey != "" {
+			if st := res[nodeBoundKey]; st != nil {
+				st.ActiveDevices[nk] = struct{}{}
+			}
+		}
 
 		if ov != nil {
 			if online {
@@ -3409,14 +3461,17 @@ func (s *Scheduler) buildGlobalKeyRuntimeUsage(
 						activePoolIDs[rt.PoolTaskID] = struct{}{}
 					}
 				}
+				if strings.EqualFold(strings.TrimSpace(rt.Mode), "trial") {
+					continue
+				}
 				kid := strings.TrimSpace(rt.KeyID)
-				if kid == "" || strings.EqualFold(strings.TrimSpace(rt.Mode), "trial") {
+				if kid == "" || res[kid] == nil {
+					kid = nodeBoundKey
+				}
+				if kid == "" {
 					continue
 				}
 				st := res[kid]
-				if st == nil {
-					continue
-				}
 				if isRemoteTaskOccupyingComputeSlot(rt) {
 					st.ActiveProcs++
 					st.ProcsByNode[nk]++
@@ -3444,7 +3499,11 @@ func (s *Scheduler) buildGlobalKeyRuntimeUsage(
 			if (mt.RemoteTaskID != "" && seenRem) || seenPool {
 				continue
 			}
-			if kid := strings.TrimSpace(mt.AssignedKeyID); kid != "" {
+			kid := strings.TrimSpace(mt.AssignedKeyID)
+			if kid == "" || res[kid] == nil {
+				kid = nodeBoundKey
+			}
+			if kid != "" {
 				if st := res[kid]; st != nil {
 					st.ActiveProcs++
 					st.ProcsByNode[nk]++
@@ -3908,6 +3967,12 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 	}
 	s.mu.Unlock()
 	s.clearNodeLicenseCooldown(nodeKey)
+	if colabReclaimed || isColabNodeKey(nodeKey) {
+		s.clearKeyNodeCooldownForNode(nodeKey)
+		if s.mgr != nil {
+			s.mgr.CleanupReleasedColabKeyBindings(nodeKey)
+		}
+	}
 
 	if s.poolStore == nil {
 		return false

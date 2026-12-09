@@ -662,6 +662,9 @@ func (s *JasnaKeyStore) ListBindings() []KeyNodeBinding {
 func (s *JasnaKeyStore) RecordActivation(keyID, nodeKey, nodeName string, now time.Time) {
 	keyID = strings.TrimSpace(keyID)
 	canonNode := canonicalSessionKey(nodeKey)
+	if canonNode == "" {
+		canonNode = strings.TrimSpace(nodeKey)
+	}
 	if keyID == "" || canonNode == "" {
 		return
 	}
@@ -687,6 +690,105 @@ func (s *JasnaKeyStore) RecordActivation(keyID, nodeKey, nodeName string, now ti
 	b.ActivatedAt = nowISO
 	s.bindings[bk] = b
 	_ = s.persistLocked()
+}
+
+// SetNodeBinding records exclusive activation of keyID on nodeKey (clearing any prior different key binding on that node).
+func (s *JasnaKeyStore) SetNodeBinding(keyID, nodeKey, nodeName string, now time.Time) {
+	keyID = strings.TrimSpace(keyID)
+	canonNode := canonicalSessionKey(nodeKey)
+	if canonNode == "" {
+		canonNode = strings.TrimSpace(nodeKey)
+	}
+	if keyID == "" || canonNode == "" {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowISO := now.UTC().Format(time.RFC3339)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.keys[keyID]
+	if !ok {
+		return
+	}
+	for bk, b := range s.bindings {
+		if b.KeyID == keyID {
+			continue
+		}
+		if b.NodeKey == canonNode || canonicalSessionKey(b.NodeKey) == canonNode {
+			delete(s.bindings, bk)
+		}
+	}
+	rec.LastUsedAt = nowISO
+	s.keys[keyID] = rec
+	bk := keyBindingMapKey(keyID, canonNode)
+	b := s.bindings[bk]
+	b.KeyID = keyID
+	b.NodeKey = canonNode
+	if strings.TrimSpace(nodeName) != "" {
+		b.NodeName = strings.TrimSpace(nodeName)
+	}
+	b.ActivatedAt = nowISO
+	s.bindings[bk] = b
+	_ = s.persistLocked()
+}
+
+// RemoveBindingsForNode removes every key binding and cooldown entry associated with nodeKey.
+func (s *JasnaKeyStore) RemoveBindingsForNode(nodeKey string) int {
+	canonNode := canonicalSessionKey(nodeKey)
+	if canonNode == "" {
+		canonNode = strings.TrimSpace(nodeKey)
+	}
+	if canonNode == "" {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removed := 0
+	for bk, b := range s.bindings {
+		if b.NodeKey == canonNode || canonicalSessionKey(b.NodeKey) == canonNode || strings.TrimSpace(b.NodeKey) == strings.TrimSpace(nodeKey) {
+			delete(s.bindings, bk)
+			removed++
+		}
+	}
+	if removed > 0 {
+		_ = s.persistLocked()
+	}
+	return removed
+}
+
+// KeyIDsForNode returns sorted active key IDs bound to nodeKey in server-side storage.
+func (s *JasnaKeyStore) KeyIDsForNode(nodeKey string) []string {
+	canonNode := canonicalSessionKey(nodeKey)
+	if canonNode == "" {
+		canonNode = strings.TrimSpace(nodeKey)
+	}
+	if canonNode == "" {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	seen := make(map[string]struct{})
+	var ids []string
+	for _, b := range s.bindings {
+		if b.ActivatedAt == "" {
+			continue
+		}
+		if b.NodeKey != canonNode && canonicalSessionKey(b.NodeKey) != canonNode {
+			continue
+		}
+		if _, exists := s.keys[b.KeyID]; !exists {
+			continue
+		}
+		if _, dup := seen[b.KeyID]; dup {
+			continue
+		}
+		seen[b.KeyID] = struct{}{}
+		ids = append(ids, b.KeyID)
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // RemoveBinding removes an active node binding for keyID (preserving cooldown until expired if still active).

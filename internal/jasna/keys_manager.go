@@ -118,6 +118,84 @@ func (m *Manager) lookupKeyName(keyID string) string {
 	return ""
 }
 
+func (m *Manager) boundKeyIDsForNode(nodeKey string) []string {
+	ks := m.GetKeyStore()
+	if ks == nil {
+		return nil
+	}
+	return ks.KeyIDsForNode(nodeKey)
+}
+
+func redactSecretFromOutput(out, secret string) string {
+	if out == "" {
+		return ""
+	}
+	masked := MaskLicenseCode(secret)
+	if masked == "" {
+		masked = "***"
+	}
+	trimmed := strings.TrimSpace(secret)
+	res := out
+	if secret != "" {
+		res = strings.ReplaceAll(res, secret, masked)
+	}
+	if trimmed != "" && trimmed != secret {
+		res = strings.ReplaceAll(res, trimmed, masked)
+	}
+	return res
+}
+
+// CleanupReleasedColabKeyBindings removes all server-side key bindings, in-flight reservations,
+// and key-node cooldowns for a released or reclaimed Colab device, returning true if anything was cleared.
+func (m *Manager) CleanupReleasedColabKeyBindings(session string) bool {
+	if m == nil || !isColabNodeKey(session) {
+		return false
+	}
+	canon := canonicalSessionKey(session)
+	if canon == "" {
+		canon = strings.TrimSpace(session)
+	}
+	if canon == "" {
+		return false
+	}
+
+	removedInFlight := false
+	m.keyAllocMu.Lock()
+	for kid, devMap := range m.keyInFlightDevices {
+		if devMap == nil {
+			continue
+		}
+		if _, ok := devMap[canon]; ok {
+			delete(devMap, canon)
+			removedInFlight = true
+		}
+		if _, ok := devMap[session]; ok {
+			delete(devMap, session)
+			removedInFlight = true
+		}
+		if len(devMap) == 0 {
+			delete(m.keyInFlightDevices, kid)
+		}
+	}
+	m.keyAllocMu.Unlock()
+
+	removedCD := false
+	if m.scheduler != nil {
+		removedCD = m.scheduler.clearKeyNodeCooldownForNode(canon)
+	}
+
+	removedBindings := 0
+	if ks := m.GetKeyStore(); ks != nil {
+		removedBindings = ks.RemoveBindingsForNode(canon)
+	}
+
+	if removedInFlight || removedCD || removedBindings > 0 {
+		m.EmitKeysSnapshot()
+		return true
+	}
+	return false
+}
+
 func (m *Manager) sessionDisplayNameMap() (names map[string]string, onlineMap map[string]bool) {
 	names = make(map[string]string)
 	onlineMap = make(map[string]bool)
@@ -305,10 +383,19 @@ func (m *Manager) ActivateOnlineWithOptions(ctx context.Context, session string,
 			"license_code": rawCode,
 		}
 		res, err := m.execWorker(ctx, session, []string{"activate"}, payload, 120)
-		out := strings.TrimSpace(res.Stdout)
+		out := redactSecretFromOutput(strings.TrimSpace(res.Stdout), rawCode)
 		if err != nil {
-			cleanErr := formatActivateWorkerError(err, out)
+			cleanErr := redactSecretFromOutput(formatActivateWorkerError(err, out), rawCode)
 			return &ActivateNodeResult{OK: false, Output: out}, errors.New(cleanErr)
+		}
+		var boundRec *JasnaKeyRecord
+		if ks != nil {
+			if existing, ok := ks.FindByFingerprint(ComputeKeyFingerprint(rawCode)); ok {
+				ks.SetNodeBinding(existing.ID, canonSession, nodeName, time.Now())
+				boundRec = &existing
+			} else {
+				ks.RemoveBindingsForNode(canonSession)
+			}
 		}
 		m.mu.Lock()
 		delete(m.envCompatCache, session)
@@ -316,15 +403,22 @@ func (m *Manager) ActivateOnlineWithOptions(ctx context.Context, session string,
 		m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
 			env.Activated = true
 			env.LegacyActivated = true
+			env.ActivatedKeyIDs = nil
 		})
+		m.EmitKeysSnapshot()
 		if m.scheduler != nil {
 			m.scheduler.Nudge()
 		}
-		return &ActivateNodeResult{
+		result := &ActivateNodeResult{
 			OK:         true,
 			Output:     out,
 			MaskedCode: MaskLicenseCode(rawCode),
-		}, nil
+		}
+		if boundRec != nil {
+			result.KeyID = boundRec.ID
+			result.KeyName = boundRec.Name
+		}
+		return result, nil
 	}
 
 	if ks == nil {
@@ -396,20 +490,14 @@ func (m *Manager) ActivateOnlineWithOptions(ctx context.Context, session string,
 		m.EmitKeysSnapshot()
 	}()
 
-	if upErr := m.ensureMultiKeyWorkerReady(ctx, session); upErr != nil {
-		return nil, upErr
-	}
-
 	payload := map[string]string{
-		"jasna_root":       cfg.JasnaRoot,
-		"key_id":           chosenRec.ID,
-		"license_code":     chosenRec.LicenseCode,
-		"code_fingerprint": chosenRec.CodeFingerprint,
+		"jasna_root":   cfg.JasnaRoot,
+		"license_code": chosenRec.LicenseCode,
 	}
 	res, err := m.execWorker(ctx, session, []string{"activate"}, payload, 120)
-	out := strings.TrimSpace(res.Stdout)
+	out := redactSecretFromOutput(strings.TrimSpace(res.Stdout), chosenRec.LicenseCode)
 	if err != nil {
-		cleanErr := formatActivateWorkerError(err, out)
+		cleanErr := redactSecretFromOutput(formatActivateWorkerError(err, out), chosenRec.LicenseCode)
 		return &ActivateNodeResult{
 			OK:      false,
 			Output:  out,
@@ -418,23 +506,14 @@ func (m *Manager) ActivateOnlineWithOptions(ctx context.Context, session string,
 		}, errors.New(cleanErr)
 	}
 
-	ks.RecordActivation(chosenRec.ID, canonSession, nodeName, time.Now())
+	ks.SetNodeBinding(chosenRec.ID, canonSession, nodeName, time.Now())
 	m.mu.Lock()
 	delete(m.envCompatCache, session)
 	m.mu.Unlock()
 	m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
 		env.Activated = true
-		found := false
-		for _, id := range env.ActivatedKeyIDs {
-			if id == chosenRec.ID {
-				found = true
-				break
-			}
-		}
-		if !found {
-			env.ActivatedKeyIDs = append(env.ActivatedKeyIDs, chosenRec.ID)
-			sort.Strings(env.ActivatedKeyIDs)
-		}
+		env.LegacyActivated = true
+		env.ActivatedKeyIDs = nil
 	})
 	if m.scheduler != nil {
 		m.scheduler.Nudge()
@@ -484,23 +563,51 @@ func (m *Manager) buildKeyPoolSnapshotWithInFlight(now time.Time, inFlightAct ma
 	}
 
 	bindingByKeyNode := make(map[string]KeyNodeBinding, len(persistedBindings))
+	boundKeyByNode := make(map[string]string)
+	boundAtByNode := make(map[string]string)
+	keyExists := make(map[string]bool, len(records))
+	for _, rec := range records {
+		keyExists[rec.ID] = true
+	}
 	for _, b := range persistedBindings {
 		bindingByKeyNode[keyBindingMapKey(b.KeyID, b.NodeKey)] = b
+		if b.ActivatedAt != "" && keyExists[b.KeyID] {
+			canon := canonicalSessionKey(b.NodeKey)
+			if canon == "" {
+				canon = b.NodeKey
+			}
+			if prevAt, has := boundAtByNode[canon]; !has || b.ActivatedAt > prevAt {
+				boundKeyByNode[canon] = b.KeyID
+				boundAtByNode[canon] = b.ActivatedAt
+			}
+		}
 	}
 
 	activeProcsByKeyNode := make(map[string]int)
 	activeKeySetByNode := make(map[string]map[string]struct{})
 	taskCooldownByKeyNode := make(map[string]time.Time)
+	activeRemoteGlobal := make(map[string]struct{})
+	activePoolGlobal := make(map[string]struct{})
 
 	for canonNode, ov := range overviews {
 		if ov == nil {
 			continue
 		}
+		nodeBoundKey := boundKeyByNode[canonNode]
+		if nodeBoundKey == "" && len(ov.Env.ActivatedKeyIDs) == 1 && keyExists[ov.Env.ActivatedKeyIDs[0]] {
+			nodeBoundKey = ov.Env.ActivatedKeyIDs[0]
+		}
 		isOnline := onlineMap[canonNode]
-		if !isOnline && len(ov.Env.ActivatedKeyIDs) > 0 && len(namesMap) == 0 {
+		if !isOnline && (len(ov.Env.ActivatedKeyIDs) > 0 || nodeBoundKey != "") && len(namesMap) == 0 {
 			isOnline = true
 		}
 		if isOnline {
+			if nodeBoundKey != "" {
+				if activeKeySetByNode[canonNode] == nil {
+					activeKeySetByNode[canonNode] = make(map[string]struct{})
+				}
+				activeKeySetByNode[canonNode][nodeBoundKey] = struct{}{}
+			}
 			for _, kid := range ov.Env.ActivatedKeyIDs {
 				if activeKeySetByNode[canonNode] == nil {
 					activeKeySetByNode[canonNode] = make(map[string]struct{})
@@ -509,8 +616,23 @@ func (m *Manager) buildKeyPoolSnapshotWithInFlight(now time.Time, inFlightAct ma
 			}
 		}
 		for _, rt := range ov.Tasks {
+			if rt.LocalOnly {
+				continue
+			}
+			if isRemoteTaskActive(rt) {
+				activeRemoteGlobal[rt.ID] = struct{}{}
+				if rt.PoolTaskID != "" {
+					activePoolGlobal[rt.PoolTaskID] = struct{}{}
+				}
+			}
+			if strings.EqualFold(strings.TrimSpace(rt.Mode), "trial") {
+				continue
+			}
 			kid := strings.TrimSpace(rt.KeyID)
-			if kid == "" || rt.LocalOnly || strings.EqualFold(strings.TrimSpace(rt.Mode), "trial") {
+			if kid == "" || !keyExists[kid] {
+				kid = nodeBoundKey
+			}
+			if kid == "" {
 				continue
 			}
 			if isRemoteTaskOccupyingComputeSlot(rt) {
@@ -525,6 +647,35 @@ func (m *Manager) buildKeyPoolSnapshotWithInFlight(now time.Time, inFlightAct ma
 						}
 					}
 				}
+			}
+		}
+	}
+
+	if m.scheduler != nil && m.scheduler.poolStore != nil {
+		for _, mt := range m.scheduler.poolStore.ActiveTasks() {
+			if mt.State == StateDispatching || strings.EqualFold(strings.TrimSpace(mt.Spec.Mode), "trial") || isManagedTaskUploadOnly(mt) {
+				continue
+			}
+			_, seenRem := activeRemoteGlobal[mt.RemoteTaskID]
+			_, seenPool := activePoolGlobal[mt.ID]
+			if (mt.RemoteTaskID != "" && seenRem) || seenPool {
+				continue
+			}
+			canonNode := canonicalSessionKey(mt.AssignedNode)
+			if canonNode == "" {
+				continue
+			}
+			kid := strings.TrimSpace(mt.AssignedKeyID)
+			if kid == "" || !keyExists[kid] {
+				kid = boundKeyByNode[canonNode]
+				if kid == "" {
+					if ov := overviews[canonNode]; ov != nil && len(ov.Env.ActivatedKeyIDs) == 1 && keyExists[ov.Env.ActivatedKeyIDs[0]] {
+						kid = ov.Env.ActivatedKeyIDs[0]
+					}
+				}
+			}
+			if kid != "" {
+				activeProcsByKeyNode[keyBindingMapKey(kid, canonNode)]++
 			}
 		}
 	}
@@ -733,11 +884,8 @@ func formatActivateWorkerError(err error, out string) string {
 	return cleanErr
 }
 
-// DeactivateNodeKey removes an activated Jasna key directory from a compute node and clears its active binding.
+// DeactivateNodeKey removes standard Jasna online activation from a compute node and clears its server-side binding.
 func (m *Manager) DeactivateNodeKey(ctx context.Context, session, keyID string) error {
-	if err := m.requireOnlineSession(session); err != nil {
-		return err
-	}
 	kid := strings.TrimSpace(keyID)
 	if kid == "" {
 		return errors.New("key_id 不能为空")
@@ -746,54 +894,61 @@ func (m *Manager) DeactivateNodeKey(ctx context.Context, session, keyID string) 
 		return fmt.Errorf("无效的 Key ID: %q", kid)
 	}
 
-	m.mu.Lock()
-	ce, hasOv := m.overviewCache[session]
-	m.mu.Unlock()
-	if hasOv && ce.data != nil {
-		for _, rt := range ce.data.Tasks {
-			if !isRemoteTaskOccupyingComputeSlot(rt) {
-				continue
+	online := m.requireOnlineSession(session) == nil
+	ks := m.GetKeyStore()
+	if online {
+		m.mu.Lock()
+		ce, hasOv := m.overviewCache[session]
+		m.mu.Unlock()
+		if hasOv && ce.data != nil {
+			var boundSingle string
+			if ks != nil {
+				if bound := ks.KeyIDsForNode(session); len(bound) == 1 {
+					boundSingle = bound[0]
+				}
 			}
-			rtKey := strings.TrimSpace(rt.KeyID)
-			if rtKey == "" {
-				rtKey = "legacy"
+			for _, rt := range ce.data.Tasks {
+				if !isRemoteTaskOccupyingComputeSlot(rt) || strings.EqualFold(strings.TrimSpace(rt.Mode), "trial") {
+					continue
+				}
+				rtKey := strings.TrimSpace(rt.KeyID)
+				if rtKey == "" {
+					if boundSingle != "" {
+						rtKey = boundSingle
+					} else {
+						rtKey = "legacy"
+					}
+				}
+				if rtKey == kid || kid == "legacy" {
+					return errors.New("该 Key 当前仍有运行中的 Jasna 任务，请先等待任务完成或取消后再解绑")
+				}
 			}
-			if rtKey == kid {
-				return errors.New("该 Key 当前仍有运行中的 Jasna 任务，请先等待任务完成或取消后再解绑")
-			}
+		}
+
+		cfg := m.sessionJasnaConfig(session)
+		if _, err := m.execWorker(ctx, session, []string{"deactivate-key"}, map[string]string{
+			"jasna_root": cfg.JasnaRoot,
+			"key_id":     "legacy",
+		}, 30); err != nil {
+			return err
 		}
 	}
 
-	if err := m.ensureMultiKeyWorkerReady(ctx, session); err != nil {
-		return err
-	}
-	cfg := m.sessionJasnaConfig(session)
-	if _, err := m.execWorker(ctx, session, []string{"deactivate-key"}, map[string]string{
-		"jasna_root": cfg.JasnaRoot,
-		"key_id":     kid,
-	}, 30); err != nil {
-		return err
-	}
-
-	if ks := m.GetKeyStore(); ks != nil && kid != "legacy" {
-		ks.RemoveBinding(kid, session, time.Now())
+	if ks != nil {
+		if kid != "legacy" {
+			ks.RemoveBinding(kid, session, time.Now())
+		}
+		if !online {
+			ks.RemoveBindingsForNode(session)
+		}
 	}
 	m.mu.Lock()
 	delete(m.envCompatCache, session)
 	m.mu.Unlock()
 	m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
-		if kid == "legacy" {
-			env.LegacyActivated = false
-		} else {
-			filtered := make([]string, 0, len(env.ActivatedKeyIDs))
-			for _, id := range env.ActivatedKeyIDs {
-				if id != kid {
-					filtered = append(filtered, id)
-				}
-			}
-			env.ActivatedKeyIDs = filtered
-		}
-		env.Activated = env.LegacyActivated || len(env.ActivatedKeyIDs) > 0
+		env.LegacyActivated = false
+		env.ActivatedKeyIDs = nil
+		env.Activated = false
 	})
 	m.EmitKeysSnapshot()
 	if m.scheduler != nil {
@@ -1094,14 +1249,18 @@ func (m *Manager) resolveKeyForDirectSubmit(session, requestedKeyID, requestedKe
 		return kid, kname, nil
 	}
 
-	// No explicit key specified: inspect cached overview for legacy or activated managed keys.
+	// No explicit key specified: inspect server-side node key bindings first, then fall back to overview keys.
+	var boundIDs []string
+	if ks != nil {
+		boundIDs = ks.KeyIDsForNode(session)
+	}
 	m.mu.Lock()
 	ce, hasOv := m.overviewCache[session]
 	m.mu.Unlock()
-	if !hasOv || ce.data == nil {
-		return "", "", nil
+	if len(boundIDs) == 0 && hasOv && ce.data != nil {
+		boundIDs = ce.data.Env.ActivatedKeyIDs
 	}
-	if ce.data.Env.LegacyActivated || len(ce.data.Env.ActivatedKeyIDs) == 0 {
+	if len(boundIDs) == 0 {
 		return "", "", nil
 	}
 
@@ -1112,7 +1271,7 @@ func (m *Manager) resolveKeyForDirectSubmit(session, requestedKeyID, requestedKe
 	}
 
 	var best *JasnaKeyStatus
-	for _, activatedID := range ce.data.Env.ActivatedKeyIDs {
+	for _, activatedID := range boundIDs {
 		st, ok := statusByID[activatedID]
 		if !ok || !st.Enabled || st.FreeProcessSlots <= 0 {
 			continue
@@ -1123,7 +1282,7 @@ func (m *Manager) resolveKeyForDirectSubmit(session, requestedKeyID, requestedKe
 		}
 	}
 	if best == nil {
-		return "", "", errors.New("当前节点绑定的 Jasna Key 可用进程名额已用尽，请等待任务完成、提高 Key 剩余配额或为节点绑定更多 Key")
+		return "", "", errors.New("当前节点绑定的 Jasna Key 可用进程名额已用尽，请等待任务完成、提高 Key 剩余配额或更换可用 Key")
 	}
 	return best.ID, best.Name, nil
 }

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -134,57 +136,66 @@ func TestCmdActivateWithKeyAndDeactivateKey(t *testing.T) {
 		"license_code":     secretCode,
 		"code_fingerprint": "deadbeef12345678",
 	}, cmdActivate); err != nil {
-		t.Fatalf("cmdActivate with key_id failed: %v", err)
+		t.Fatalf("cmdActivate failed: %v", err)
 	}
-	if gotKeyID != "jkey_01" || len(gotArgs) != 3 || gotArgs[2] != secretCode {
-		t.Fatalf("unexpected key activation call: key=%q args=%v", gotKeyID, gotArgs)
-	}
-
-	keyDir := resolveJasnaKeyConfigDir(jasnaRoot, "jkey_01")
-	metaPath := filepath.Join(keyDir, ".jasna-key-meta.json")
-	metaRaw, err := os.ReadFile(metaPath)
-	if err != nil {
-		t.Fatalf("expected .jasna-key-meta.json at %s: %v", metaPath, err)
-	}
-	if strings.Contains(string(metaRaw), secretCode) {
-		t.Fatalf("plaintext license code must NEVER be stored in .jasna-key-meta.json")
-	}
-	if !strings.Contains(string(metaRaw), "deadbeef12345678") {
-		t.Fatalf("expected code_fingerprint in meta, got %s", string(metaRaw))
+	if gotKeyID != "" || len(gotArgs) != 3 || gotArgs[2] != secretCode {
+		t.Fatalf("unexpected key activation call (must use standard config-online with empty keyID): key=%q args=%v", gotKeyID, gotArgs)
 	}
 
-	ids := listLocalJasnaKeyIDs(jasnaRoot)
-	if len(ids) != 1 || ids[0] != "jkey_01" {
-		t.Fatalf("listLocalJasnaKeyIDs = %v, want [jkey_01]", ids)
+	// Verify NO keys/<key_id> directory, NO .jasna-key-meta.json, and NO plaintext license code saved anywhere under tmp.
+	keyDir := filepath.Join(filepath.Dir(jasnaOnlineConfigDirOverride), "keys", "jkey_01")
+	if dirExists(keyDir) {
+		t.Fatalf("managed key directory %s must NEVER be created on remote node", keyDir)
+	}
+	_ = filepath.WalkDir(tmp, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		if d.Name() == ".jasna-key-meta.json" {
+			t.Fatalf(".jasna-key-meta.json must NEVER be written onto remote node (%s)", p)
+		}
+		raw, err := os.ReadFile(p)
+		if err == nil && (strings.Contains(string(raw), secretCode) || strings.Contains(string(raw), "deadbeef12345678")) {
+			t.Fatalf("node file %s leaked secret license code or fingerprint", p)
+		}
+		return nil
+	})
+	if ids := listLocalJasnaKeyIDs(jasnaRoot); len(ids) != 0 {
+		t.Fatalf("listLocalJasnaKeyIDs = %v, want empty (no node-side key dirs)", ids)
 	}
 
-	// Activate a second key on the same node and verify fingerprint changes.
-	fpBefore := computeConfigOnlineFingerprint(jasnaRoot)
-	if err := runStdin(map[string]string{
-		"jasna_root":       jasnaRoot,
-		"key_id":           "jkey_02",
-		"license_code":     "JASNA-OTHER-2222-XYZ",
-		"code_fingerprint": "cafebabe87654321",
-	}, cmdActivate); err != nil {
-		t.Fatalf("cmdActivate second key failed: %v", err)
+	// Verify activation error output containing the plaintext license code is redacted.
+	activateRunJasnaWithKeyFn = func(_ context.Context, _ string, _ string, _ string, _ bool, _ ...string) (string, error) {
+		return "invalid license " + secretCode + " rejected", errors.New("exit status 1")
 	}
-	fpAfter := computeConfigOnlineFingerprint(jasnaRoot)
-	if fpBefore == "" || fpAfter == "" || fpBefore == fpAfter {
-		t.Fatalf("expected config-online fingerprint to change on second key activation: before=%q after=%q", fpBefore, fpAfter)
+	if actErr := runStdin(map[string]string{
+		"jasna_root":   jasnaRoot,
+		"license_code": secretCode,
+	}, cmdActivate); actErr == nil || strings.Contains(actErr.Error(), secretCode) || !strings.Contains(actErr.Error(), "***") {
+		t.Fatalf("expected redacted activation error, got: %v", actErr)
 	}
 
-	// Deactivate key 1 cleanly.
+	// Pre-create both standard config-online and a leftover legacy keys/<key_id> dir; cmdDeactivateKey removes both.
+	legacyTokenFile := filepath.Join(jasnaOnlineConfigDirOverride, "jasna", "license.token")
+	if err := os.MkdirAll(filepath.Dir(legacyTokenFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyTokenFile, []byte("activated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(keyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := runStdin(map[string]string{
 		"jasna_root": jasnaRoot,
 		"key_id":     "jkey_01",
 	}, cmdDeactivateKey); err != nil {
 		t.Fatalf("cmdDeactivateKey failed: %v", err)
 	}
-	if dirExists(keyDir) {
-		t.Fatalf("expected key dir %s to be removed after deactivate-key", keyDir)
+	if dirExists(jasnaOnlineConfigDirOverride) {
+		t.Fatalf("expected standard config-online dir %s to be removed after deactivate-key", jasnaOnlineConfigDirOverride)
 	}
-	idsAfter := listLocalJasnaKeyIDs(jasnaRoot)
-	if len(idsAfter) != 1 || idsAfter[0] != "jkey_02" {
-		t.Fatalf("listLocalJasnaKeyIDs after deactivate = %v, want [jkey_02]", idsAfter)
+	if dirExists(keyDir) {
+		t.Fatalf("expected leftover key dir %s to be removed after deactivate-key", keyDir)
 	}
 }

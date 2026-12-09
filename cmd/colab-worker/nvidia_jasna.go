@@ -2311,12 +2311,26 @@ type jasnaKeyLocalMeta struct {
 	CodeFingerprint string `json:"code_fingerprint,omitempty"`
 }
 
+func redactLicenseCodeOutput(out, code string) string {
+	if out == "" {
+		return ""
+	}
+	trimmed := strings.TrimSpace(code)
+	res := out
+	if code != "" {
+		res = strings.ReplaceAll(res, code, "***")
+	}
+	if trimmed != "" && trimmed != code {
+		res = strings.ReplaceAll(res, trimmed, "***")
+	}
+	return res
+}
+
 func cmdActivate() error {
 	var req struct {
-		JasnaRoot       string `json:"jasna_root"`
-		LicenseCode     string `json:"license_code"`
-		KeyID           string `json:"key_id,omitempty"`
-		CodeFingerprint string `json:"code_fingerprint,omitempty"`
+		JasnaRoot   string `json:"jasna_root"`
+		LicenseCode string `json:"license_code"`
+		KeyID       string `json:"key_id,omitempty"`
 	}
 	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
 		return fmt.Errorf("解析激活参数失败: %w", err)
@@ -2326,13 +2340,6 @@ func cmdActivate() error {
 	if code == "" {
 		return errors.New("激活码不能为空。")
 	}
-	keyID := strings.TrimSpace(req.KeyID)
-	if keyID == "legacy" {
-		keyID = ""
-	}
-	if keyID != "" && !isValidJasnaKeyID(keyID) {
-		return fmt.Errorf("无效的 Key ID: %q", keyID)
-	}
 	curBin := filepath.Join(jasnaRoot, "current", "jasna")
 	if !activateCheckExecFn(curBin) {
 		return fmt.Errorf("尚未检测到 Jasna 运行时 (%s)，请先点击「一键部署 Jasna LTX」完成安装", curBin)
@@ -2341,18 +2348,14 @@ func cmdActivate() error {
 		return err
 	}
 
-	targetCfgDir := resolveJasnaKeyConfigDir(jasnaRoot, keyID)
+	targetCfgDir := resolveJasnaOnlineConfigDir(jasnaRoot)
 	if targetCfgDir == "" {
 		return errors.New("无法解析 Jasna 在线激活配置目录")
 	}
 	_ = os.MkdirAll(targetCfgDir, 0o700)
 	ensureJasnaCLIWrapper(jasnaRoot)
 
-	lockName := "activate.lock"
-	if keyID != "" {
-		lockName = fmt.Sprintf("activate-%s.lock", keyID)
-	}
-	lockFile, err := os.OpenFile(filepath.Join(jasnaRoot, lockName), os.O_CREATE|os.O_RDWR, 0o600)
+	lockFile, err := os.OpenFile(filepath.Join(jasnaRoot, "activate.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
@@ -2368,13 +2371,11 @@ func cmdActivate() error {
 		actErr error
 	)
 	if activateRunJasnaWithKeyFn != nil {
-		out, actErr = activateRunJasnaWithKeyFn(ctx, jasnaRoot, keyID, "", true, "--online", "--license-code", code)
-	} else if keyID == "" {
-		out, actErr = activateRunJasnaFn(ctx, jasnaRoot, "", true, "--online", "--license-code", code)
+		out, actErr = activateRunJasnaWithKeyFn(ctx, jasnaRoot, "", "", true, "--online", "--license-code", code)
 	} else {
-		out, actErr = runJasnaBinaryWithKey(ctx, jasnaRoot, keyID, "", true, "--online", "--license-code", code)
+		out, actErr = activateRunJasnaFn(ctx, jasnaRoot, "", true, "--online", "--license-code", code)
 	}
-	trimmed := strings.TrimSpace(out)
+	trimmed := redactLicenseCodeOutput(strings.TrimSpace(out), code)
 	if actErr != nil {
 		_ = os.Remove(envProbeCachePath())
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -2387,37 +2388,12 @@ func cmdActivate() error {
 			fmt.Println(trimmed)
 			return errors.New(trimmed)
 		}
-		return fmt.Errorf("在线激活失败: %w", actErr)
-	}
-	if keyID != "" {
-		meta := jasnaKeyLocalMeta{
-			KeyID:           keyID,
-			ActivatedAt:     utcNow(),
-			CodeFingerprint: strings.TrimSpace(req.CodeFingerprint),
-		}
-		_ = saveJSONAtomic(filepath.Join(targetCfgDir, ".jasna-key-meta.json"), meta)
+		return fmt.Errorf("在线激活失败: %s", redactLicenseCodeOutput(actErr.Error(), code))
 	}
 	if ver := extractVersionFromCurrentLink(jasnaRoot); ver != "" {
 		var oldCache envProbeCache
 		_ = loadJSON(envProbeCachePath(), &oldCache)
-		legacyAct := oldCache.LegacyActivated
-		keyIDs := append([]string(nil), oldCache.ActivatedKeyIDs...)
-		if keyID == "" {
-			legacyAct = true
-		} else {
-			found := false
-			for _, existing := range keyIDs {
-				if existing == keyID {
-					found = true
-					break
-				}
-			}
-			if !found {
-				keyIDs = append(keyIDs, keyID)
-			}
-			sort.Strings(keyIDs)
-		}
-		seedEnvProbeCacheFull(jasnaRoot, ver, true, legacyAct, keyIDs)
+		seedEnvProbeCacheFull(jasnaRoot, ver, true, true, oldCache.ActivatedKeyIDs)
 	} else {
 		_ = os.Remove(envProbeCachePath())
 	}
@@ -2478,15 +2454,22 @@ func cmdDeactivateKey() error {
 	if keyID != "legacy" && !isValidJasnaKeyID(keyID) {
 		return fmt.Errorf("无效的 Key ID: %q", keyID)
 	}
-	if isKeyActiveInStateOrLocks(jasnaRoot, keyID) {
+	if isKeyActiveInStateOrLocks(jasnaRoot, keyID) || (keyID != "legacy" && isKeyActiveInStateOrLocks(jasnaRoot, "legacy")) {
 		return errors.New("该 Key 当前仍有运行中的 Jasna 任务，请先等待任务完成或取消后再解绑")
 	}
-	targetDir := resolveJasnaKeyConfigDir(jasnaRoot, keyID)
-	if targetDir == "" {
+	onlineDir := resolveJasnaOnlineConfigDir(jasnaRoot)
+	if onlineDir == "" {
 		return errors.New("无法解析目标 Key 目录")
 	}
-	if err := os.RemoveAll(targetDir); err != nil {
-		return fmt.Errorf("清理 Key 配置目录失败: %w", err)
+	if err := os.RemoveAll(onlineDir); err != nil {
+		return fmt.Errorf("清理激活配置目录失败: %w", err)
+	}
+	if keyID != "legacy" {
+		if legacyKeyDir := resolveJasnaKeyConfigDir(jasnaRoot, keyID); legacyKeyDir != "" {
+			if err := os.RemoveAll(legacyKeyDir); err != nil {
+				return fmt.Errorf("清理 Key 配置目录失败: %w", err)
+			}
+		}
 	}
 	_ = os.Remove(envProbeCachePath())
 	b, _ := json.Marshal(map[string]any{

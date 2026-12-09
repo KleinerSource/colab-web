@@ -1106,6 +1106,12 @@ func (m *Manager) InvalidateAccount(accountID string) {
 	}
 	m.mu.Unlock()
 
+	if ks := m.GetKeyStore(); ks != nil {
+		for _, b := range ks.ListBindings() {
+			collect(b.NodeKey)
+		}
+	}
+
 	seen := make(map[string]struct{}, len(keys))
 	for _, k := range keys {
 		if _, ok := seen[k]; ok {
@@ -1192,9 +1198,10 @@ func (m *Manager) purgeSessionCaches(session string) {
 	}
 }
 
-// InvalidateSession purges cached Jasna overview, downloads, worker readiness, and watcher tracking for a stopped session.
+// InvalidateSession purges cached Jasna overview, downloads, worker readiness, watcher tracking, and released Colab key bindings.
 func (m *Manager) InvalidateSession(session string) {
 	m.purgeSessionCaches(session)
+	m.CleanupReleasedColabKeyBindings(session)
 	if m.scheduler != nil {
 		m.scheduler.ForgetNodeOverview(session)
 		m.scheduler.OnNodeOfflineConfirmed(session, isColabNodeKey(session))
@@ -1356,6 +1363,13 @@ func (m *Manager) pollOnlineSessions() {
 		if !isColabNodeKey(sessionKey) {
 			return false
 		}
+		if m.store != nil {
+			if ref, err := m.parseSessionRef(sessionKey); err == nil {
+				if _, exists := m.store.GetAccount(ref.AccountID); !exists {
+					return false
+				}
+			}
+		}
 		if len(unreadableColabAccounts) > 0 {
 			if ref, err := m.parseSessionRef(sessionKey); err == nil {
 				if unreadableColabAccounts[strings.ToLower(strings.TrimSpace(ref.AccountID))] {
@@ -1372,6 +1386,7 @@ func (m *Manager) pollOnlineSessions() {
 	// Collect candidate offline Colab keys under m.mu, then evaluate trust checks
 	// outside m.mu so external callbacks (e.g. nodeReg -> colabSvc) never re-enter m.mu.
 	candidateVanishedColab := make(map[string]struct{})
+	persistedOfflineColabKeys := make(map[string]struct{})
 	m.mu.Lock()
 	collectOfflineColabKeys(m.streamHubs, isOnlineKey, candidateVanishedColab)
 	collectOfflineColabKeys(m.watchedSessions, isOnlineKey, candidateVanishedColab)
@@ -1388,6 +1403,32 @@ func (m *Manager) pollOnlineSessions() {
 	collectOfflineColabKeys(m.pendingDeploys, isOnlineKey, candidateVanishedColab)
 	collectOfflineColabKeys(m.lastActivity, isOnlineKey, candidateVanishedColab)
 	m.mu.Unlock()
+
+	if ks := m.GetKeyStore(); ks != nil {
+		for _, b := range ks.ListBindings() {
+			if !isOnlineKey(b.NodeKey) && isColabNodeKey(b.NodeKey) {
+				candidateVanishedColab[b.NodeKey] = struct{}{}
+				persistedOfflineColabKeys[b.NodeKey] = struct{}{}
+			}
+		}
+	}
+	for _, devMap := range m.snapshotKeyInFlightDevices() {
+		for dev := range devMap {
+			if !isOnlineKey(dev) && isColabNodeKey(dev) {
+				candidateVanishedColab[dev] = struct{}{}
+				persistedOfflineColabKeys[dev] = struct{}{}
+			}
+		}
+	}
+	if m.scheduler != nil {
+		rtSnap := m.scheduler.snapshotKeyRuntimeState()
+		for bk := range rtSnap.keyNodeCooldown {
+			if _, nk, ok := strings.Cut(bk, "|"); ok && !isOnlineKey(nk) && isColabNodeKey(nk) {
+				candidateVanishedColab[nk] = struct{}{}
+				persistedOfflineColabKeys[nk] = struct{}{}
+			}
+		}
+	}
 
 	trustedColabRemoval := make(map[string]bool, len(candidateVanishedColab))
 	for s := range candidateVanishedColab {
@@ -1501,6 +1542,12 @@ func (m *Manager) pollOnlineSessions() {
 	}
 	m.mu.Unlock()
 
+	for s := range persistedOfflineColabKeys {
+		if canPruneKey(s) {
+			markVanished(s)
+		}
+	}
+
 	for _, hub := range staleHubs {
 		hub.stop()
 	}
@@ -1511,6 +1558,7 @@ func (m *Manager) pollOnlineSessions() {
 		}
 		sort.Strings(vanishedList)
 		for _, s := range vanishedList {
+			m.CleanupReleasedColabKeyBindings(s)
 			if m.scheduler != nil {
 				m.scheduler.ForgetNodeOverview(s)
 				m.scheduler.OnNodeOfflineConfirmed(s, isColabNodeKey(s))
@@ -3066,8 +3114,6 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		"upscale_height":       upscaleH,
 		"encoder_settings":     encSettings,
 		"gpu_index":            gpuIndex,
-		"key_id":               assignedKeyID,
-		"key_name":             assignedKeyName,
 		"auto_upload":          autoUpload,
 		"upload_mode":          uploadMode,
 		"upload_suffix":        uploadSuffix,

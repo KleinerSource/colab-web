@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	workerVersion       = "2.7.0"
+	workerVersion       = "2.7.1"
 	maxWorkerConcurrent = 24
 
 	overviewSentinel             = "__COLAB_WEB_JASNA_OVERVIEW__"

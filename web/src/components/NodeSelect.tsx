@@ -12,6 +12,7 @@ export interface NodeSelectProps {
   placeholder?: string;
   disabled?: boolean;
   className?: string;
+  wrapperClassName?: string;
 }
 
 export function filterSessionsByCapability(
@@ -38,13 +39,14 @@ export const NodeSelect: React.FC<NodeSelectProps> = ({
   placeholder = '选择算力节点...',
   disabled = false,
   className = '',
+  wrapperClassName = '',
 }) => {
   const options = filterSessionsByCapability(sessions, capability);
   const labelSource = allSessions && allSessions.length > 0 ? allSessions : options;
   const current = options.find((s) => getSessionKey(s) === value);
 
   return (
-    <div className="inline-flex flex-wrap items-center gap-2">
+    <div className={`inline-flex flex-wrap items-center gap-2 ${wrapperClassName}`}>
       <select
         value={value}
         disabled={disabled || options.length === 0}

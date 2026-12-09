@@ -355,32 +355,30 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       )}
       {colabEnabled && usage?.low_balance_alert && (
-        <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 space-y-3">
-          <div className="flex items-center gap-3 text-rose-300">
-            <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
-            <div>
-              <div className="text-sm font-semibold">计算单元余额低于预警阈值</div>
-              <div className="text-xs opacity-80">
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-start sm:items-center gap-2.5 text-rose-700 dark:text-rose-200 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5 sm:mt-0" />
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-xs font-semibold">计算单元余额低于预警阈值</div>
+              <div className="text-[11px] opacity-80">
                 当前剩余 {usage.balance.toFixed(2)} compute units，请及时清理闲置设备或补充算力。
               </div>
             </div>
           </div>
-          <div className="flex justify-end">
-            <a
-              href="https://colab.research.google.com/signup"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500 text-white text-xs font-semibold shrink-0"
-            >
-              管理配额 <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-          </div>
+          <a
+            href="https://colab.research.google.com/signup"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-xs font-semibold shrink-0 self-end sm:self-center"
+          >
+            管理配额 <ExternalLink className="w-3.5 h-3.5" />
+          </a>
         </div>
       )}
 
       {runtimeAlertItems.length > 0 && (
         <div
-          className={`rounded-2xl border p-4 space-y-3 ${
+          className={`rounded-xl border px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
             hasFinalCountdown || hasCriticalRuntime
               ? 'border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-200'
               : hasWarningRuntime
@@ -388,9 +386,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
               : 'border-sky-500/40 bg-sky-500/10 text-sky-800 dark:text-sky-200'
           }`}
         >
-          <div className="flex items-start gap-3 min-w-0">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
             <Clock
-              className={`w-5 h-5 shrink-0 mt-0.5 ${
+              className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${
                 hasFinalCountdown || hasCriticalRuntime
                   ? 'text-rose-400'
                   : hasWarningRuntime
@@ -399,40 +397,53 @@ export const Dashboard: React.FC<DashboardProps> = ({
               }`}
             />
             <div className="space-y-1 min-w-0">
-              <div className="text-sm font-semibold">
-                {hasFinalCountdown
-                  ? '设备即将到达强制回收上限（剩余使用时间不足 30 分钟）'
-                  : `设备剩余使用时间预警（Pro+ / Ultra 上限 ${formatRuntimeHours(colabRuntimeLimits?.proPlusHours ?? COLAB_RUNTIME_HOURS_PRO_PLUS)}h，Pro 及其他上限 ${formatRuntimeHours(colabRuntimeLimits?.proHours ?? COLAB_RUNTIME_HOURS_STANDARD)}h）`}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="text-xs font-semibold">
+                  {hasFinalCountdown ? '设备即将到达强制回收上限' : '设备剩余使用时间预警'}
+                </span>
+                <span className="text-[11px] opacity-75">
+                  {hasFinalCountdown
+                    ? '剩余使用时间不足 30 分钟'
+                    : `Pro+ / Ultra ${formatRuntimeHours(colabRuntimeLimits?.proPlusHours ?? COLAB_RUNTIME_HOURS_PRO_PLUS)}h · Pro 及其他 ${formatRuntimeHours(colabRuntimeLimits?.proHours ?? COLAB_RUNTIME_HOURS_STANDARD)}h`}
+                </span>
               </div>
-              <div className="text-xs opacity-90 flex flex-wrap gap-x-3 gap-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {runtimeAlertItems.map(({ session: s, stats }) => {
                   const name = s.is_orphan ? s.endpoint : s.name;
                   return (
-                    <span key={`${getSessionKey(s)}-${s.endpoint}`} className="font-mono">
-                      {s.account_name ? `[${s.account_name}] ` : ''}
-                      {name}: 剩余使用时间 {stats.remainingText}（预计 {stats.expiresAtText} 回收 · {formatRuntimeHours(stats.maxRuntimeHours)}h 上限）
-                      {stats.inFinalCountdown ? ' (最后30m!)' : ''}
+                    <span
+                      key={`${getSessionKey(s)}-${s.endpoint}`}
+                      title={`上限 ${formatRuntimeHours(stats.maxRuntimeHours)}h`}
+                      className="inline-flex flex-wrap items-center gap-x-1.5 px-2 py-0.5 rounded-md border border-current/15 bg-white/50 dark:bg-slate-950/35 text-[11px] font-mono tabular-nums"
+                    >
+                      <span className="font-semibold">
+                        {s.account_name ? `[${s.account_name}] ` : ''}
+                        {name}
+                      </span>
+                      <span>剩 {stats.remainingText}</span>
+                      <span className="opacity-75">· 预计 {stats.expiresAtText} 回收</span>
+                      {stats.inFinalCountdown && (
+                        <span className="font-semibold text-rose-500 dark:text-rose-300">最后30m!</span>
+                      )}
                     </span>
                   );
                 })}
               </div>
             </div>
           </div>
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() => onNavigate('devices')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer ${
-                hasFinalCountdown || hasCriticalRuntime
-                  ? 'bg-rose-500 text-white hover:bg-rose-400'
-                  : hasWarningRuntime
-                  ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
-                  : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
-              }`}
-            >
-              管理设备
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('devices')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 self-end sm:self-center cursor-pointer ${
+              hasFinalCountdown || hasCriticalRuntime
+                ? 'bg-rose-500 text-white hover:bg-rose-400'
+                : hasWarningRuntime
+                ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
+            }`}
+          >
+            管理设备
+          </button>
         </div>
       )}
 

@@ -667,8 +667,13 @@ struct TaskCenterNodeCard: View {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 4) {
-                            Text("负载")
-                                .foregroundColor(.secondary)
+                            HStack(spacing: 3) {
+                                Image(systemName: "gauge.with.dots.needle.67percent")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundColor(AppTheme.readableTint(.green, for: colorScheme).opacity(0.85))
+                                Text("负载")
+                                    .foregroundColor(.secondary)
+                            }
                             Spacer(minLength: 2)
                             Text("\(utilPct)%")
                                 .foregroundColor(AppTheme.readableTint(.green, for: colorScheme))
@@ -681,8 +686,13 @@ struct TaskCenterNodeCard: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 4) {
-                            Text("显存")
-                                .foregroundColor(.secondary)
+                            HStack(spacing: 3) {
+                                Image(systemName: "memorychip")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundColor(AppTheme.readableTint(.indigo, for: colorScheme).opacity(0.85))
+                                Text("显存")
+                                    .foregroundColor(.secondary)
+                            }
                             Spacer(minLength: 2)
                             Text(String(format: "%.1f/%.0fG", gpuMetrics.memUsedGB, gpuMetrics.memTotalGB))
                                 .foregroundColor(AppTheme.readableTint(.indigo, for: colorScheme))

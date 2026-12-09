@@ -15,11 +15,13 @@ import {
   FileText,
   Film,
   Folder,
+  Gauge,
   GripVertical,
   HardDrive,
   KeyRound,
   ListOrdered,
   Loader2,
+  MemoryStick,
   Pause,
   Play,
   Plus,
@@ -2777,7 +2779,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 {/* GPU Utilization */}
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center justify-between gap-1 text-[11px]">
-                    <span className="text-slate-500 shrink-0">GPU 负载</span>
+                    <span className="inline-flex items-center gap-1 text-slate-500 shrink-0">
+                      <Gauge className="w-3 h-3 shrink-0 text-emerald-500/80 dark:text-emerald-400/80" />
+                      <span>GPU 负载</span>
+                    </span>
                     <span className="font-mono font-semibold text-emerald-400 tabular-nums truncate">
                       {gpu ? `${utilPct}%` : '--'}
                     </span>
@@ -2793,7 +2798,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 {/* VRAM */}
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center justify-between gap-1 text-[11px]">
-                    <span className="text-slate-500 shrink-0">显存</span>
+                    <span className="inline-flex items-center gap-1 text-slate-500 shrink-0">
+                      <MemoryStick className="w-3 h-3 shrink-0 text-indigo-500/80 dark:text-indigo-400/80" />
+                      <span>显存</span>
+                    </span>
                     <span className="font-mono font-semibold text-indigo-400 tabular-nums truncate">
                       {gpu ? `${memUsedGB.toFixed(1)}/${Math.round(memTotalGB)}G` : '--'}
                     </span>
@@ -3276,7 +3284,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       return (
                         <span
                           title="正在后台校验激活码，完成后自动更新状态"
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-sky-500/15 text-sky-400 border border-sky-500/25"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-sky-500/15 text-sky-400"
                         >
                           <Loader2 className="w-3 h-3 animate-spin" /> {baseLabel} · 激活中...
                         </span>
@@ -3287,7 +3295,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                         type="button"
                         onClick={openActivateModalForCurrentNode}
                         title="点击从 Key 管理器分配或手动输入激活码"
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 border border-amber-500/30 cursor-pointer transition-colors"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 border border-amber-500/50 hover:border-amber-400/80 cursor-pointer transition-colors"
                       >
                         <KeyRound className="w-3 h-3" /> {baseLabel} · 待激活
                       </button>
@@ -3315,14 +3323,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             ? '点击配置当前 Colab 节点 Jasna 参数、Google Drive (/content/drive) 与 rclone'
                             : '点击配置当前节点 Jasna 参数、目录路径与 rclone 凭证'
                         }
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium cursor-pointer transition-colors ${
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium border cursor-pointer transition-colors ${
                           initialProbing
-                            ? 'bg-slate-700/40 text-slate-400 hover:bg-slate-700/60'
+                            ? 'border-slate-500/45 hover:border-slate-400/70 bg-slate-700/40 text-slate-400 hover:bg-slate-700/60'
                             : badge.tone === 'rose'
-                            ? 'bg-rose-500/15 text-rose-500 dark:text-rose-400 hover:bg-rose-500/25'
+                            ? 'border-rose-500/50 hover:border-rose-400/80 bg-rose-500/15 text-rose-500 dark:text-rose-400 hover:bg-rose-500/25'
                             : badge.tone === 'emerald'
-                            ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
-                            : 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
+                            ? 'border-emerald-500/50 hover:border-emerald-400/80 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25'
+                            : 'border-amber-500/50 hover:border-amber-400/80 bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25'
                         }`}
                       >
                         {initialProbing ? (
@@ -3439,8 +3447,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                           </div>
                           <div className="grid grid-cols-2 gap-2">
                             <div className="space-y-0.5">
-                              <div className="flex justify-between text-[10px] font-mono">
-                                <span className="text-slate-500">负载</span>
+                              <div className="flex items-center justify-between text-[10px] font-mono">
+                                <span className="inline-flex items-center gap-1 text-slate-500">
+                                  <Gauge className="w-3 h-3 shrink-0 text-emerald-500/80 dark:text-emerald-400/80" />
+                                  <span>负载</span>
+                                </span>
                                 <span className="text-emerald-400">{cardUtilPct}%</span>
                               </div>
                               <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -3448,8 +3459,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               </div>
                             </div>
                             <div className="space-y-0.5">
-                              <div className="flex justify-between text-[10px] font-mono">
-                                <span className="text-slate-500">显存</span>
+                              <div className="flex items-center justify-between text-[10px] font-mono">
+                                <span className="inline-flex items-center gap-1 text-slate-500">
+                                  <MemoryStick className="w-3 h-3 shrink-0 text-indigo-500/80 dark:text-indigo-400/80" />
+                                  <span>显存</span>
+                                </span>
                                 <span className="text-indigo-400">
                                   {cardMemUsed.toFixed(1)}/{Math.round(cardMemTotal)}G
                                 </span>

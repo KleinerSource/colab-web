@@ -9,6 +9,7 @@ struct StatusBadge: View {
     var compact: Bool = false
     var dot: Bool = false
     var flexibleWidth: Bool = false
+    var bordered: Bool = true
 
     var body: some View {
         let fg = AppTheme.readableTint(color, for: colorScheme)
@@ -40,7 +41,7 @@ struct StatusBadge: View {
         .background(bgColor)
         .overlay(
             Capsule()
-                .strokeBorder(borderColor, lineWidth: 0.75)
+                .strokeBorder(bordered ? borderColor : Color.clear, lineWidth: bordered ? 0.75 : 0)
         )
         .clipShape(Capsule())
         .fixedSize(horizontal: !flexibleWidth && text.count <= 14, vertical: false)
@@ -64,14 +65,22 @@ struct MetricProgressBar: View {
     let valueText: String
     let progress: Double
     let tint: Color
+    var icon: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(label)
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 3.5) {
+                    if let icon {
+                        Image(systemName: icon)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(tint.opacity(0.85))
+                    }
+                    Text(label)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 4)
                 Text(valueText)
                     .font(.caption.monospacedDigit().weight(.semibold))

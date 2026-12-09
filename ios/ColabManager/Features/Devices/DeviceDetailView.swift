@@ -222,13 +222,15 @@ struct DeviceDetailView: View {
                                     label: "负载",
                                     valueText: String(format: "%.0f%%", utilRatio * 100.0),
                                     progress: utilRatio,
-                                    tint: .green
+                                    tint: .green,
+                                    icon: "gauge.with.dots.needle.67percent"
                                 )
                                 MetricProgressBar(
                                     label: "显存",
                                     valueText: String(format: "%.1f/%.0fG", gpu.memUsedMB / 1024.0, gpu.memTotalMB / 1024.0),
                                     progress: vramRatio,
-                                    tint: .indigo
+                                    tint: .indigo,
+                                    icon: "memorychip"
                                 )
                             }
                         }

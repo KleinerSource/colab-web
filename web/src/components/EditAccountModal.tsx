@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Loader2, Save, UserCog } from 'lucide-react';
+import { Loader2, Save, SlidersHorizontal, UserCog } from 'lucide-react';
 import { api } from '../api/client';
 import type { AccountColor, AccountSummary } from '../types';
 import {
@@ -9,10 +9,10 @@ import {
   type ProxyDraft,
 } from '../utils/proxy';
 import type { ColabRuntimeLimits } from '../utils/runtime';
-import { AccountColorPicker } from './AccountBadge';
+import { AccountBadge, AccountColorPicker } from './AccountBadge';
 import { ProxyConfigFields } from './ProxyConfigFields';
 import { useToast } from './Toast';
-import { CHECKBOX_CLASS, INPUT_CLASS, INPUT_SM_CLASS } from './ui/FormControls';
+import { INPUT_CLASS, SwitchToggle } from './ui/FormControls';
 import { Modal } from './ui/Modal';
 
 interface EditAccountModalProps {
@@ -171,10 +171,40 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({
         </span>
       }
       icon={<UserCog className="w-5 h-5 text-amber-500" />}
-      maxWidth="4xl"
+      maxWidth="2xl"
+      busy={saving}
+      footer={
+        <div className="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={saving}
+            className="px-4 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+          >
+            取消
+          </button>
+          <button
+            type="submit"
+            form="edit-account-form"
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer disabled:opacity-50"
+          >
+            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+            保存配置
+          </button>
+        </div>
+      }
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+      <form id="edit-account-form" onSubmit={handleSubmit} className="space-y-4">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/35 p-4 space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-amber-500" />
+              基础信息
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">显示名称</label>
               <input
@@ -187,94 +217,94 @@ export const EditAccountModal: React.FC<EditAccountModalProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">标签色标</label>
-              <AccountColorPicker value={color} onChange={setColor} />
-            </div>
-
-            <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                低余额预警阈值 <span className="text-slate-400">(留空继承全局)</span>
+                低余额预警阈值 <span className="text-slate-400 font-normal">（留空继承全局）</span>
               </label>
-              <input
-                type="number"
-                step="0.5"
-                min="0"
-                value={lowBalanceStr}
-                onChange={(e) => setLowBalanceStr(e.target.value)}
-                placeholder="留空继承全局阈值"
-                className={`${INPUT_CLASS} font-mono`}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-center">
-            <div className="md:col-span-7">
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">备注</label>
-              <input
-                type="text"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="可选：记录套餐类型、到期日或用途"
-                className={INPUT_SM_CLASS}
-              />
-            </div>
-
-            <label className="md:col-span-5 flex items-center justify-between px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 cursor-pointer md:mt-5">
-              <div>
-                <div className="text-xs font-semibold">启用该账号</div>
-                <div className="text-[11px] text-slate-500">停用后停止轮询并释放 SSH 隧道</div>
+              <div className="relative">
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  value={lowBalanceStr}
+                  onChange={(e) => setLowBalanceStr(e.target.value)}
+                  placeholder="留空继承全局阈值"
+                  className={`${INPUT_CLASS} font-mono pr-10`}
+                />
+                <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono text-slate-400">
+                  CU
+                </span>
               </div>
-              <input
-                type="checkbox"
-                checked={enabled}
-                onChange={(e) => setEnabled(e.target.checked)}
-                className={CHECKBOX_CLASS}
-              />
-            </label>
+            </div>
           </div>
 
-          {/* Per-account Proxy Override */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-xs">
-            <ProxyConfigFields
-              draft={proxyDraft}
-              onDraftChange={setProxyDraft}
-              noProxy={noProxy}
-              onNoProxyChange={setNoProxy}
-              advancedOpen={proxyAdvancedOpen}
-              onAdvancedOpenChange={setProxyAdvancedOpen}
-              validationError={proxyValidationErr}
-              onClearFeedback={() => {
-                setProxyValidationErr('');
-                setProxyResult(null);
-              }}
-              testResult={proxyResult}
-              title="独立代理覆盖"
-              noneLabel="继承全局代理"
-              noneDescription="未设置独立代理，该账号将沿用系统全局代理或环境变量。"
-              onTest={handleTestProxy}
-              testing={testingProxy}
-              testLabel="测试连通性"
-              testButtonVariant="pill"
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">标签色标</label>
+            <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+              <AccountColorPicker value={color} onChange={setColor} className="!pt-0" />
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[11px] text-slate-400">预览</span>
+                <AccountBadge name={name.trim() || account.name} color={color} />
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">备注</label>
+            <input
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="可选：记录套餐类型、到期日或用途"
+              className={INPUT_CLASS}
             />
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer disabled:opacity-50"
-            >
-              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-              保存配置
-            </button>
+          <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-4">
+            <div className="min-w-0 cursor-pointer" onClick={() => setEnabled((v) => !v)}>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">启用该账号</span>
+                <span
+                  className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium ${
+                    enabled
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                      : 'bg-slate-500/15 text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {enabled ? '已启用' : '已停用'}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                停用后停止轮询并释放 SSH 隧道
+              </div>
+            </div>
+            <SwitchToggle id="edit-account-enabled" checked={enabled} onChange={setEnabled} color="emerald" />
           </div>
+        </div>
+
+        {/* Per-account Proxy Override */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/35 p-4 text-xs">
+          <ProxyConfigFields
+            draft={proxyDraft}
+            onDraftChange={setProxyDraft}
+            noProxy={noProxy}
+            onNoProxyChange={setNoProxy}
+            advancedOpen={proxyAdvancedOpen}
+            onAdvancedOpenChange={setProxyAdvancedOpen}
+            validationError={proxyValidationErr}
+            onClearFeedback={() => {
+              setProxyValidationErr('');
+              setProxyResult(null);
+            }}
+            testResult={proxyResult}
+            title="独立代理覆盖"
+            noneLabel="继承全局代理"
+            noneDescription="未设置独立代理，该账号将沿用系统全局代理或环境变量。"
+            onTest={handleTestProxy}
+            testing={testingProxy}
+            testLabel="测试连通性"
+            testButtonVariant="pill"
+          />
+        </div>
       </form>
     </Modal>
   );

@@ -22,6 +22,7 @@ import {
   getColabConnectURL,
   getSessionKey,
   isAccountReadyForColab,
+  isColabSession,
   ProviderBadge,
 } from '../components/AccountBadge';
 import { FileManagerPanel } from '../components/FileManagerPanel';
@@ -757,36 +758,64 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       {/* Main Split Area: Multi-tab Terminal + Resizable File Manager */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 lg:gap-0 overflow-hidden">
         <div className="flex-1 min-w-0 min-h-[300px] lg:min-h-0 flex flex-col gap-2">
-          {tabs.length === 0 ? (
-            <div className="flex-1 min-h-0 rounded-2xl border border-dashed border-slate-300 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex flex-col items-center justify-center p-6 text-center gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-emerald-400">
-                <TerminalSquare className="w-6 h-6" />
+          {tabs.length === 0 ? (() => {
+            const selectedEmptySession = activeSessions.find((s) => getSessionKey(s) === selectedNode);
+            return (
+              <div className="flex-1 min-h-0 rounded-2xl border border-dashed border-slate-300 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex items-center justify-center p-6">
+                <div className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/80 p-5 shadow-sm space-y-4">
+                  <div className="text-center space-y-2">
+                    <div className="w-11 h-11 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-emerald-500 dark:text-emerald-400 mx-auto">
+                      <TerminalSquare className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">当前没有打开的终端</h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        选择目标节点开启交互式终端，支持多节点并行多标签
+                      </p>
+                    </div>
+                  </div>
+                  <div className="space-y-2 pt-3 border-t border-slate-200/80 dark:border-slate-800/80">
+                    <div className="flex items-center justify-between gap-2 min-h-[20px]">
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">目标节点</span>
+                      {selectedEmptySession && (
+                        <div className="inline-flex items-center gap-1.5 min-w-0">
+                          <ProviderBadge provider={selectedEmptySession.provider} compact />
+                          {isColabSession(selectedEmptySession) && (
+                            <AccountBadge
+                              name={selectedEmptySession.account_name}
+                              color={selectedEmptySession.account_color}
+                              email={selectedEmptySession.account_email}
+                              compact
+                            />
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <NodeSelect
+                        sessions={activeSessions}
+                        allSessions={allSessions}
+                        value={selectedNode}
+                        onChange={setSelectedNode}
+                        showBadges={false}
+                        placeholder="无可用活跃设备"
+                        wrapperClassName="flex-1 min-w-0"
+                        className="w-full h-9 py-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => createNewTab(selectedNode)}
+                        disabled={!selectedNode}
+                        className="inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> 创建终端
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div className="space-y-1 max-w-md">
-                <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">当前没有打开的终端</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  请先选择目标节点，再点击「创建终端」开启交互式终端（支持多节点并行多标签）
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <NodeSelect
-                  sessions={activeSessions}
-                  allSessions={allSessions}
-                  value={selectedNode}
-                  onChange={setSelectedNode}
-                  placeholder="无可用活跃设备"
-                />
-                <button
-                  type="button"
-                  onClick={() => createNewTab(selectedNode)}
-                  disabled={!selectedNode}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" /> 创建终端
-                </button>
-              </div>
-            </div>
-          ) : (
+            );
+          })() : (
             <>
               {/* Sub-tab bar */}
               <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 shrink-0">

@@ -195,14 +195,16 @@ struct JasnaEnvCardView: View {
                             text: overview.env.workerUpgradeMandatory == true ? "Worker 需强制升级" : "Worker 待升级",
                             color: .orange,
                             icon: "arrow.up.circle.fill",
-                            compact: true
+                            compact: true,
+                            bordered: false
                         )
                     } else if overview.env.workerReady == true {
                         StatusBadge(
                             text: workerVersionBadgeText,
                             color: .green,
                             icon: "bolt.fill",
-                            compact: true
+                            compact: true,
+                            bordered: false
                         )
                     }
                     let jasnaBadge = jasnaStatusBadge
@@ -235,7 +237,8 @@ struct JasnaEnvCardView: View {
                             text: jasnaBadge.text,
                             color: jasnaBadge.color,
                             icon: jasnaBadge.icon,
-                            compact: true
+                            compact: true,
+                            bordered: false
                         )
                     }
                     if overview.env.activated {
@@ -276,14 +279,16 @@ struct JasnaEnvCardView: View {
                             text: "驱动不兼容",
                             color: .red,
                             icon: "exclamationmark.triangle.fill",
-                            compact: true
+                            compact: true,
+                            bordered: false
                         )
                     }
                     if let osName = overview.env.osPrettyName ?? overview.env.osId, !osName.isEmpty, nodeProvider != "colab" {
                         StatusBadge(
                             text: osName,
                             color: .blue,
-                            compact: true
+                            compact: true,
+                            bordered: false
                         )
                     }
                     if hasRuntimeLimit, let createdAt = sessionCreatedAt, !createdAt.isEmpty {
@@ -294,7 +299,8 @@ struct JasnaEnvCardView: View {
                             text: "已停用派发",
                             color: .red,
                             icon: "pause.circle.fill",
-                            compact: true
+                            compact: true,
+                            bordered: false
                         )
                     }
                 }
@@ -306,13 +312,15 @@ struct JasnaEnvCardView: View {
                             text: "等待 \(waitingTaskCount)",
                             color: .orange,
                             icon: "clock",
-                            compact: true
+                            compact: true,
+                            bordered: false
                         )
                     }
                     StatusBadge(
                         text: "并发 \(activeTaskCount)/\(maxConcurrent)",
                         color: activeTaskCount >= maxConcurrent ? .orange : .secondary,
-                        compact: true
+                        compact: true,
+                        bordered: false
                     )
                 }
             }
@@ -352,7 +360,8 @@ struct JasnaEnvCardView: View {
                     label: "GPU 负载",
                     valueText: gpu != nil ? String(format: "%.0f%%", gpu?.utilPercent ?? 0) : "--",
                     progress: gpu != nil ? min(1.0, max(0.0, (gpu?.utilPercent ?? 0) / 100.0)) : 0,
-                    tint: .green
+                    tint: .green,
+                    icon: "gauge.with.dots.needle.67percent"
                 )
                 MetricProgressBar(
                     label: "显存",
@@ -360,7 +369,8 @@ struct JasnaEnvCardView: View {
                         ? String(format: "%.1f/%.0fG", (gpu?.memUsedMB ?? 0) / 1024.0, (gpu?.memTotalMB ?? 0) / 1024.0)
                         : "--",
                     progress: (gpu?.memTotalMB ?? 0) > 0 ? min(1.0, (gpu?.memUsedMB ?? 0) / (gpu?.memTotalMB ?? 1)) : 0,
-                    tint: .indigo
+                    tint: .indigo,
+                    icon: "memorychip"
                 )
                 MetricProgressBar(
                     label: cpuCores > 0 ? "CPU (\(cpuCores)C)" : "CPU",
@@ -588,8 +598,13 @@ struct JasnaEnvCardView: View {
                             HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 4) {
-                                        Text("负载")
-                                            .foregroundColor(.secondary)
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "gauge.with.dots.needle.67percent")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundColor(.green.opacity(0.85))
+                                            Text("负载")
+                                                .foregroundColor(.secondary)
+                                        }
                                         Spacer(minLength: 2)
                                         Text("\(utilPct)%")
                                             .foregroundColor(.green)
@@ -602,8 +617,13 @@ struct JasnaEnvCardView: View {
 
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 4) {
-                                        Text("显存")
-                                            .foregroundColor(.secondary)
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "memorychip")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundColor(.indigo.opacity(0.85))
+                                            Text("显存")
+                                                .foregroundColor(.secondary)
+                                        }
                                         Spacer(minLength: 2)
                                         Text(String(format: "%.1f/%.0fG (%d%%)", memUsedGB, memTotalGB, memPct))
                                             .foregroundColor(.indigo)

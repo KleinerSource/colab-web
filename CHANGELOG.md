@@ -14,11 +14,19 @@
 
 ### 功能与体验优化
 
+- **清理 Web 硬件遥测冗余「Colab 官网直达」卡片并紧凑化总览预警横幅与终端空状态（[`Devices.tsx`](web/src/pages/Devices.tsx)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`NodeSelect.tsx`](web/src/components/NodeSelect.tsx)、[`Terminal.tsx`](web/src/pages/Terminal.tsx)）**：
+  - 移除「设备硬件遥测」右侧面板与左侧设备卡片重复的「Colab 官网直达」区块；
+  - 将总览页「设备剩余使用时间预警」及低余额预警横幅收紧为同行横向布局，设备明细展示为紧凑胶囊，右侧操作按钮与内容同行垂直居中对齐；
+  - 将终端空状态收整为居中启动卡片，节点选择器与「创建终端」按钮等高对齐，节点来源与账号标签规整置于选择器上方行。
+- **为 Web 与 iOS 端 GPU「负载」与「显存」指标补充识别图标（[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`Devices.tsx`](web/src/pages/Devices.tsx)、[`StatusBadge.swift`](ios/ColabManager/Components/StatusBadge.swift)、[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)、[`DeviceDetailView.swift`](ios/ColabManager/Features/Devices/DeviceDetailView.swift)、[`JasnaPreflightSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPreflightSheet.swift)）**：分别为 GPU 负载与显存标签统一添加仪表盘（`Gauge` / `gauge.with.dots.needle.67percent`）和显存芯片（`MemoryStick` / `memorychip`）图标，增强监控条目的视觉辨识度。
+- **重构 Web「编辑账号配置」弹窗排版设计（[`EditAccountModal.tsx`](web/src/components/EditAccountModal.tsx)）**：
+  - 将弹窗宽度由 `4xl` 收敛为更紧凑协调的 `2xl` 并开启保存期间防误关保护（`busy={saving}`），将操作栏移入弹窗原生 `footer` 固定底栏；
+  - 将上方散落字段整合为「基础信息」分组卡片：对齐双栏「显示名称」与带 `CU` 单位后缀的「低余额预警阈值」、统一「备注」输入框高度、为「标签色标」增加边框条与实时 `AccountBadge` 预览，并将「启用该账号」升级为带 `已启用 / 已停用` 状态徽章的 `SwitchToggle` 开关行；同步统一「独立代理覆盖」卡片底色。
+- **区分 Web 与 iOS 节点环境状态胶囊可点击态样式（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`StatusBadge.swift`](ios/ColabManager/Components/StatusBadge.swift)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)）**：为支持点击交互的状态胶囊（如「待激活」、「Drive 已挂载 / 传输配置」及可解绑 Key 胶囊）添加清晰外圈描边，不可点击的纯状态展示胶囊（如 `Worker`、`已激活`、`驱动不兼容`、`等待`、`并发`）统一保持无边框底色样式。
 - **简化 Web 与 iOS 已激活节点的 Key 状态展示（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)）**：移除已激活设备上多余的「旧版激活」标签及 `+ Key`（含 iOS 双加号）按钮；托管激活展示已绑定 Key 胶囊，直接激活仅展示已激活状态，不再区分新旧版本。
 - **统一 iOS 端左滑删除 / 停止 / 释放 / 解绑操作按钮为红色警示配色（[`DevicesView.swift`](ios/ColabManager/Features/Devices/DevicesView.swift)、[`JasnaKeyManagerSheet.swift`](ios/ColabManager/Features/Jasna/JasnaKeyManagerSheet.swift)、[`ServerProfilesView.swift`](ios/ColabManager/Features/More/Settings/ServerProfilesView.swift)）**：为全局所有列表 `.swipeActions` 中的删除、停止、释放及节点解绑按钮统一显式指定 `.tint(.red)`，提升危险操作辨识度（避免受全局橙/琥珀主题色影响）。
-- **Web 端「算力节点概览」与「运行中的任务」新增双向悬停联动与关联任务浮层预览（[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）**：
-  - 鼠标悬停运行中任务或存在运行中任务的算力节点卡片时，均统一使用柔和浅绿色微亮风格同步标识目标节点与关联任务，并在标题栏展示当前定位提示及轻度柔化无关卡片；
-  - 悬停算力节点时额外通过 Portal 浮层预览卡片展示关联任务的名称、当前阶段、GPU 编号与实时进度（拖拽任务卡片期间自动让位不干扰拖拽交互）。
+- **Web 端「算力节点概览」与「运行中的任务」新增双向悬停联动高亮（[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）**：
+  - 鼠标悬停运行中任务或存在运行中任务的算力节点卡片时，均统一使用柔和浅绿色微亮风格同步标识目标节点与关联任务，并轻度柔化无关卡片。
 - **新增系统设置「运行 Jasna 任务时禁止释放 Colab 设备」开关（Go + Web + iOS，[`config.go`](internal/config/config.go)、[`manager.go`](internal/jasna/manager.go)、[`handlers_settings.go`](internal/server/handlers_settings.go)、[`handlers_sessions.go`](internal/server/handlers_sessions.go)、[`Settings.tsx`](web/src/pages/Settings.tsx)、[`Devices.tsx`](web/src/pages/Devices.tsx)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)、[`DevicesView.swift`](ios/ColabManager/Features/Devices/DevicesView.swift)、[`DeviceDetailView.swift`](ios/ColabManager/Features/Devices/DeviceDetailView.swift)）**：
   - 在系统设置 Colab 配置中新增 `colab_block_stop_when_jasna_running`（默认关闭）；
   - **开启时**：Web 与 iOS 节点停止/释放按钮在节点有运行中或调度中 Jasna 任务时直接禁用并给出原因提示，服务端 `POST /api/sessions/{name}/stop` 同步返回 `409 Conflict` 拦截；**关闭时**：保持原有双重高危确认弹窗提示；同步补充服务端与调度器单元测试（[`manager_test.go`](internal/jasna/manager_test.go)、[`server_test.go`](internal/server/server_test.go)）。

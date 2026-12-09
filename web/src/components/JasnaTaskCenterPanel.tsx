@@ -1,5 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -8,9 +7,11 @@ import {
   Copy,
   Edit3,
   FileText,
+  Gauge,
   GripVertical,
   HardDrive,
   Loader2,
+  MemoryStick,
   Monitor,
   Pause,
   Play,
@@ -50,7 +51,6 @@ import {
   formatTaskTime,
   getNodeDropEligibility,
   getNodeReadinessBadge,
-  getTaskStageMeta,
   isNodeLocalManagedTask,
   managedTaskToJasnaStatus,
   sortNodeCandidatesForOverview,
@@ -245,12 +245,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
   const [dragHoverNodeKey, setDragHoverNodeKey] = useState<string | null>(null);
   const [hoveredNodeKey, setHoveredNodeKey] = useState<string | null>(null);
   const [hoveredTaskId, setHoveredTaskId] = useState<string | null>(null);
-  const [nodeHoverPopoverPos, setNodeHoverPopoverPos] = useState<{
-    top: number;
-    left: number;
-    positioned: boolean;
-  }>({ top: 0, left: 0, positioned: false });
-  const nodeHoverPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const queuedCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const nodeCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -384,56 +378,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
     setHoveredNodeKey(null);
     setHoveredTaskId(null);
   }, [draggedTask]);
-
-  useEffect(() => {
-    if (!hasNodeHoverLink) return;
-    const clearHover = () => setHoveredNodeKey(null);
-    window.addEventListener('scroll', clearHover, true);
-    window.addEventListener('resize', clearHover);
-    return () => {
-      window.removeEventListener('scroll', clearHover, true);
-      window.removeEventListener('resize', clearHover);
-    };
-  }, [hasNodeHoverLink]);
-
-  useLayoutEffect(() => {
-    if (!hasNodeHoverLink || !activeHoveredNode) {
-      setNodeHoverPopoverPos({ top: 0, left: 0, positioned: false });
-      return;
-    }
-    const anchorEl = nodeCardRefs.current[activeHoveredNode.node_key];
-    if (!anchorEl || !anchorEl.isConnected) return;
-
-    const updatePos = () => {
-      const popEl = nodeHoverPopoverRef.current;
-      if (!anchorEl.isConnected || !popEl) return;
-      const anchorRect = anchorEl.getBoundingClientRect();
-      const popRect = popEl.getBoundingClientRect();
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const margin = 8;
-      const gap = 8;
-
-      const maxLeft = Math.max(margin, vw - popRect.width - margin);
-      const left = Math.min(Math.max(margin, anchorRect.left), maxLeft);
-
-      const spaceBelow = vh - anchorRect.bottom - gap - margin;
-      const spaceAbove = anchorRect.top - gap - margin;
-      let top = anchorRect.bottom + gap;
-      if (popRect.height > spaceBelow && spaceAbove > spaceBelow) {
-        top = Math.max(margin, anchorRect.top - popRect.height - gap);
-      } else {
-        const maxTop = Math.max(margin, vh - popRect.height - margin);
-        top = Math.min(Math.max(margin, top), maxTop);
-      }
-
-      setNodeHoverPopoverPos({ top, left, positioned: true });
-    };
-
-    updatePos();
-    const raf = window.requestAnimationFrame(updatePos);
-    return () => window.cancelAnimationFrame(raf);
-  }, [hasNodeHoverLink, activeHoveredNode, hoveredNodeTasks.length]);
 
   const historyTasks = useMemo(() => {
     return tasks
@@ -995,11 +939,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-1.5">
             <Server className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             <span>算力节点概览</span>
-            {linkedNodeFromHoveredTask && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium">
-                已定位节点：{linkedNodeFromHoveredTask.name}
-              </span>
-            )}
           </div>
           <span
             className={`text-[11px] transition-colors ${
@@ -1176,7 +1115,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 : isDropHovered
                 ? 'border-rose-400/70 ring-1 ring-rose-400/45 bg-rose-500/10 opacity-85'
                 : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 opacity-55';
-              const hasNodeRunningPreview = (runningTasksByNodeKey.get(node.node_key)?.length ?? 0) > 0;
               return (
                 <div
                   key={node.node_key}
@@ -1203,8 +1141,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       ? node.deploy_error
                       : node.ineligible_reasons && node.ineligible_reasons.length > 0
                       ? node.ineligible_reasons.join('；')
-                      : hasNodeRunningPreview
-                      ? undefined
                       : '点击管理该节点环境'
                   }
                   className={`relative w-full flex flex-col justify-start items-stretch gap-1.5 text-left rounded-xl border p-3 cursor-pointer transition-all ${dropCardClass}`}
@@ -1289,8 +1225,11 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                   {node.online && gpuList.length > 0 && (
                     <div className="grid grid-cols-2 gap-2 pt-0.5">
                       <div className="space-y-0.5">
-                        <div className="flex justify-between text-[10px] font-mono">
-                          <span className="text-slate-500">负载</span>
+                        <div className="flex items-center justify-between text-[10px] font-mono">
+                          <span className="inline-flex items-center gap-1 text-slate-500">
+                            <Gauge className="w-3 h-3 shrink-0 text-emerald-500/80 dark:text-emerald-400/80" />
+                            <span>负载</span>
+                          </span>
                           <span className="text-emerald-400">{gpuUtilPct}%</span>
                         </div>
                         <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -1301,8 +1240,11 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         </div>
                       </div>
                       <div className="space-y-0.5">
-                        <div className="flex justify-between text-[10px] font-mono">
-                          <span className="text-slate-500">显存</span>
+                        <div className="flex items-center justify-between text-[10px] font-mono">
+                          <span className="inline-flex items-center gap-1 text-slate-500">
+                            <MemoryStick className="w-3 h-3 shrink-0 text-indigo-500/80 dark:text-indigo-400/80" />
+                            <span>显存</span>
+                          </span>
                           <span className="text-indigo-400 truncate">
                             {gpuMemUsedGB.toFixed(1)}/{Math.round(gpuMemTotalGB)}G
                           </span>
@@ -1540,15 +1482,10 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-1.5">
             <Play className="w-3.5 h-3.5 text-emerald-400 fill-current" />
             <span>运行中的任务 ({runningTasks.length})</span>
-            {hasNodeHoverLink && activeHoveredNode && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium">
-                节点 {activeHoveredNode.name} · {hoveredNodeTasks.length} 个关联任务
-              </span>
-            )}
           </div>
           {runningTasks.length > 0 && (
             <span className="text-[11px] text-slate-500">
-              悬停任务可高亮对应节点，悬停节点可预览关联任务
+              悬停任务或节点可双向高亮关联项
             </span>
           )}
         </div>
@@ -2058,75 +1995,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           </div>
         )}
       </div>
-
-      {hasNodeHoverLink && activeHoveredNode && typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            ref={nodeHoverPopoverRef}
-            style={{
-              position: 'fixed',
-              top: `${nodeHoverPopoverPos.top}px`,
-              left: `${nodeHoverPopoverPos.left}px`,
-              visibility: nodeHoverPopoverPos.positioned ? 'visible' : 'hidden',
-            }}
-            className="pointer-events-none z-[65] w-80 max-w-[calc(100vw-16px)] rounded-xl border border-emerald-500/35 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg p-3 space-y-2 text-xs text-slate-800 dark:text-slate-100"
-          >
-            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-800">
-              <div className="flex items-center gap-1.5 min-w-0 font-semibold">
-                <Server className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span className="truncate">{activeHoveredNode.name}</span>
-              </div>
-              <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-medium">
-                {hoveredNodeTasks.length} 个运行中任务
-              </span>
-            </div>
-
-            <div className="space-y-2">
-              {hoveredNodeTasks.slice(0, 4).map((mt) => {
-                const adapted = managedTaskToJasnaStatus(mt);
-                const stageMeta = getTaskStageMeta(adapted, true);
-                const pct = Math.max(0, Math.min(100, mt.progress || 0));
-                return (
-                  <div key={mt.id} className="space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium truncate text-[11px]">{mt.title}</span>
-                      <span className="shrink-0 font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
-                        {formatPctValue(pct)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-1.5 text-[10px]">
-                      <div className="flex items-center gap-1 min-w-0">
-                        <span className={`px-1.5 py-0.5 rounded border leading-none ${stageMeta.cls}`}>
-                          {stageMeta.label}
-                        </span>
-                        {mt.assigned_gpu && (
-                          <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-300 font-mono leading-none">
-                            GPU #{mt.assigned_gpu}
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[10px] text-slate-400 truncate">
-                        {formatCompactModelLabel(mt.spec.model, mt.spec.model_label)}
-                      </span>
-                    </div>
-                    <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-emerald-500 transition-all"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-              {hoveredNodeTasks.length > 4 && (
-                <div className="text-[10px] text-slate-500 dark:text-slate-400 pt-0.5">
-                  + 其余 {hoveredNodeTasks.length - 4} 个关联任务（已在下方高亮）
-                </div>
-              )}
-            </div>
-          </div>,
-          document.body,
-        )}
     </div>
   );
 };

@@ -76,6 +76,7 @@
 
 ### 问题修复
 
+- **切换 iOS CI 构建 Runner 至 macOS 27（`xcode-27`）以解决 `macos-15` 资源紧张失败的问题（[`ios-unsigned-ipa.yml`](.github/workflows/ios-unsigned-ipa.yml)）**：针对 GitHub Actions `macos-15` 执行机排队超时/分配失败问题，将 `Build iOS Unsigned IPA` workflow 的 `runs-on` 切换为 GitHub Actions 官方 macOS 27（Arm64）镜像标签 `xcode-27`。
 - **修复 iOS 云盘文件面板编译报错导致 GitHub Actions `Build iOS Unsigned IPA` 构建失败的问题（[`RcloneFilesPanelView.swift`](ios/ColabManager/Features/More/Files/RcloneFilesPanelView.swift)）**：新增 `isArchiveEntry(_:)` 辅助判断方法并修复 `entryIcon(_:)` 中遗漏声明局部变量 `lower` 导致的 Swift `cannot find 'lower' in scope` 编译错误。
 - **修复 iOS「新建视频任务」表单「影片输入源」行样式错乱与按钮拥挤的问题（[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)）**：
   - 将「节点多文件」中原本挤在同一行的手动输入与「添加 / 浏览多选」拆分为规范输入行（胶囊式「添加」按钮 + 回车提交）与全宽「从节点浏览并多选视频」原生入口行，为单文件/目录「浏览」按钮补充胶囊样式与 `.buttonStyle(.borderless)` 防误触，并对齐各行 `.listRowSeparatorLeading` 分隔线；

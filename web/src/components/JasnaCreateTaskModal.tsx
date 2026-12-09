@@ -1920,7 +1920,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
             {!isEditing && (
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2.5">
                 <div className="flex flex-col lg:flex-row lg:items-center gap-2 text-xs">
-                  <div className="lg:w-[46%] flex items-center gap-2 min-w-0">
+                  <div className="lg:w-[40%] flex items-center gap-2 min-w-0">
                     <span className="font-semibold flex items-center gap-1.5 text-slate-700 dark:text-slate-300 shrink-0 whitespace-nowrap">
                       <Bookmark className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                       参数预设
@@ -1953,18 +1953,18 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                     </select>
                   </div>
 
-                  <div className="lg:flex-1 flex flex-wrap sm:flex-nowrap items-center gap-1.5 min-w-0">
+                  <div className="lg:flex-1 flex flex-wrap items-center gap-1.5 min-w-0">
                     <input
                       value={presetNameInput}
                       onChange={(e) => setPresetNameInput(e.target.value)}
                       placeholder="输入预设名称（如：LTX 最高画质 + rclone）"
-                      className="flex-1 min-w-[140px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                      className="flex-1 min-w-[96px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
                     />
                     <button
                       type="button"
                       disabled={savingPreset || !cfgMeta}
                       onClick={() => void handleSaveNewPreset()}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-700 dark:text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       {savingPreset ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
                       保存新预设
@@ -1975,7 +1975,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                           type="button"
                           disabled={savingPreset || !cfgMeta}
                           onClick={() => void handleUpdateSelectedPreset()}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 border border-sky-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400 hover:bg-sky-500/25 border border-sky-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" /> 更新
                         </button>
@@ -1983,7 +1983,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                           type="button"
                           disabled={savingPreset || !cfgMeta}
                           onClick={() => void handleDeleteSelectedPreset()}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 border border-rose-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400 hover:bg-rose-500/25 border border-rose-500/30 text-xs font-medium disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
                         >
                           <Trash2 className="w-3.5 h-3.5" /> 删除
                         </button>

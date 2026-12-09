@@ -14,6 +14,9 @@
 
 ### 功能与体验优化
 
+- **按原生 iOS 交互规范重构「Jasna Key 管理器」（[`JasnaKeyManagerSheet.swift`](ios/ColabManager/Features/Jasna/JasnaKeyManagerSheet.swift)）**：
+  - 采用标准 `.insetGrouped` 列表与层次推入导航（`NavigationLink` 进入独立 Key 详情页调整本机可用次数、编辑名称备注、绑定/解绑节点与删除），移除列表行内拥挤的操作小图标，将「启用 / 禁用」与「删除」移入原生右端左滑操作（`.swipeActions`）及长按上下文菜单（`.contextMenu`）；
+  - 将添加单个 Key、批量导入与一键激活预览方案拆分为右上角「+」菜单与原生 `.sheet` 表单，支持下拉刷新（`.refreshable`），并修复可用额度为 `0/3` 时进度条误显示满格的问题。
 - **文件管理器「移动到 / 复制到」升级为可视化目录选择器，并重构 Web 行内与「更多」菜单分层（Web + iOS，[`RemoteDirPicker.tsx`](web/src/components/RemoteDirPicker.tsx)、[`FloatingMenu.tsx`](web/src/components/ui/FloatingMenu.tsx)、[`FileManagerPanel.tsx`](web/src/components/FileManagerPanel.tsx)、[`RcloneFilesPanel.tsx`](web/src/components/RcloneFilesPanel.tsx)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)）**：
   - Web 与 iOS 端节点文件管理器的「移动到...」（含 iOS「复制到...」）从纯文本路径输入框升级为可视化远程目录浏览器：支持逐层进入子目录、面包屑与返回上级、快捷目录切换、当前位置新建子文件夹、手动输入路径点击「定位」同步跳转，以及移动时自动屏蔽/拦截源目录及其子目录；
   - Web 端节点与 Rclone 文件列表的 `...`「更多操作」弹窗改为基于 `document.body` Portal 全局浮层定位并自动上下翻转，彻底避免被列表滚动容器裁切；同时重新划分高频与低频操作，行外保留传云盘、插路径到终端、下载、复制路径与删除，行外与 `...` 菜单之间完全去重。
@@ -27,6 +30,10 @@
   - Web 与 iOS 端的节点文件管理器和 Rclone 云盘文件管理器在多选工具栏均新增「复制路径」按钮：按当前列表显示顺序提取已选条目完整路径，多选时以换行符分隔批量写入系统剪贴板（Web 同步补充非 HTTPS 局域网剪贴板兜底与桌面端行内快捷复制按钮；iOS 为批量工具栏补充横向平滑滚动避免小屏按钮换行），方便直接粘贴到 Jasna 批量任务输入或终端中使用。
 - **重构 Web「批量部署 Jasna」弹窗部署选项卡片排版（[`JasnaBatchDeployModal.tsx`](web/src/components/JasnaBatchDeployModal.tsx)）**：
   - 将原双栏并排导致高度不齐且文字折行的「预下载 LTX 模型权重」与「同步检查升级」选项调整为单列统一分组卡片，拆分主标题与说明副标题，将「下载引擎」下拉选择器对齐至右侧同行，并增加图标、选中高亮底色与 `update` 状态徽章。
+
+### 问题修复
+
+- **修复 Web 新建任务弹窗「参数预设」栏选中预设后「删除」按钮溢出外框的问题（[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)）**：收窄左侧预设下拉占比并移除右侧 `sm:flex-nowrap` 强制不换行及过宽输入框最小宽度，同步优化浅色主题按钮文字对比度，确保「保存新预设 / 更新 / 删除」三按钮完整容纳在容器内。
 
 ## [0.9.34] - 2026-12-09
 

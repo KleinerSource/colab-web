@@ -14,6 +14,8 @@
 
 ### 功能与体验优化
 
+- **算力节点「停止并释放 Colab」增加运行中 Jasna 任务二次强制确认提示（Web + iOS，[`jasnaNodeTasks.ts`](web/src/utils/jasnaNodeTasks.ts)、[`Devices.tsx`](web/src/pages/Devices.tsx)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`AppStore.swift`](ios/ColabManager/Core/State/AppStore.swift)、[`DevicesView.swift`](ios/ColabManager/Features/Devices/DevicesView.swift)、[`DeviceDetailView.swift`](ios/ColabManager/Features/Devices/DeviceDetailView.swift)）**：
+  - 结合节点会话运行标签、`taskPool` 活跃任务列表与算力节点槽位状态，在用户点击「停止并释放 Colab」首次确认后若检测到当前节点仍有 Jasna 任务正在运行或调度中，自动弹出红色二次高危确认提示（展示运行中任务数量与任务名称预览），确认「强制停止并释放」后才执行释放，避免误停运行中的修复任务。
 - **按原生 iOS 交互规范重构「Jasna Key 管理器」（[`JasnaKeyManagerSheet.swift`](ios/ColabManager/Features/Jasna/JasnaKeyManagerSheet.swift)）**：
   - 采用标准 `.insetGrouped` 列表与层次推入导航（`NavigationLink` 进入独立 Key 详情页调整本机可用次数、编辑名称备注、绑定/解绑节点与删除），移除列表行内拥挤的操作小图标，将「启用 / 禁用」与「删除」移入原生右端左滑操作（`.swipeActions`）及长按上下文菜单（`.contextMenu`）；
   - 将添加单个 Key、批量导入与一键激活预览方案拆分为右上角「+」菜单与原生 `.sheet` 表单，支持下拉刷新（`.refreshable`），并修复可用额度为 `0/3` 时进度条误显示满格的问题。

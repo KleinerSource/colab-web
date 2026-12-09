@@ -16,6 +16,7 @@ struct DeviceDetailView: View {
     @State private var sshBundle: SSHConfigBundle?
     @State private var showSSHConfigSheet = false
     @State private var confirmStop = false
+    @State private var confirmForceStopWithJasna = false
     @State private var confirmRestart = false
     @State private var showPreflightSheet = false
     @State private var pollTask: Task<Void, Never>?
@@ -61,9 +62,24 @@ struct DeviceDetailView: View {
         }
         .confirmationDialog("确认停止并释放 \(session.name)？", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("停止释放", role: .destructive) {
-                Task { await stopSession() }
+                if store.runningJasnaInfo(for: currentSession).isRunning {
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                        confirmForceStopWithJasna = true
+                    }
+                } else {
+                    Task { await stopSession() }
+                }
             }
             Button("取消", role: .cancel) {}
+        }
+        .alert("仍有 Jasna 任务正在运行！", isPresented: $confirmForceStopWithJasna) {
+            Button("强制停止并释放", role: .destructive) {
+                Task { await stopSession() }
+            }
+            Button("暂不释放", role: .cancel) {}
+        } message: {
+            Text(store.runningJasnaInfo(for: currentSession).warningMessage)
         }
         .confirmationDialog("确认重启 \(session.name) 内核？", isPresented: $confirmRestart, titleVisibility: .visible) {
             Button("重启内核") {

@@ -1,6 +1,25 @@
 import Combine
 import SwiftUI
 
+struct NodeRunningJasnaInfo {
+    let isRunning: Bool
+    let count: Int
+    let titles: [String]
+
+    var warningMessage: String {
+        var lines = ["检测到当前节点仍有 \(count) 个 Jasna 任务正在运行中！"]
+        if !titles.isEmpty {
+            let preview = titles.prefix(3).map { "• \($0)" }
+            lines.append(contentsOf: preview)
+            if titles.count > 3 {
+                lines.append("• ... 等共 \(titles.count) 个任务")
+            }
+        }
+        lines.append("强制停止并释放 Colab 将立即中断推理、合成或上传进度，并丢失未保存的容器数据。是否确定仍要继续释放？")
+        return lines.joined(separator: "\n")
+    }
+}
+
 enum SetupWizardSource: String, Identifiable {
     case local
     case ssh
@@ -346,6 +365,52 @@ final class AppStore: ObservableObject {
             return pool.summary.running + pool.summary.dispatching
         }
         return pool.tasks.filter { $0.state == .running || $0.state == .dispatching }.count
+    }
+
+    func runningJasnaInfo(for session: SessionInfo) -> NodeRunningJasnaInfo {
+        let sessionKey = session.apiKey
+        let poolTasks = (taskPool?.tasks ?? []).filter { t in
+            guard t.state == .running || t.state == .dispatching else { return false }
+            return t.assignedNode == sessionKey || (!session.name.isEmpty && t.assignedNode == session.name)
+        }
+        let candidate = (taskPool?.nodes ?? []).first { n in
+            n.nodeKey == sessionKey || (!session.name.isEmpty && n.name == session.name)
+        }
+        let nodeRunningCount = candidate.map { max($0.runningTaskCount, max($0.activeSlots, $0.inFlightSlots)) } ?? 0
+
+        let runningText = (session.running ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasJasnaLabel = runningText.range(of: "jasna", options: .caseInsensitive) != nil
+        var sessionRunningCount = 0
+        if hasJasnaLabel {
+            let digits = runningText.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+            if let parsed = Int(digits), parsed > 0 {
+                sessionRunningCount = parsed
+            } else {
+                sessionRunningCount = 1
+            }
+        }
+
+        var seenTitles = Set<String>()
+        var titles: [String] = []
+        for task in poolTasks {
+            let trimmed = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && seenTitles.insert(trimmed).inserted {
+                titles.append(trimmed)
+            }
+        }
+        if titles.isEmpty,
+           let label = candidate?.runningTaskLabel.trimmingCharacters(in: .whitespacesAndNewlines),
+           !label.isEmpty {
+            titles.append(label)
+        }
+
+        let maxCount = max(poolTasks.count, max(nodeRunningCount, sessionRunningCount))
+        let isRunning = maxCount > 0 || hasJasnaLabel
+        return NodeRunningJasnaInfo(
+            isRunning: isRunning,
+            count: isRunning ? max(1, maxCount) : 0,
+            titles: titles
+        )
     }
 
     var connectedTerminalCount: Int {

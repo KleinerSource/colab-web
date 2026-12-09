@@ -45,6 +45,7 @@ import type {
   RcloneQuota,
   SessionInfo,
   SSHNodeConfig,
+  TaskPoolSnapshot,
   WizardSource,
 } from '../types';
 import {
@@ -67,6 +68,7 @@ import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ui/ConfirmDialog';
 import { Modal } from '../components/ui/Modal';
 import { CREATE_COLAB_BTN_TINTED_CLASS, CREATE_COLAB_DEVICE_LABEL } from '../constants/hardware';
+import { buildJasnaStopWarningDescription, getNodeRunningJasnaInfo } from '../utils/jasnaNodeTasks';
 import {
   formatRuntimeHours,
   getColabKernelBadgeMeta,
@@ -91,6 +93,7 @@ interface DevicesProps {
   onChangeAccountScope?: (scope: string) => void;
   health?: HealthInfo | null;
   jobs: Job[];
+  taskPool?: TaskPoolSnapshot | null;
   runtimeAlertIntervalHours?: number;
   colabRuntimeLimits?: ColabRuntimeLimits;
   onRefresh: () => void;
@@ -109,6 +112,7 @@ export const Devices: React.FC<DevicesProps> = ({
   onChangeAccountScope,
   health,
   jobs,
+  taskPool,
   runtimeAlertIntervalHours = 6,
   colabRuntimeLimits,
   onRefresh,
@@ -434,6 +438,19 @@ export const Devices: React.FC<DevicesProps> = ({
       tone: 'danger',
     });
     if (!ok) return;
+
+    const jasnaInfo = getNodeRunningJasnaInfo(session, taskPool);
+    if (jasnaInfo.running) {
+      const forceOk = await confirm({
+        title: `二次确认：设备 "${label}" 正在运行 Jasna 任务！`,
+        description: buildJasnaStopWarningDescription(jasnaInfo),
+        confirmLabel: '强制停止并释放',
+        cancelLabel: '暂不释放',
+        tone: 'danger',
+      });
+      if (!forceOk) return;
+    }
+
     setBusyAction(`stop:${key}`);
     try {
       if (session.is_orphan) {

@@ -23,7 +23,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { AccountSummary, HealthInfo, HistorySessionSummary, Job, SessionInfo, UsageInfo, WhoAmIInfo, WizardSource } from '../types';
+import type { AccountSummary, HealthInfo, HistorySessionSummary, Job, SessionInfo, TaskPoolSnapshot, UsageInfo, WhoAmIInfo, WizardSource } from '../types';
 import {
   AccountBadge,
   getAccountDotClass,
@@ -40,6 +40,7 @@ import type { NavTab } from '../components/Layout';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ui/ConfirmDialog';
+import { buildJasnaStopWarningDescription, getNodeRunningJasnaInfo } from '../utils/jasnaNodeTasks';
 import {
   COLAB_RUNTIME_HOURS_PRO_PLUS,
   COLAB_RUNTIME_HOURS_STANDARD,
@@ -62,6 +63,7 @@ interface DashboardProps {
   usageError: string;
   health: HealthInfo | null;
   jobs: Job[];
+  taskPool?: TaskPoolSnapshot | null;
   runtimeAlertIntervalHours?: number;
   colabRuntimeLimits?: ColabRuntimeLimits;
   onNavigate: (tab: NavTab, session?: string) => void;
@@ -89,6 +91,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   usageError,
   health,
   jobs,
+  taskPool,
   runtimeAlertIntervalHours = 6,
   colabRuntimeLimits,
   onNavigate,
@@ -183,6 +186,19 @@ export const Dashboard: React.FC<DashboardProps> = ({
       tone: 'danger',
     });
     if (!ok) return;
+
+    const jasnaInfo = getNodeRunningJasnaInfo(session, taskPool);
+    if (jasnaInfo.running) {
+      const forceOk = await confirm({
+        title: `二次确认：设备 "${label}" 正在运行 Jasna 任务！`,
+        description: buildJasnaStopWarningDescription(jasnaInfo),
+        confirmLabel: '强制停止并释放',
+        cancelLabel: '暂不释放',
+        tone: 'danger',
+      });
+      if (!forceOk) return;
+    }
+
     if (session.is_orphan) {
       setBusyOrphanKey(`stop:${key}`);
     }

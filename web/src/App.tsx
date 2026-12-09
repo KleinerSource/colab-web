@@ -734,6 +734,7 @@ const AppInner: React.FC = () => {
             usageError={usageError}
             health={health}
             jobs={scopedJobs}
+            taskPool={taskPool}
             runtimeAlertIntervalHours={runtimeAlertIntervalHours}
             colabRuntimeLimits={colabRuntimeLimits}
             onNavigate={navigate}
@@ -752,6 +753,7 @@ const AppInner: React.FC = () => {
             onChangeAccountScope={setAccountScope}
             health={health}
             jobs={scopedJobs}
+            taskPool={taskPool}
             runtimeAlertIntervalHours={runtimeAlertIntervalHours}
             colabRuntimeLimits={colabRuntimeLimits}
             onRefresh={() => void refreshAll(true)}

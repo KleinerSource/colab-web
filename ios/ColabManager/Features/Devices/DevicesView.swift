@@ -9,6 +9,7 @@ struct DevicesView: View {
 
     @State private var selectedJob: Job?
     @State private var confirmStopSession: SessionInfo?
+    @State private var forceStopJasnaSession: SessionInfo?
     @State private var confirmRestartSession: SessionInfo?
     @State private var confirmStopIdle = false
     @State private var busySession: String?
@@ -422,12 +423,37 @@ struct DevicesView: View {
                 if let sess = confirmStopSession {
                     let targetName = sess.isOrphan ? sess.endpoint : sess.name
                     Button(sess.isOrphan ? "释放 \(targetName)" : "停止并释放 \(targetName)", role: .destructive) {
-                        Task { await stopSession(sess) }
+                        if store.runningJasnaInfo(for: sess).isRunning {
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 150_000_000)
+                                forceStopJasnaSession = sess
+                            }
+                        } else {
+                            Task { await stopSession(sess) }
+                        }
                     }
                 }
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("停止后当前 VM 内存与未保存的 /content 数据将会丢失。")
+            }
+            .alert(
+                "仍有 Jasna 任务正在运行！",
+                isPresented: Binding(
+                    get: { forceStopJasnaSession != nil },
+                    set: { if !$0 { forceStopJasnaSession = nil } }
+                ),
+                presenting: forceStopJasnaSession
+            ) { sess in
+                Button("强制停止并释放", role: .destructive) {
+                    forceStopJasnaSession = nil
+                    Task { await stopSession(sess) }
+                }
+                Button("暂不释放", role: .cancel) {
+                    forceStopJasnaSession = nil
+                }
+            } message: { sess in
+                Text(store.runningJasnaInfo(for: sess).warningMessage)
             }
             .confirmationDialog(
                 "确认重启内核？",

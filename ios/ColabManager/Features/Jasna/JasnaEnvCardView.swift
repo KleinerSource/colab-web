@@ -260,22 +260,6 @@ struct JasnaEnvCardView: View {
                                 }
                             }
                         }
-                        if overview.env.legacyActivated == true {
-                            StatusBadge(
-                                text: "旧版激活",
-                                color: .secondary,
-                                compact: true
-                            )
-                        }
-                        Button(action: onActivate) {
-                            StatusBadge(
-                                text: "+ Key",
-                                color: .orange,
-                                icon: "plus",
-                                compact: true
-                            )
-                        }
-                        .buttonStyle(.plain)
                     }
                     let uploadBadge = uploadChannelBadge
                     Button(action: onConfigureDrive) {

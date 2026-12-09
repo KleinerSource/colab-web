@@ -324,7 +324,7 @@ struct JasnaKeyManagerSheet: View {
         let procRatio = maxSlots > 0 ? Double(key.activeProcesses) / Double(maxSlots) : 0
         let devRatio = maxSlots > 0 ? Double(key.activeDevices) / Double(maxSlots) : 0
         let tint = Self.statusColor(for: key)
-        let shouldShowStatusBadge = !key.enabled || key.status == "full" || key.status == "cooldown" || key.status == "busy"
+        let shouldShowStatusBadge = !key.enabled || key.status == "cooldown" || key.status == "busy"
         let nodeSummary = key.nodes.map { $0.nodeName.isEmpty ? $0.nodeKey : $0.nodeName }.joined(separator: "、")
 
         return HStack(spacing: 12) {
@@ -637,7 +637,9 @@ private struct JasnaKeyDetailView: View {
 
                     Spacer(minLength: 6)
 
-                    StatusBadge(text: key.statusLabel, color: tint, compact: true)
+                    if !key.enabled || key.status != "full" {
+                        StatusBadge(text: key.statusLabel, color: tint, compact: true)
+                    }
                 }
                 .padding(.vertical, 2)
 

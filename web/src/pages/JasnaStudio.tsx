@@ -3269,24 +3269,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                               </span>
                             );
                           })}
-                          {overview.env.legacy_activated && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full leading-4 border border-slate-400/30 bg-slate-500/10 text-slate-400 text-[10px]">
-                              旧版激活
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={openActivateModalForCurrentNode}
-                            title={
-                              hasMultiGPU
-                                ? '为多卡节点追加绑定另一个 Jasna Key 以突破单 Key 3 进程上限'
-                                : '切换或追加 Jasna Key'
-                            }
-                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full leading-4 border border-slate-300 dark:border-slate-700 text-[10px] text-slate-500 dark:text-slate-300 hover:border-amber-500/40 hover:text-amber-500 cursor-pointer"
-                          >
-                            <Plus className="w-2.5 h-2.5" />
-                            Key
-                          </button>
                         </div>
                       );
                     }

@@ -1575,20 +1575,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
           </div>
         }
         headerExtra={
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setAdvancedOpen((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-xs font-medium cursor-pointer transition-colors ${
-                advancedOpen
-                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-600 dark:text-amber-300'
-                  : 'border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
-              }`}
-            >
-              <span>高级参数</span>
-              {advancedOpen ? <ChevronLeft className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-            </button>
-            <div className="flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1 text-xs">
+          <div className="flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1 text-xs">
             <button
               type="button"
               onClick={() => setMode('run')}
@@ -1614,7 +1601,6 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
             >
               试用测速 (trial)
             </button>
-            </div>
           </div>
         }
         footer={

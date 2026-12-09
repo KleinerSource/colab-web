@@ -1128,14 +1128,36 @@ struct PublishTasksRequest: Encodable {
     }
 }
 
+struct SkippedDuplicateItem: Codable {
+    let name: String
+    let source: String
+    let input: String
+    let reason: String
+    let existingTaskId: String?
+    let existingState: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case source
+        case input
+        case reason
+        case existingTaskId = "existing_task_id"
+        case existingState = "existing_state"
+    }
+}
+
 struct PublishTasksResponse: Codable {
     let tasks: [ManagedTask]
     let batchId: String?
+    let skippedDuplicates: Int
+    let skippedItems: [SkippedDuplicateItem]
     let snapshot: TaskPoolSnapshot
 
     enum CodingKeys: String, CodingKey {
         case tasks
         case batchId = "batch_id"
+        case skippedDuplicates = "skipped_duplicates"
+        case skippedItems = "skipped_items"
         case snapshot
     }
 
@@ -1143,6 +1165,8 @@ struct PublishTasksResponse: Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         tasks = try c.decodeIfPresent([ManagedTask].self, forKey: .tasks) ?? []
         batchId = try c.decodeIfPresent(String.self, forKey: .batchId)
+        skippedDuplicates = try c.decodeIfPresent(Int.self, forKey: .skippedDuplicates) ?? 0
+        skippedItems = try c.decodeIfPresent([SkippedDuplicateItem].self, forKey: .skippedItems) ?? []
         snapshot = try c.decodeIfPresent(TaskPoolSnapshot.self, forKey: .snapshot) ?? TaskPoolSnapshot()
     }
 }

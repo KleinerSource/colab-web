@@ -135,14 +135,14 @@ struct JasnaKeyManagerSheet: View {
                 )
                 Divider().frame(height: 26)
                 summaryMetric(
-                    title: "并发进程",
+                    title: "并行名额",
                     value: "\(summary.activeProcesses)/\(summary.totalProcessCapacity)",
                     tint: summary.activeProcesses > 0 ? Color.green : Color.primary
                 )
                 Divider().frame(height: 26)
                 summaryMetric(
-                    title: "绑定设备",
-                    value: "\(summary.activeDevices)/\(summary.totalDeviceCapacity)",
+                    title: "已激活设备",
+                    value: "\(summary.activeDevices)台",
                     tint: summary.activeDevices > 0 ? Color.blue : Color.primary
                 )
                 Divider().frame(height: 26)
@@ -322,7 +322,6 @@ struct JasnaKeyManagerSheet: View {
     private func keyListRow(_ key: JasnaKeyStatus) -> some View {
         let maxSlots = max(0, key.maxSlots)
         let procRatio = maxSlots > 0 ? Double(key.activeProcesses) / Double(maxSlots) : 0
-        let devRatio = maxSlots > 0 ? Double(key.activeDevices) / Double(maxSlots) : 0
         let tint = Self.statusColor(for: key)
         let shouldShowStatusBadge = !key.enabled || key.status == "cooldown" || key.status == "busy"
         let nodeSummary = key.nodes.map { $0.nodeName.isEmpty ? $0.nodeKey : $0.nodeName }.joined(separator: "、")
@@ -365,7 +364,7 @@ struct JasnaKeyManagerSheet: View {
                             .foregroundStyle(.orange)
                             .lineLimit(1)
                     } else {
-                        Text("进程 \(key.activeProcesses)/\(maxSlots)\(key.inFlightSlots > 0 ? "+\(key.inFlightSlots)" : "") · 设备 \(key.activeDevices)/\(maxSlots)")
+                        Text("并行 \(key.activeProcesses)/\(maxSlots)\(key.inFlightSlots > 0 ? "+\(key.inFlightSlots)" : "") · 已激活 \(key.activeDevices) 台")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -373,16 +372,10 @@ struct JasnaKeyManagerSheet: View {
                 }
 
                 if maxSlots > 0 {
-                    HStack(spacing: 8) {
-                        CapsuleProgressBar(
-                            fraction: procRatio,
-                            tint: key.activeProcesses >= maxSlots ? .red : .green
-                        )
-                        CapsuleProgressBar(
-                            fraction: devRatio,
-                            tint: key.activeDevices >= maxSlots ? .orange : .blue
-                        )
-                    }
+                    CapsuleProgressBar(
+                        fraction: procRatio,
+                        tint: key.activeProcesses >= maxSlots ? .red : .green
+                    )
                     .padding(.top, 1)
                 }
 
@@ -702,25 +695,15 @@ private struct JasnaKeyDetailView: View {
                 }
                 .padding(.vertical, 2)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("绑定设备")
-                            .font(.subheadline)
-                        Spacer()
-                        Text("\(key.activeDevices)/\(maxSlots)")
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    CapsuleProgressBar(
-                        fraction: maxSlots > 0 ? Double(key.activeDevices) / Double(maxSlots) : 0,
-                        tint: maxSlots > 0 && key.activeDevices >= maxSlots ? .orange : .blue
-                    )
+                LabeledContent("已激活设备") {
+                    Text("\(key.activeDevices) 台")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.vertical, 2)
             } header: {
                 Text("额度与负载")
             } footer: {
-                Text("单个激活码官方最多支持 3 台设备并发。当前外部已占用 \(key.externalUsedSlots) 次，本机可调度 \(maxSlots) 次。")
+                Text("单个激活码可部署激活多台设备，全局同时运行 Jasna 上限 3 个并发进程。当前外部已占用 \(key.externalUsedSlots) 个名额，本机可用 \(maxSlots) 个并发名额。")
             }
 
             Section("名称与备注") {
@@ -800,7 +783,7 @@ private struct JasnaKeyDetailView: View {
                     }
                 }
 
-                if key.enabled && key.freeDeviceSlots > 0 && !bindCandidates.isEmpty {
+                if key.enabled && key.maxSlots > 0 && !bindCandidates.isEmpty {
                     Menu {
                         ForEach(bindCandidates) { node in
                             Button {
@@ -819,7 +802,7 @@ private struct JasnaKeyDetailView: View {
                 Text("绑定节点 (\(key.nodes.count))")
             } footer: {
                 if !key.nodes.isEmpty {
-                    Text("对空闲已绑定节点左滑或点击「解绑」可释放设备槽位。")
+                    Text("对空闲已绑定节点左滑或点击「解绑」可移除该设备的 Key 绑定记录。")
                 }
             }
 
@@ -1010,7 +993,7 @@ private struct AddSingleJasnaKeySheet: View {
                 } header: {
                     Text("可用额度配额")
                 } footer: {
-                    Text("单 Key 官方上限 3 台设备，可根据外部已占用名额调整本机可调度次数。")
+                    Text("单 Key 全局同时运行上限 3 个并发进程（可部署超过 3 台设备），可根据外部已占用名额调整本机可用次数。")
                 }
 
                 Section("备注") {

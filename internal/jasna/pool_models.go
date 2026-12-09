@@ -286,11 +286,23 @@ type PublishTasksRequest struct {
 	Dispatch           DispatchPolicy  `json:"dispatch"`
 }
 
+// SkippedDuplicateItem describes a single requested video/directory skipped during task publish because an identical active task or duplicate input already existed.
+type SkippedDuplicateItem struct {
+	Name           string `json:"name"`
+	Source         string `json:"source"`
+	Input          string `json:"input"`
+	Reason         string `json:"reason"`
+	ExistingTaskID string `json:"existing_task_id,omitempty"`
+	ExistingState  string `json:"existing_state,omitempty"`
+}
+
 // PublishTasksResponse returns the newly created ManagedTask records and current pool snapshot.
 type PublishTasksResponse struct {
-	Tasks    []ManagedTask    `json:"tasks"`
-	BatchID  string           `json:"batch_id,omitempty"`
-	Snapshot TaskPoolSnapshot `json:"snapshot"`
+	Tasks             []ManagedTask          `json:"tasks"`
+	BatchID           string                 `json:"batch_id,omitempty"`
+	SkippedDuplicates int                    `json:"skipped_duplicates,omitempty"`
+	SkippedItems      []SkippedDuplicateItem `json:"skipped_items,omitempty"`
+	Snapshot          TaskPoolSnapshot       `json:"snapshot"`
 }
 
 // UpdateManagedTaskRequest edits mutable scheduling/spec fields on a non-active task.

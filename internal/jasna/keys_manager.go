@@ -339,7 +339,7 @@ func (m *Manager) ActivateOnlineWithOptions(ctx context.Context, session string,
 		var best *JasnaKeyStatus
 		for i := range snap.Keys {
 			k := &snap.Keys[i]
-			if !k.Enabled || k.FreeDeviceSlots <= 0 {
+			if !k.Enabled || k.MaxSlots <= 0 {
 				continue
 			}
 			alreadyOnNode := false
@@ -352,17 +352,19 @@ func (m *Manager) ActivateOnlineWithOptions(ctx context.Context, session string,
 			if alreadyOnNode {
 				continue
 			}
+			// Balance across keys by fewest bound devices per available process capacity ratio,
+			// then fewest running processes, then oldest key.
 			if best == nil ||
-				k.FreeDeviceSlots > best.FreeDeviceSlots ||
-				(k.FreeDeviceSlots == best.FreeDeviceSlots && k.ActiveDevices < best.ActiveDevices) ||
-				(k.FreeDeviceSlots == best.FreeDeviceSlots && k.ActiveDevices == best.ActiveDevices && k.ActiveProcesses < best.ActiveProcesses) ||
-				(k.FreeDeviceSlots == best.FreeDeviceSlots && k.ActiveDevices == best.ActiveDevices && k.ActiveProcesses == best.ActiveProcesses && k.CreatedAt < best.CreatedAt) {
+				(k.ActiveDevices*best.MaxSlots < best.ActiveDevices*k.MaxSlots) ||
+				(k.ActiveDevices*best.MaxSlots == best.ActiveDevices*k.MaxSlots && k.ActiveDevices < best.ActiveDevices) ||
+				(k.ActiveDevices*best.MaxSlots == best.ActiveDevices*k.MaxSlots && k.ActiveDevices == best.ActiveDevices && k.ActiveProcesses < best.ActiveProcesses) ||
+				(k.ActiveDevices*best.MaxSlots == best.ActiveDevices*k.MaxSlots && k.ActiveDevices == best.ActiveDevices && k.ActiveProcesses == best.ActiveProcesses && k.CreatedAt < best.CreatedAt) {
 				best = k
 			}
 		}
 		if best == nil {
 			m.keyAllocMu.Unlock()
-			return nil, errors.New("当前没有可用设备配额的 Jasna Key（所有启用 Key 均已无剩余设备名额，或已全部绑定到该节点）")
+			return nil, errors.New("当前没有可用配额的 Jasna Key（所有启用 Key 可用名额为 0，或已全部绑定到该节点）")
 		}
 		rec, ok := ks.Get(best.ID)
 		if !ok {
@@ -379,22 +381,6 @@ func (m *Manager) ActivateOnlineWithOptions(ctx context.Context, session string,
 		if !rec.Enabled {
 			m.keyAllocMu.Unlock()
 			return nil, fmt.Errorf("Jasna Key「%s」已停用，请先启用后再激活", rec.Name)
-		}
-		for i := range snap.Keys {
-			if snap.Keys[i].ID == rec.ID {
-				alreadyOnNode := false
-				for _, u := range snap.Keys[i].Nodes {
-					if u.NodeKey == canonSession {
-						alreadyOnNode = true
-						break
-					}
-				}
-				if !alreadyOnNode && snap.Keys[i].FreeDeviceSlots <= 0 {
-					m.keyAllocMu.Unlock()
-					return nil, fmt.Errorf("Jasna Key「%s」已达到当前可用设备上限 (%d/%d)，无法再激活到新设备", rec.Name, snap.Keys[i].ActiveDevices, snap.Keys[i].MaxSlots)
-				}
-				break
-			}
 		}
 		chosenRec = rec
 	}
@@ -676,14 +662,14 @@ func (m *Manager) buildKeyPoolSnapshotWithInFlight(now time.Time, inFlightAct ma
 		limit := rec.EffectiveMaxSlots()
 		effectiveProcs := totalProcs + totalInFlight
 		freeProcs := max(0, limit-effectiveProcs)
-		freeDevices := max(0, limit-activeDevices)
+		freeDevices := limit
 
 		statusStr := "available"
 		if !rec.Enabled {
 			statusStr = "disabled"
 			freeProcs = 0
 			freeDevices = 0
-		} else if limit == 0 || effectiveProcs >= limit || activeDevices >= limit {
+		} else if limit == 0 || effectiveProcs >= limit {
 			statusStr = "full"
 		} else if effectiveProcs > 0 {
 			statusStr = "busy"
@@ -697,7 +683,7 @@ func (m *Manager) buildKeyPoolSnapshotWithInFlight(now time.Time, inFlightAct ma
 			summary.ActiveProcesses += min(limit, effectiveProcs)
 			summary.FreeProcessSlots += freeProcs
 			summary.TotalDeviceCapacity += limit
-			summary.ActiveDevices += min(limit, activeDevices)
+			summary.ActiveDevices += activeDevices
 			summary.FreeDeviceSlots += freeDevices
 		}
 
@@ -887,22 +873,17 @@ func (m *Manager) AllocateKeysForNodes(nodeKeys []string, preferredKeyIDs []stri
 
 		var best *simKey
 		for _, c := range candidates {
+			if c.status.MaxSlots <= 0 {
+				continue
+			}
 			if _, already := c.boundNodes[canon]; already {
 				continue
 			}
-			if c.activeDevices >= c.status.MaxSlots {
-				continue
-			}
-			bestFree := -1
-			if best != nil {
-				bestFree = best.status.MaxSlots - best.activeDevices
-			}
-			curFree := c.status.MaxSlots - c.activeDevices
 			if best == nil ||
-				curFree > bestFree ||
-				(curFree == bestFree && c.activeDevices < best.activeDevices) ||
-				(curFree == bestFree && c.activeDevices == best.activeDevices && c.status.ActiveProcesses < best.status.ActiveProcesses) ||
-				(curFree == bestFree && c.activeDevices == best.activeDevices && c.status.ActiveProcesses == best.status.ActiveProcesses && c.status.CreatedAt < best.status.CreatedAt) {
+				(c.activeDevices*best.status.MaxSlots < best.activeDevices*c.status.MaxSlots) ||
+				(c.activeDevices*best.status.MaxSlots == best.activeDevices*c.status.MaxSlots && c.activeDevices < best.activeDevices) ||
+				(c.activeDevices*best.status.MaxSlots == best.activeDevices*c.status.MaxSlots && c.activeDevices == best.activeDevices && c.status.ActiveProcesses < best.status.ActiveProcesses) ||
+				(c.activeDevices*best.status.MaxSlots == best.activeDevices*c.status.MaxSlots && c.activeDevices == best.activeDevices && c.status.ActiveProcesses == best.status.ActiveProcesses && c.status.CreatedAt < best.status.CreatedAt) {
 				best = c
 			}
 		}
@@ -912,7 +893,7 @@ func (m *Manager) AllocateKeysForNodes(nodeKeys []string, preferredKeyIDs []stri
 				NodeKey:  trimmed,
 				NodeName: nodeName,
 				Action:   "skip_quota_exceeded",
-				Reason:   "可用 Jasna Key 配额不足（所有启用 Key 已无剩余设备名额）",
+				Reason:   "当前没有可用名额的 Jasna Key（未配置可用 Key 或可用次数为 0）",
 			})
 			continue
 		}

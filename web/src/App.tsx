@@ -1031,7 +1031,6 @@ const AppInner: React.FC = () => {
         }
         allSessions={sessions}
         nodeCandidates={taskPool?.nodes || []}
-        jasnaKeys={jasnaKeys}
         cfgMeta={quickJasnaCfgMeta}
         initialFiles={quickCreateTaskReq}
         onClose={() => setQuickCreateTaskReq(null)}

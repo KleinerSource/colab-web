@@ -97,6 +97,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
     Math.max(1, Math.min(24, initialConfig?.max_concurrent || 3))
   );
   const [autoActivate, setAutoActivate] = useState(false);
+  const [selectedDeployKeyId, setSelectedDeployKeyId] = useState('');
 
   const [syncRcloneConfig, setSyncRcloneConfig] = useState(false);
   const [rcloneConfig, setRcloneConfig] = useState('');
@@ -161,7 +162,11 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
     () => nodes.filter((n) => selectedSet.has(n.node_key) && !n.activated),
     [nodes, selectedSet]
   );
-  const freeKeyDeviceSlots = jasnaKeys?.summary.free_device_slots ?? 0;
+  const enabledKeysWithQuota = useMemo(
+    () => (jasnaKeys?.keys || []).filter((k) => k.enabled && (k.max_slots ?? 3) > 0),
+    [jasnaKeys]
+  );
+  const totalParallelCapacity = jasnaKeys?.summary.total_process_capacity ?? 0;
 
   const toggleNode = (key: string) => {
     setSelectedNodes((prev) =>
@@ -302,6 +307,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         sync_rclone_config: effectiveSyncRclone,
         rclone_config: effectiveSyncRclone ? rcloneConfig.trim() : undefined,
         auto_activate: autoActivate,
+        preferred_key_ids: autoActivate && selectedDeployKeyId ? [selectedDeployKeyId] : undefined,
       });
       if (res.queued) {
         pushToast({
@@ -764,7 +770,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
             </label>
           </div>
 
-          <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-1.5">
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-2">
             <label className="flex items-center justify-between gap-2 text-slate-800 dark:text-slate-200 font-semibold cursor-pointer">
               <span className="flex items-center gap-2">
                 <input
@@ -773,22 +779,44 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                   onChange={(e) => setAutoActivate(e.target.checked)}
                   className="accent-amber-500"
                 />
-                部署完成后从 Key 管理器自动分配并激活未激活节点
+                部署完成后自动使用 Key 在线激活未激活节点
               </span>
               {jasnaKeys && (
                 <span className="text-[11px] font-mono text-amber-600 dark:text-amber-300 shrink-0">
-                  剩余设备配额 {freeKeyDeviceSlots} · 待激活 {unactivatedSelectedNodes.length} 台
+                  并行总名额 {totalParallelCapacity} · 待激活 {unactivatedSelectedNodes.length} 台
                 </span>
               )}
             </label>
             {autoActivate && (
-              <p className="pl-5 text-[11px] text-slate-600 dark:text-slate-400">
-                {unactivatedSelectedNodes.length === 0
-                  ? '所选节点均已激活，将自动跳过重复激活。'
-                  : freeKeyDeviceSlots >= unactivatedSelectedNodes.length
-                  ? `配额充足：将为 ${unactivatedSelectedNodes.length} 台未激活节点自动均衡分配 Key 并在运行时就绪后自动在线激活。`
-                  : `配额预警：可用 Key 剩余设备槽位仅 ${freeKeyDeviceSlots} 个，少于待激活节点数（${unactivatedSelectedNodes.length} 台），超出部分将跳过激活，请先在 Key 管理器补充新 Key。`}
-              </p>
+              <div className="pl-5 space-y-2">
+                {enabledKeysWithQuota.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="text-[11px] text-slate-500 shrink-0">激活使用 Key</label>
+                    <select
+                      value={selectedDeployKeyId}
+                      onChange={(e) => setSelectedDeployKeyId(e.target.value)}
+                      className="flex-1 min-w-[200px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="">自动均衡分配（按已激活设备最少均衡分配 Key 池）</option>
+                      {enabledKeysWithQuota.map((k) => (
+                        <option key={k.id} value={k.id}>
+                          {k.name} ({k.masked_code} · 并行 {k.active_processes}/{k.max_slots ?? 3} · 已激活{' '}
+                          {k.active_devices} 台)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                  {unactivatedSelectedNodes.length === 0
+                    ? '所选节点均已激活，将自动跳过重复激活。'
+                    : enabledKeysWithQuota.length === 0
+                    ? '当前暂无可用 Key（需启用且剩余名额 > 0），请先在 Key 管理器添加或调整额度。'
+                    : selectedDeployKeyId
+                    ? `将使用所选 Key 为 ${unactivatedSelectedNodes.length} 台待激活节点在线激活；同一 Key 可部署到多台设备，运行时共享其并发进程名额。`
+                    : `将为 ${unactivatedSelectedNodes.length} 台未激活节点在运行时就绪后自动分配 Key 在线激活（同 Key 可激活多台设备，运行时共享并发进程名额）。`}
+                </p>
+              </div>
             )}
           </div>
       </form>

@@ -31,7 +31,6 @@ struct JasnaPublishTaskSheet: View {
     @State private var dispatchMode: DispatchMode = .auto
     @State private var targetNode = ""
     @State private var targetGPU = ""
-    @State private var targetKeyId = ""
     @State private var candidateNodes: Set<String> = []
     @State private var allowAutoReassign = true
 
@@ -665,16 +664,6 @@ struct JasnaPublishTaskSheet: View {
 
             if dispatchMode != .pinned {
                 Toggle("节点故障/超限时自动改派其他就绪节点", isOn: $allowAutoReassign)
-            }
-            if let keys = store.jasnaKeys?.keys.filter(\.enabled), !keys.isEmpty {
-                Picker("指定 Jasna Key（可选）", selection: $targetKeyId) {
-                    Text("自动选择可用 Key").tag("")
-                    ForEach(keys) { key in
-                        let maxSlots = max(0, key.maxSlots)
-                        Text("\(key.name) (进程 \(key.activeProcesses)/\(maxSlots) · 设备 \(key.activeDevices)/\(maxSlots))")
-                            .tag(key.id)
-                    }
-                }
             }
         } header: {
             Text("节点调度")
@@ -1396,7 +1385,6 @@ struct JasnaPublishTaskSheet: View {
             dispatchMode = DispatchMode(rawValue: src.dispatch.mode) ?? .auto
             targetNode = src.dispatch.targetNode.isEmpty ? initialSession : src.dispatch.targetNode
             targetGPU = src.dispatch.targetGPU
-            targetKeyId = src.dispatch.targetKeyId
             candidateNodes = Set(src.dispatch.candidateNodes)
             allowAutoReassign = src.dispatch.allowAutoReassign
 
@@ -1759,8 +1747,7 @@ struct JasnaPublishTaskSheet: View {
             targetGPU: effectiveDispatchMode == .pinned ? targetGPU : "",
             candidateNodes: effectiveDispatchMode == .pool ? filteredPool : [],
             allowAutoReassign: effectiveDispatchMode == .pinned ? false : allowAutoReassign,
-            maxRetries: 3,
-            targetKeyId: targetKeyId
+            maxRetries: 3
         )
         let effectiveAutoUpload = (mode == "run") && autoUpload
         let effectiveUploadMode = effectiveAutoUpload ? "" : "none"
@@ -1855,7 +1842,25 @@ struct JasnaPublishTaskSheet: View {
 
             let res = try await store.api.publishManagedTasks(req)
             store.taskPool = res.snapshot
-            store.showToast(.success, title: "已发布 \(res.tasks.count) 个任务", detail: "已持久保存在本地中央任务池")
+            let skippedCnt = res.skippedDuplicates > 0 ? res.skippedDuplicates : res.skippedItems.count
+            let previewNames = res.skippedItems.prefix(3).map { item -> String in
+                let trimmedName = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmedName.isEmpty ? item.input : trimmedName
+            }.filter { !$0.isEmpty }
+            let previewText = previewNames.isEmpty ? "" : "\(previewNames.joined(separator: "、"))\(skippedCnt > 3 ? " 等 \(skippedCnt) 个" : "")"
+            if res.tasks.isEmpty && skippedCnt > 0 {
+                let detail = previewText.isEmpty
+                    ? "等待队列或运行中已存在相同路径/链接，未重复创建"
+                    : "等待队列或运行中已存在相同路径/链接：\(previewText)"
+                store.showToast(.info, title: "已自动忽略 \(skippedCnt) 个重复任务", detail: detail)
+            } else if skippedCnt > 0 {
+                let detail = previewText.isEmpty
+                    ? "已持久保存在本地中央任务池，自动忽略 \(skippedCnt) 个重复项"
+                    : "已持久保存在本地中央任务池；已忽略重复：\(previewText)"
+                store.showToast(.success, title: "已发布 \(res.tasks.count) 个任务（自动忽略 \(skippedCnt) 个重复）", detail: detail)
+            } else {
+                store.showToast(.success, title: "已发布 \(res.tasks.count) 个任务", detail: "已持久保存在本地中央任务池")
+            }
             onPublished?(res.tasks)
             dismiss()
         } catch {

@@ -59,6 +59,7 @@ type Scheduler struct {
 	poolStore *TaskPoolStore
 
 	mu                   sync.Mutex
+	publishMu            sync.Mutex
 	dispatchMu           sync.Mutex
 	inFlight             map[string]int // nodeKey -> reserved dispatching slots
 	inFlightByKey        map[string]int // keyID -> reserved dispatching slots across cluster
@@ -864,14 +865,9 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 				}
 				continue
 			}
-			_, alreadyActiveDev := kst.ActiveDevices[nkKey]
-			if !alreadyActiveDev && len(kst.ActiveDevices) >= kst.MaxSlots {
-				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」已达 %d 台独立设备上限", kst.Name, kst.MaxSlots))
-				continue
-			}
 			freeKeyProcs := max(0, kst.MaxSlots-kst.ActiveProcs)
 			if freeKeyProcs == 0 {
-				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」已达全局上限 (%d/%d 进程)", kst.Name, kst.ActiveProcs, kst.MaxSlots))
+				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」已达全局并行上限 (%d/%d 名额)", kst.Name, kst.ActiveProcs, kst.MaxSlots))
 				continue
 			}
 			managedPermittedSlots += freeKeyProcs
@@ -1712,9 +1708,6 @@ func (s *Scheduler) runDispatchCycle() {
 							}
 							procsHere := kst.ProcsByNode[nk]
 							if cdUntil, cooling := kst.CoolingUntilByNode[nk]; cooling && cdUntil.After(now) && procsHere == 0 {
-								continue
-							}
-							if _, activeDev := kst.ActiveDevices[nk]; !activeDev && len(kst.ActiveDevices) >= kst.MaxSlots {
 								continue
 							}
 							remKeySlots += max(0, kst.MaxSlots-kst.ActiveProcs)
@@ -3487,12 +3480,9 @@ func (s *Scheduler) pickBestKeyForNode(cand NodeScheduleCandidate, task ManagedT
 			return kst.Name, 0, 0, 0, false, fmt.Sprintf("Key「%s」在当前节点冷却中", kst.Name)
 		}
 		activeDevs = len(kst.ActiveDevices)
-		if _, alreadyActiveDev := kst.ActiveDevices[nk]; !alreadyActiveDev && activeDevs >= kst.MaxSlots {
-			return kst.Name, 0, 0, activeDevs, false, fmt.Sprintf("Key「%s」已达 %d 台独立设备上限", kst.Name, kst.MaxSlots)
-		}
 		freeProcs = max(0, kst.MaxSlots-kst.ActiveProcs)
 		if freeProcs == 0 {
-			return kst.Name, 0, procsHere, activeDevs, false, fmt.Sprintf("Key「%s」已达全局上限 (%d/%d 进程)", kst.Name, kst.ActiveProcs, kst.MaxSlots)
+			return kst.Name, 0, procsHere, activeDevs, false, fmt.Sprintf("Key「%s」已达全局并行上限 (%d/%d 名额)", kst.Name, kst.ActiveProcs, kst.MaxSlots)
 		}
 		return kst.Name, freeProcs, procsHere, activeDevs, true, ""
 	}
@@ -4958,6 +4948,25 @@ func buildSubmitTaskRequestFromManaged(task ManagedTask) SubmitTaskRequest {
 	return req
 }
 
+func (s *Scheduler) collectActiveTasksForDedupe() []ManagedTask {
+	var active []ManagedTask
+	if s.poolStore != nil {
+		for _, t := range s.poolStore.List() {
+			if isManagedTaskActiveForDedupe(t.State) {
+				active = append(active, t)
+			}
+		}
+	}
+	s.mu.Lock()
+	for _, t := range s.externalTasks {
+		if isManagedTaskActiveForDedupe(t.State) {
+			active = append(active, cloneManagedTask(t))
+		}
+	}
+	s.mu.Unlock()
+	return active
+}
+
 // PublishTasks creates 1 or N ManagedTasks in local storage and triggers immediate scheduling.
 func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (*PublishTasksResponse, error) {
 	if err := ValidatePublishRequest(&req); err != nil {
@@ -5095,26 +5104,34 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	var toCreate []ManagedTask
+	var created []ManagedTask
+	var skippedItems []SkippedDuplicateItem
 	batchID := ""
 
+	s.publishMu.Lock()
+	var skipDir bool
+	skippedItems, skipDir = filterDuplicatePublishRequest(&req, s.collectActiveTasksForDedupe())
+
 	if req.InputSource == "dir" {
-		title := strings.TrimSpace(req.Title)
-		if title == "" {
-			title = "目录批处理: " + path.Base(req.InputDir)
+		if !skipDir {
+			title := strings.TrimSpace(req.Title)
+			if title == "" {
+				title = "目录批处理: " + path.Base(req.InputDir)
+			}
+			toCreate = append(toCreate, ManagedTask{
+				ID:          "mt_" + randomHex(4),
+				Title:       title,
+				InputSource: "dir",
+				InputDir:    req.InputDir,
+				Spec:        spec,
+				Dispatch:    dispatch,
+				State:       StatePending,
+				WaitReason:  "等待调度器评估可用节点...",
+				CreatedAt:   nowISO,
+				QueuedAt:    nowISO,
+				UpdatedAt:   nowISO,
+			})
 		}
-		toCreate = append(toCreate, ManagedTask{
-			ID:          "mt_" + randomHex(4),
-			Title:       title,
-			InputSource: "dir",
-			InputDir:    req.InputDir,
-			Spec:        spec,
-			Dispatch:    dispatch,
-			State:       StatePending,
-			WaitReason:  "等待调度器评估可用节点...",
-			CreatedAt:   nowISO,
-			QueuedAt:    nowISO,
-			UpdatedAt:   nowISO,
-		})
 	} else if len(req.Inputs) > 1 && req.SplitMode == SplitModeSingleBatch {
 		batchID = "batch_" + randomHex(4)
 		title := strings.TrimSpace(req.Title)
@@ -5143,7 +5160,7 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 			QueuedAt:    nowISO,
 			UpdatedAt:   nowISO,
 		})
-	} else {
+	} else if len(req.Inputs) > 0 {
 		total := len(req.Inputs)
 		if total > 1 {
 			batchID = "batch_" + randomHex(4)
@@ -5183,7 +5200,25 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 		}
 	}
 
-	created := s.poolStore.AddBatch(toCreate)
+	if len(toCreate) > 0 {
+		created = s.poolStore.AddBatch(toCreate)
+	}
+	s.publishMu.Unlock()
+
+	if len(created) == 0 {
+		if len(skippedItems) > 0 {
+			s.recordPoolEvent(eventlog.LevelInfo, "jasna.pool_publish_skipped",
+				fmt.Sprintf("已自动忽略 %d 个重复任务", len(skippedItems)),
+				fmt.Sprintf("来源: %s | 调度策略: %s", req.InputSource, dispatch.Mode),
+				dispatch.TargetNode, "")
+		}
+		return &PublishTasksResponse{
+			Tasks:             []ManagedTask{},
+			SkippedDuplicates: len(skippedItems),
+			SkippedItems:      skippedItems,
+			Snapshot:          s.BuildSnapshot(ctx),
+		}, nil
+	}
 
 	// Persist task-form preferences locally without overwriting batch-deploy or per-node defaults
 	if s.mgr != nil && s.mgr.store != nil {
@@ -5215,8 +5250,12 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 		})
 	}
 
+	eventTitle := fmt.Sprintf("已发布 %d 个任务到本地调度池", len(created))
+	if len(skippedItems) > 0 {
+		eventTitle = fmt.Sprintf("已发布 %d 个任务到本地调度池（自动忽略 %d 个重复）", len(created), len(skippedItems))
+	}
 	s.recordPoolEvent(eventlog.LevelInfo, "jasna.pool_published",
-		fmt.Sprintf("已发布 %d 个任务到本地调度池", len(created)),
+		eventTitle,
 		fmt.Sprintf("模式: %s | 调度策略: %s | 来源: %s", spec.Mode, dispatch.Mode, req.InputSource),
 		dispatch.TargetNode, batchID)
 
@@ -5237,9 +5276,11 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 	}
 
 	return &PublishTasksResponse{
-		Tasks:    refreshedCreated,
-		BatchID:  batchID,
-		Snapshot: s.BuildSnapshot(ctx),
+		Tasks:             refreshedCreated,
+		BatchID:           batchID,
+		SkippedDuplicates: len(skippedItems),
+		SkippedItems:      skippedItems,
+		Snapshot:          s.BuildSnapshot(ctx),
 	}, nil
 }
 

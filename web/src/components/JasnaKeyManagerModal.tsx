@@ -511,7 +511,7 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
       maxWidth="4xl"
       icon={<KeyRound className="w-4 h-4 text-amber-500" />}
       title="Jasna Key 池管理中心"
-      subtitle="每个 Key 上限 3 进程 / 3 独立设备，可按外部占用单独调整剩余可用次数。"
+      subtitle="单个 Key 可激活任意多台设备，全局同时运行 Jasna 上限 3 个并发进程；可按外部占用调整剩余名额。"
       headerExtra={
         <button
           type="button"
@@ -544,14 +544,14 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
             <strong className="text-slate-900 dark:text-slate-100">{summary.enabled_keys}</strong>/{summary.total_keys}
           </span>
           <span className="text-slate-600 dark:text-slate-300">
-            <span className="font-sans text-slate-400 mr-1">进程</span>
+            <span className="font-sans text-slate-400 mr-1">并行</span>
             <strong className="text-emerald-600 dark:text-emerald-400">{summary.active_processes}</strong>/{summary.total_process_capacity}
             <span className="text-slate-400 ml-0.5">(余{summary.free_process_slots})</span>
           </span>
           <span className="text-slate-600 dark:text-slate-300">
-            <span className="font-sans text-slate-400 mr-1">设备</span>
-            <strong className="text-sky-600 dark:text-sky-400">{summary.active_devices}</strong>/{summary.total_device_capacity}
-            <span className="text-slate-400 ml-0.5">(余{summary.free_device_slots})</span>
+            <span className="font-sans text-slate-400 mr-1">已激活</span>
+            <strong className="text-sky-600 dark:text-sky-400">{summary.active_devices}</strong>
+            <span className="font-sans text-slate-400 ml-0.5">台</span>
           </span>
           <span className="text-slate-600 dark:text-slate-300">
             <span className="font-sans text-slate-400 mr-1">未激活在线</span>
@@ -789,10 +789,6 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
               maxSlots > 0
                 ? Math.min(100, Math.round((k.active_processes / maxSlots) * 100))
                 : 100;
-            const devPct =
-              maxSlots > 0
-                ? Math.min(100, Math.round((k.active_devices / maxSlots) * 100))
-                : 100;
             const isEditing = editingKeyId === k.id;
             const isBindExpanded = bindExpandKeyId === k.id;
             const deleteBlocked = k.active_processes > 0 || k.in_flight_slots > 0;
@@ -800,7 +796,7 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
             const candidateBindNodes = nodes.filter(
               (n) => n.online && n.jasna_installed && !boundSet.has(n.node_key)
             );
-            const canQuickBind = k.enabled && k.free_device_slots > 0 && candidateBindNodes.length > 0;
+            const canQuickBind = k.enabled && maxSlots > 0 && candidateBindNodes.length > 0;
             const selectedBindTarget = bindTargetByKey[k.id] || '';
             const statusDotClass = !k.enabled
               ? 'bg-slate-400'
@@ -848,16 +844,16 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
 
                   {/* Inline Metrics + Controls */}
                   <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
-                    <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                    <div className="flex items-center gap-2.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
                       <span className="inline-flex items-center gap-1" title="全局并发进程占用">
-                        <span className="text-[10px] font-sans text-slate-400">进程</span>
+                        <span className="text-[10px] font-sans text-slate-400">并行</span>
                         <span>
                           {k.active_processes}/{maxSlots}
                           {k.in_flight_slots > 0 && (
                             <span className="text-amber-500">+{k.in_flight_slots}</span>
                           )}
                         </span>
-                        <span className="w-7 h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden inline-block">
+                        <span className="w-8 h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden inline-block">
                           <span
                             className={`block h-full ${
                               k.active_processes >= maxSlots ? 'bg-rose-500' : 'bg-emerald-500'
@@ -866,19 +862,9 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
                           />
                         </span>
                       </span>
-                      <span className="inline-flex items-center gap-1" title="独立绑定设备占用">
-                        <span className="text-[10px] font-sans text-slate-400">设备</span>
-                        <span>
-                          {k.active_devices}/{maxSlots}
-                        </span>
-                        <span className="w-7 h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden inline-block">
-                          <span
-                            className={`block h-full ${
-                              k.active_devices >= maxSlots ? 'bg-amber-500' : 'bg-sky-500'
-                            }`}
-                            style={{ width: `${devPct}%` }}
-                          />
-                        </span>
+                      <span className="inline-flex items-center gap-1" title="已激活绑定设备数（无上限，运行共享全局并发名额）">
+                        <span className="text-[10px] font-sans text-slate-400">已激活</span>
+                        <span className="text-sky-600 dark:text-sky-400">{k.active_devices}台</span>
                       </span>
                     </div>
 

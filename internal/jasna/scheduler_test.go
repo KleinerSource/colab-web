@@ -6254,3 +6254,316 @@ func TestPublishPinnedTaskOnUndeployedNodeQueuesUntilReady(t *testing.T) {
 		t.Fatalf("expected task NOT to dispatch remotely while Jasna is not installed")
 	}
 }
+
+func TestPublishTasksDedupeExactURLAndPaths(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	pinnedOffline := DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::offline_mock"}
+
+	// 1. Seed initial active URL, rclone, remote, shared_path, and dir tasks (pending + paused)
+	firstURLResp, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "url",
+		URLs:        []string{"https://CDN.Example.com:443/videos/ep01.mp4?token=abc"},
+		Mode:        "run",
+		Model:       "ltx-undistilled",
+		Dispatch:    pinnedOffline,
+	})
+	if err != nil || len(firstURLResp.Tasks) != 1 {
+		t.Fatalf("initial URL publish failed: resp=%+v err=%v", firstURLResp, err)
+	}
+
+	// Pause it so we also verify StatePaused blocks duplicates
+	if _, err := mgr.PauseManagedTask(firstURLResp.Tasks[0].ID); err != nil {
+		t.Fatalf("PauseManagedTask failed: %v", err)
+	}
+
+	// Same URL normalized (lowercase host, default port :443, fragment stripped) -> skipped;
+	// Different URLs even with the same filename -> NOT skipped!
+	dupURLResp, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "url",
+		Inputs: []TaskInputItem{
+			{Source: "url", URL: "https://cdn.example.com/videos/ep01.mp4?token=abc#t=10", FileName: "custom.mp4"},
+			{Source: "url", URL: "https://cdn2.example.com/mirror/ep01.mp4?token=abc", FileName: "ep01.mp4"},
+			{Source: "url", URL: "https://cdn.example.com/videos/ep01.mp4?token=def"},
+		},
+		SplitMode: SplitModeSplit,
+		Mode:      "run",
+		Model:     "ltx-undistilled",
+		Dispatch:  pinnedOffline,
+	})
+	if err != nil {
+		t.Fatalf("dup URL check failed: %v", err)
+	}
+	if len(dupURLResp.Tasks) != 2 || dupURLResp.SkippedDuplicates != 1 || len(dupURLResp.SkippedItems) != 1 {
+		t.Fatalf("expected 2 created and 1 exact-URL skipped, got created=%d skipped=%d items=%+v",
+			len(dupURLResp.Tasks), dupURLResp.SkippedDuplicates, dupURLResp.SkippedItems)
+	}
+	if dupURLResp.SkippedItems[0].ExistingTaskID != firstURLResp.Tasks[0].ID || dupURLResp.SkippedItems[0].ExistingState != string(StatePaused) {
+		t.Fatalf("unexpected skipped metadata: %+v", dupURLResp.SkippedItems[0])
+	}
+
+	// 2. rclone & path normalization: exact same normalized path skipped, different dir with same filename allowed
+	r1, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "rclone",
+		Inputs:      []TaskInputItem{{Source: "rclone", RclonePath: "gdrive:/Jasna/in//clip.mp4"}},
+		Mode:        "run",
+		Model:       "ltx-undistilled",
+		Dispatch:    pinnedOffline,
+	})
+	if err != nil || len(r1.Tasks) != 1 {
+		t.Fatalf("initial rclone publish failed: %v %+v", err, r1)
+	}
+	r2, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "rclone",
+		Inputs: []TaskInputItem{
+			{Source: "rclone", RclonePath: "GDrive:Jasna/in/clip.mp4"},
+			{Source: "rclone", RclonePath: "gdrive:Jasna/other_dir/clip.mp4"},
+		},
+		Mode:     "run",
+		Model:    "ltx-undistilled",
+		Dispatch: pinnedOffline,
+	})
+	if err != nil {
+		t.Fatalf("rclone dedupe publish failed: %v", err)
+	}
+	if len(r2.Tasks) != 1 || r2.SkippedDuplicates != 1 {
+		t.Fatalf("expected 1 created (other_dir) and 1 skipped (same normalized rclone path), got %+v", r2)
+	}
+
+	// 3. Same local/shared paths & dir task (+ running item inside dir)
+	p1, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "remote",
+		InputPath:   "/content/dirA/video.mp4",
+		Mode:        "run",
+		Model:       "ltx-undistilled",
+		Dispatch:    pinnedOffline,
+	})
+	if err != nil || len(p1.Tasks) != 1 {
+		t.Fatalf("initial remote path failed: %v", err)
+	}
+	p2, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "shared_path",
+		Inputs: []TaskInputItem{
+			{Source: "shared_path", Path: "/content/dirA//video.mp4"},
+			{Source: "shared_path", Path: "/content/dirB/video.mp4"},
+		},
+		Mode:     "run",
+		Model:    "ltx-undistilled",
+		Dispatch: DispatchPolicy{Mode: DispatchModeAuto},
+	})
+	if err != nil {
+		t.Fatalf("shared_path dedupe failed: %v", err)
+	}
+	if len(p2.Tasks) != 1 || p2.SkippedDuplicates != 1 {
+		t.Fatalf("expected /content/dirA//video.mp4 skipped and /content/dirB/video.mp4 created, got created=%d skipped=%d",
+			len(p2.Tasks), p2.SkippedDuplicates)
+	}
+
+	// Active dir task blocks duplicate dir and active child Items
+	d1, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "dir",
+		InputDir:    "/content/batch_dir/",
+		Mode:        "run",
+		Model:       "ltx-undistilled",
+		Dispatch:    pinnedOffline,
+	})
+	if err != nil || len(d1.Tasks) != 1 {
+		t.Fatalf("initial dir publish failed: %v", err)
+	}
+	if _, err := mgr.scheduler.poolStore.Update(d1.Tasks[0].ID, func(mt *ManagedTask) error {
+		mt.State = StateRunning
+		mt.Items = []TaskItemStatus{
+			{Index: 0, InputPath: "/content/batch_dir/active.mp4", Stage: "processing"},
+			{Index: 1, InputPath: "/content/batch_dir/done.mp4", Stage: "succeeded"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("poolStore.Update dir failed: %v", err)
+	}
+	d2, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "dir",
+		InputDir:    "/content/batch_dir",
+		Mode:        "run",
+		Model:       "ltx-undistilled",
+		Dispatch:    pinnedOffline,
+	})
+	if err != nil {
+		t.Fatalf("dup dir publish failed: %v", err)
+	}
+	if d2.Tasks == nil || len(d2.Tasks) != 0 || d2.SkippedDuplicates != 1 {
+		t.Fatalf("expected all-skipped non-nil empty slice for dup dir, got tasks=%#v skipped=%d", d2.Tasks, d2.SkippedDuplicates)
+	}
+	childCheck, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "remote",
+		Inputs: []TaskInputItem{
+			{Source: "remote", Path: "/content/batch_dir/active.mp4"},
+			{Source: "remote", Path: "/content/batch_dir/done.mp4"},
+		},
+		Mode:     "run",
+		Model:    "ltx-undistilled",
+		Dispatch: pinnedOffline,
+	})
+	if err != nil {
+		t.Fatalf("childCheck publish failed: %v", err)
+	}
+	if len(childCheck.Tasks) != 1 || childCheck.SkippedDuplicates != 1 || childCheck.Tasks[0].InputItem.Path != "/content/batch_dir/done.mp4" {
+		t.Fatalf("expected active child skipped and terminal child allowed, got %+v", childCheck)
+	}
+}
+
+func TestPublishTasksDedupeIntraBatchExternalAndTerminal(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	pinnedOffline := DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::offline_mock"}
+
+	// 1. Seed an external running task
+	mgr.scheduler.mu.Lock()
+	mgr.scheduler.externalTasks["ext::ssh::node1::rt1"] = ManagedTask{
+		ID:          "ext::ssh::node1::rt1",
+		InputSource: "url",
+		InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/ext-running.mp4"},
+		State:       StateRunning,
+	}
+	mgr.scheduler.mu.Unlock()
+
+	// 2. SingleBatch with 1 external dup + 2 identical new URLs (intra-request dup) -> degrades to 1 single task, 2 skipped
+	batchResp, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "url",
+		URLs: []string{
+			"https://cdn.example.com/ext-running.mp4",
+			"https://cdn.example.com/intra-once.mp4",
+			"https://CDN.example.com:443/intra-once.mp4#frag",
+		},
+		SplitMode: SplitModeSingleBatch,
+		Mode:      "run",
+		Model:     "ltx-undistilled",
+		Dispatch:  pinnedOffline,
+	})
+	if err != nil {
+		t.Fatalf("batch dedupe failed: %v", err)
+	}
+	if len(batchResp.Tasks) != 1 || batchResp.SkippedDuplicates != 2 {
+		t.Fatalf("expected 1 created and 2 skipped, got created=%d skipped=%d items=%+v",
+			len(batchResp.Tasks), batchResp.SkippedDuplicates, batchResp.SkippedItems)
+	}
+	if batchResp.Tasks[0].InputSource != "url" || batchResp.BatchID != "" {
+		t.Fatalf("expected filtered single_batch with 1 remaining item to degrade to single task, got %+v", batchResp.Tasks[0])
+	}
+	if batchResp.SkippedItems[0].ExistingTaskID != "ext::ssh::node1::rt1" ||
+		batchResp.SkippedItems[1].ExistingState != "duplicate_in_request" {
+		t.Fatalf("unexpected skipped details: %+v", batchResp.SkippedItems)
+	}
+
+	// 3. Multi-item active batch task: terminal sub-item is allowed, non-terminal sub-item is skipped
+	sbResp, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "batch",
+		InputPaths:  []string{"/content/b1.mp4", "/content/b2.mp4"},
+		SplitMode:   SplitModeSingleBatch,
+		Mode:        "run",
+		Model:       "ltx-undistilled",
+		Dispatch:    pinnedOffline,
+	})
+	if err != nil || len(sbResp.Tasks) != 1 {
+		t.Fatalf("multi-item batch publish failed: %v", err)
+	}
+	if _, err := mgr.scheduler.poolStore.Update(sbResp.Tasks[0].ID, func(mt *ManagedTask) error {
+		mt.State = StateRunning
+		mt.Items = []TaskItemStatus{
+			{Index: 0, InputPath: "/content/b1.mp4", Stage: "succeeded"},
+			{Index: 1, InputPath: "/content/b2.mp4", Stage: "processing"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("update batch items failed: %v", err)
+	}
+	repubBatch, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "batch",
+		InputPaths:  []string{"/content/b1.mp4", "/content/b2.mp4"},
+		SplitMode:   SplitModeSplit,
+		Mode:        "run",
+		Model:       "ltx-undistilled",
+		Dispatch:    pinnedOffline,
+	})
+	if err != nil {
+		t.Fatalf("repub batch check failed: %v", err)
+	}
+	if len(repubBatch.Tasks) != 1 || repubBatch.SkippedDuplicates != 1 || repubBatch.Tasks[0].InputItem.Path != "/content/b1.mp4" {
+		t.Fatalf("expected succeeded batch sub-item allowed and processing sub-item skipped, got %+v", repubBatch)
+	}
+
+	// 4. Terminal tasks (cancelled / failed / succeeded) must NOT block re-publishing
+	for _, st := range []ManagedTaskState{StateCancelled, StateFailed, StateSucceeded} {
+		if _, err := mgr.scheduler.poolStore.Update(batchResp.Tasks[0].ID, func(mt *ManagedTask) error {
+			mt.State = st
+			return nil
+		}); err != nil {
+			t.Fatalf("update terminal state %s failed: %v", st, err)
+		}
+	}
+	repubTerm, err := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+		InputSource: "url",
+		URLs:        []string{"https://cdn.example.com/intra-once.mp4"},
+		Mode:        "run",
+		Model:       "ltx-undistilled",
+		Dispatch:    pinnedOffline,
+	})
+	if err != nil {
+		t.Fatalf("republish after terminal failed: %v", err)
+	}
+	if len(repubTerm.Tasks) != 1 || repubTerm.SkippedDuplicates != 0 {
+		t.Fatalf("expected terminal task NOT to block republish, got %+v", repubTerm)
+	}
+}
+
+func TestPublishTasksDedupeConcurrentPublish(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	const workers = 6
+	var wg sync.WaitGroup
+	var totalCreated atomic.Int32
+	var totalSkipped atomic.Int32
+	startCh := make(chan struct{})
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-startCh
+			resp, pubErr := mgr.PublishManagedTasks(context.Background(), PublishTasksRequest{
+				InputSource: "url",
+				URLs:        []string{"https://cdn.example.com/race-video.mp4"},
+				Mode:        "run",
+				Model:       "ltx-undistilled",
+				Dispatch:    DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::offline_mock"},
+			})
+			if pubErr != nil {
+				t.Errorf("concurrent PublishManagedTasks failed: %v", pubErr)
+				return
+			}
+			totalCreated.Add(int32(len(resp.Tasks)))
+			totalSkipped.Add(int32(resp.SkippedDuplicates))
+		}()
+	}
+	close(startCh)
+	wg.Wait()
+
+	if totalCreated.Load() != 1 || totalSkipped.Load() != workers-1 {
+		t.Fatalf("expected exactly 1 created and %d skipped under concurrent publish, got created=%d skipped=%d",
+			workers-1, totalCreated.Load(), totalSkipped.Load())
+	}
+}

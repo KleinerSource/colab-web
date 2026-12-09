@@ -29,7 +29,6 @@ import type {
   JasnaConfig,
   JasnaConfigResponse,
   JasnaGPUStatus,
-  JasnaKeysSnapshot,
   JasnaTaskPreset,
   JasnaTaskStatus,
   ManagedTask,
@@ -81,7 +80,6 @@ interface JasnaCreateTaskModalProps {
   selectedNode?: SessionInfo | null;
   allSessions?: SessionInfo[];
   nodeCandidates?: NodeScheduleCandidate[];
-  jasnaKeys?: JasnaKeysSnapshot | null;
   gpus?: JasnaGPUStatus[];
   cfgMeta: JasnaConfigResponse | null;
   initialPresetId?: string | null;
@@ -118,7 +116,6 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   selectedNode,
   allSessions = [],
   nodeCandidates = [],
-  jasnaKeys = null,
   gpus,
   cfgMeta,
   initialPresetId,
@@ -140,7 +137,6 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   // Dispatch policy state
   const [dispatchMode, setDispatchMode] = useState<DispatchMode>('auto');
   const [targetNode, setTargetNode] = useState<string>(session || '');
-  const [targetKeyId, setTargetKeyId] = useState<string>('');
   const [candidateNodes, setCandidateNodes] = useState<string[]>([]);
   const [allowAutoReassign, setAllowAutoReassign] = useState(true);
   const [splitMode, setSplitMode] = useState<SplitMode>('split');
@@ -525,7 +521,6 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       );
       setUploadSuffix(mt.spec.upload_suffix ?? '');
       setGpuIndex(mt.dispatch.target_gpu || mt.spec.gpu_index || '');
-      setTargetKeyId(mt.dispatch.target_key_id || '');
       setSelectedPresetId('');
       setPresetNameInput('');
     },
@@ -556,7 +551,6 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         ? session
         : installedNodeCandidates[0]?.node_key || '';
       setTargetNode(preferredTarget);
-      setTargetKeyId('');
       setCandidateNodes(installedNodeCandidates.map((n) => n.node_key));
       setTaskTitle('');
       setUrlLinesText('');
@@ -916,7 +910,6 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
       mode: effectiveDispatchMode,
       target_node: effectiveDispatchMode === 'pinned' ? effectiveTargetNode : undefined,
       target_gpu: effectiveDispatchMode === 'pinned' && supportsMultiGPU ? gpuIndex.trim() || undefined : undefined,
-      target_key_id: targetKeyId.trim() || undefined,
       candidate_nodes: effectiveDispatchMode === 'pool' ? validPoolNodes : undefined,
       allow_auto_reassign: effectiveDispatchMode !== 'pinned' ? allowAutoReassign : false,
       max_retries:
@@ -1044,22 +1037,48 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
     setSubmitting(true);
     try {
       const res = await api.publishManagedTasks(payload);
-      const dispatchedCnt = res.tasks.filter((t) => t.state === 'running' || t.state === 'dispatching').length;
-      const pendingCnt = res.tasks.length - dispatchedCnt;
-      pushToast({
-        type: dispatchedCnt > 0 ? 'success' : 'info',
-        title: isLockedToNode
-          ? `已创建 ${res.tasks.length} 个任务`
-          : `已发布 ${res.tasks.length} 个任务到本地任务池`,
-        detail: isLockedToNode
+      const createdTasks = res.tasks ?? [];
+      const skippedItems = res.skipped_items ?? [];
+      const skippedCnt = res.skipped_duplicates ?? skippedItems.length;
+      const skippedPreviewNames = skippedItems
+        .slice(0, 3)
+        .map((item) => item.name || item.input)
+        .filter(Boolean);
+      const skippedPreview = skippedPreviewNames.length > 0
+        ? `${skippedPreviewNames.join('、')}${skippedCnt > 3 ? ` 等 ${skippedCnt} 个` : ''}`
+        : '';
+
+      if (createdTasks.length === 0 && skippedCnt > 0) {
+        pushToast({
+          type: 'info',
+          title: `已自动忽略 ${skippedCnt} 个重复任务`,
+          detail: skippedPreview
+            ? `等待队列或运行中已存在相同路径/链接：${skippedPreview}`
+            : '等待队列或运行中已存在相同路径/链接，未重复创建',
+        });
+      } else {
+        const dispatchedCnt = createdTasks.filter((t) => t.state === 'running' || t.state === 'dispatching').length;
+        const pendingCnt = createdTasks.length - dispatchedCnt;
+        const skipSuffixTitle = skippedCnt > 0 ? `（自动忽略 ${skippedCnt} 个重复）` : '';
+        const baseDetail = isLockedToNode
           ? dispatchedCnt > 0
             ? `${dispatchedCnt} 个已立即在当前节点启动${pendingCnt > 0 ? `，${pendingCnt} 个排队等待当前节点空闲` : ''}`
             : '已加入当前节点任务队列，待空闲槽位后自动执行'
           : dispatchedCnt > 0
           ? `${dispatchedCnt} 个已立即分配到算力节点运行${pendingCnt > 0 ? `，${pendingCnt} 个排队等待空闲节点` : ''}`
-          : '已保存完整配置并排队等待算力节点就绪（可随时调整节点策略）',
-      });
-      onPublished?.(res.tasks);
+          : '已保存完整配置并排队等待算力节点就绪（可随时调整节点策略）';
+        const skipDetail = skippedCnt > 0
+          ? `；已忽略重复：${skippedPreview || `${skippedCnt} 个`}`
+          : '';
+        pushToast({
+          type: dispatchedCnt > 0 ? 'success' : 'info',
+          title: (isLockedToNode
+            ? `已创建 ${createdTasks.length} 个任务`
+            : `已发布 ${createdTasks.length} 个任务到本地任务池`) + skipSuffixTitle,
+          detail: baseDetail + skipDetail,
+        });
+      }
+      onPublished?.(createdTasks);
       onClose();
     } catch (err) {
       pushToast({
@@ -1714,27 +1733,6 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
             {dispatchMode === 'auto' && (
               <div className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
                 系统自动筛选所有「配置完整」的在线节点，按 GPU 负载与显存余量综合打分派发；工作目录、暂存目录与成品输出路径由实际执行节点自身配置控制。
-              </div>
-            )}
-
-            {(jasnaKeys?.keys || []).some((k) => k.enabled) && (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <label className="text-[11px] text-slate-500 shrink-0">指定 Jasna Key（可选）</label>
-                <select
-                  value={targetKeyId}
-                  onChange={(e) => setTargetKeyId(e.target.value)}
-                  className="flex-1 min-w-[200px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
-                >
-                  <option value="">自动选择（按 Key 空闲进程与绑定节点均衡调度）</option>
-                  {(jasnaKeys?.keys || [])
-                    .filter((k) => k.enabled)
-                    .map((k) => (
-                      <option key={k.id} value={k.id}>
-                        {k.name} ({k.masked_code} · 进程 {k.active_processes}/{k.max_slots ?? 3} · 设备{' '}
-                        {k.active_devices}/{k.max_slots ?? 3})
-                      </option>
-                    ))}
-                </select>
               </div>
             )}
 

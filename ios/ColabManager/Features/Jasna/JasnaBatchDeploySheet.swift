@@ -27,6 +27,7 @@ struct JasnaBatchDeploySheet: View {
     @State private var rcloneConfig = ""
     @State private var updateExisting = false
     @State private var autoActivate = false
+    @State private var selectedDeployKeyId = ""
 
     @State private var submitting = false
     @State private var savingDefaults = false
@@ -337,20 +338,33 @@ struct JasnaBatchDeploySheet: View {
 
     private var optionsAndDefaultsSection: some View {
         let unactivatedSelected = rawNodes.filter { selectedNodes.contains($0.nodeKey) && !$0.activated }.count
-        let freeDeviceSlots = store.jasnaKeys?.summary.freeDeviceSlots ?? 0
+        let enabledKeys = (store.jasnaKeys?.keys ?? []).filter { $0.enabled && $0.maxSlots > 0 }
+        let totalParallelCapacity = store.jasnaKeys?.summary.totalProcessCapacity ?? 0
         return Section {
             Toggle("对已部署节点同步检查更新 (update)", isOn: $updateExisting)
-            Toggle("部署完成后自动分配 Key 在线激活", isOn: $autoActivate)
+            Toggle("部署完成后自动使用 Key 在线激活", isOn: $autoActivate)
             if autoActivate {
                 HStack {
-                    Text("可用 Key 设备配额")
+                    Text("Key 池并行总名额")
                         .font(.caption)
                         .foregroundColor(.secondary)
                     Spacer()
-                    Text("余 \(freeDeviceSlots) 设备 · 待激活 \(unactivatedSelected) 台")
+                    Text("总名额 \(totalParallelCapacity) · 待激活 \(unactivatedSelected) 台")
                         .font(.caption.monospacedDigit())
-                        .foregroundColor(freeDeviceSlots >= unactivatedSelected ? .green : .orange)
+                        .foregroundColor(enabledKeys.isEmpty ? .orange : .green)
                 }
+                if !enabledKeys.isEmpty {
+                    Picker("激活使用的 Key", selection: $selectedDeployKeyId) {
+                        Text("自动均衡分配 Key 池").tag("")
+                        ForEach(enabledKeys) { key in
+                            Text("\(key.name) (并行 \(key.activeProcesses)/\(max(0, key.maxSlots)) · 已激活 \(key.activeDevices) 台)")
+                                .tag(key.id)
+                        }
+                    }
+                }
+                Text("同一个 Key 可部署超过 3 台设备，运行 Jasna 时共享该 Key 的全局并发进程名额。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
             }
             Button {
                 Task { await saveDefaultsOnly() }
@@ -520,7 +534,8 @@ struct JasnaBatchDeploySheet: View {
             autoUpgradeWorker: applyConfig ? autoUpgradeWorker : nil,
             syncRcloneConfig: effectiveSyncRclone,
             rcloneConfig: effectiveSyncRclone ? trimmedRclone : nil,
-            autoActivate: autoActivate
+            autoActivate: autoActivate,
+            preferredKeyIds: (autoActivate && !selectedDeployKeyId.isEmpty) ? [selectedDeployKeyId] : nil
         )
         do {
             let res = try await store.api.batchDeployJasnaNodes(payload)

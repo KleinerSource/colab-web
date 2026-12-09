@@ -449,6 +449,7 @@ func TestAllocateKeysForNodesBalancedAndQuotaCap(t *testing.T) {
 	k1, _ := mgr.GetKeyStore().Add(CreateJasnaKeyInput{Name: "K1", LicenseCode: "BATCH-KEY-1111"})
 	k2, _ := mgr.GetKeyStore().Add(CreateJasnaKeyInput{Name: "K2", LicenseCode: "BATCH-KEY-2222"})
 
+	// 7 nodes, 2 keys -> balanced 4 + 3 (same key can activate > 3 devices)
 	plan := mgr.AllocateKeysForNodes(nodeKeys, nil, false)
 	if len(plan) != 7 {
 		t.Fatalf("expected 7 plan items, got %d", len(plan))
@@ -463,8 +464,8 @@ func TestAllocateKeysForNodesBalancedAndQuotaCap(t *testing.T) {
 			skipped++
 		}
 	}
-	if counts[k1.ID] != 3 || counts[k2.ID] != 3 || skipped != 1 {
-		t.Fatalf("expected balanced 3 + 3 + 1 skipped, got counts=%v skipped=%d plan=%+v", counts, skipped, plan)
+	if counts[k1.ID]+counts[k2.ID] != 7 || counts[k1.ID] < 3 || counts[k2.ID] < 3 || skipped != 0 {
+		t.Fatalf("expected balanced 4+3 across 7 nodes with 0 skipped, got counts=%v skipped=%d plan=%+v", counts, skipped, plan)
 	}
 
 	// Ensure BatchActivateNodes DryRun returns sanitized info without plaintext license codes
@@ -479,8 +480,8 @@ func TestAllocateKeysForNodesBalancedAndQuotaCap(t *testing.T) {
 	if strings.Contains(string(rawJSON), "BATCH-KEY-1111") || strings.Contains(string(rawJSON), "BATCH-KEY-2222") {
 		t.Fatalf("BatchActivateNodes response leaked plaintext license code!")
 	}
-	if dryResp.Activated != 6 || dryResp.Skipped != 1 {
-		t.Fatalf("expected dryResp Activated=6 Skipped=1, got %+v", dryResp)
+	if dryResp.Activated != 7 || dryResp.Skipped != 0 {
+		t.Fatalf("expected dryResp Activated=7 Skipped=0, got %+v", dryResp)
 	}
 }
 
@@ -546,14 +547,15 @@ func TestManualKeyRemainingQuotaEnforcementAndScheduler(t *testing.T) {
 		t.Fatalf("unexpected key status slots: %+v", snap.Keys[0])
 	}
 
-	// AllocateKeysForNodes must activate at most 1 node and skip the 2nd
+	// AllocateKeysForNodes can activate both node1 and node2 onto the 1-slot key (devices are unlimited; concurrency is capped at 1)
 	plan := mgr.AllocateKeysForNodes([]string{"ssh::node1", "ssh::node2"}, nil, false)
-	if len(plan) != 2 || plan[0].Action != "activate" || plan[1].Action != "skip_quota_exceeded" {
-		t.Fatalf("expected 1 activate + 1 skip_quota_exceeded for 1-slot key, got %+v", plan)
+	if len(plan) != 2 || plan[0].Action != "activate" || plan[1].Action != "activate" {
+		t.Fatalf("expected both nodes to activate onto 1-slot key, got %+v", plan)
 	}
 
-	// Bind k1 to ssh::node1 with 1 running task -> blocks 2nd task on same node because MaxSlots=1
+	// Bind k1 to BOTH node1 and node2, run 1 task on node1 -> blocks both node1 AND node2 because MaxSlots=1 globally!
 	ks.RecordActivation(k1.ID, "ssh::node1", "Node-1", time.Now())
+	ks.RecordActivation(k1.ID, "ssh::node2", "Node-2", time.Now())
 	ov1 := &DeviceOverview{
 		Session: "ssh::node1",
 		GPU:     &GPUStatus{Name: "L4"},
@@ -569,26 +571,47 @@ func TestManualKeyRemainingQuotaEnforcementAndScheduler(t *testing.T) {
 			{ID: "jasna_10000001", Stage: "encoding", Mode: "run", KeyID: k1.ID, KeyName: k1.Name},
 		},
 	}
+	ov2 := &DeviceOverview{
+		Session: "ssh::node2",
+		GPU:     &GPUStatus{Name: "L4"},
+		Env: EnvStatus{
+			JasnaInstalled:  true,
+			Activated:       true,
+			ActivatedKeyIDs: []string{k1.ID},
+			DiskFreeGB:      100,
+			TmuxReady:       true,
+		},
+		MaxConcurrent: 3,
+	}
 	mgr.SeedOverviewForTest("ssh::node1", ov1)
+	mgr.SeedOverviewForTest("ssh::node2", ov2)
 
 	ev := mgr.scheduler.EvaluateNodes(context.Background())
-	var cand1 *NodeScheduleCandidate
+	var cand1, cand2 *NodeScheduleCandidate
 	for i := range ev {
 		if ev[i].NodeKey == "ssh::node1" {
 			cand1 = &ev[i]
-			break
+		} else if ev[i].NodeKey == "ssh::node2" {
+			cand2 = &ev[i]
 		}
 	}
 	if cand1 == nil || cand1.FreeSlots != 0 || !strings.Contains(cand1.KeyBlockedReason, "1/1") {
 		t.Fatalf("expected ssh::node1 blocked at 1/1 for 1-slot key, got %+v", cand1)
 	}
+	if cand2 == nil || cand2.FreeSlots != 0 || !strings.Contains(cand2.KeyBlockedReason, "1/1") {
+		t.Fatalf("expected idle ssh::node2 ALSO blocked at 1/1 while node1 uses the 1 slot, got %+v", cand2)
+	}
 
-	// Update key to 0 slots -> status becomes full and node with 0 active tasks is blocked too
+	// Update key to 0 slots -> status becomes full, AllocateKeysForNodes skips it, and idle node is blocked
 	ov1.Tasks = nil
 	mgr.SeedOverviewForTest("ssh::node1", ov1)
 	zeroSlot := 0
 	if _, err := ks.Update(k1.ID, UpdateJasnaKeyInput{MaxSlots: &zeroSlot}); err != nil {
 		t.Fatalf("Update max_slots=0 failed: %v", err)
+	}
+	planZero := mgr.AllocateKeysForNodes([]string{"ssh::node1"}, nil, true)
+	if len(planZero) != 1 || planZero[0].Action != "skip_quota_exceeded" {
+		t.Fatalf("expected 0-slot key skipped in AllocateKeysForNodes, got %+v", planZero)
 	}
 	snapAfterZero := mgr.GetKeyPoolSnapshot()
 	if snapAfterZero.Keys[0].Status != "full" || snapAfterZero.Keys[0].MaxSlots != 0 || snapAfterZero.Keys[0].ExternalUsedSlots != 3 {

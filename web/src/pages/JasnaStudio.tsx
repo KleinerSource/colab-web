@@ -1499,10 +1499,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   };
 
   const openActivateModalForCurrentNode = () => {
-    const enabledWithDeviceQuota = (jasnaKeys?.keys || []).filter(
-      (k) => k.enabled && k.free_device_slots > 0
+    const enabledKeysWithQuota = (jasnaKeys?.keys || []).filter(
+      (k) => k.enabled && (k.max_slots ?? 3) > 0
     );
-    setActivateMode(enabledWithDeviceQuota.length > 0 ? 'manager' : 'manual');
+    setActivateMode(enabledKeysWithQuota.length > 0 ? 'manager' : 'manual');
     setSelectedActivateKeyId('auto');
     setInlineLicenseCode('');
     setSaveManualToManager(true);
@@ -4533,7 +4533,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         selectedNode={selectedSessInfo}
         allSessions={manageableSessions}
         nodeCandidates={effectiveTaskPool?.nodes || []}
-        jasnaKeys={jasnaKeys}
         gpus={nodeGPUs}
         cfgMeta={cfgMeta}
         initialPresetId={createModalPresetId}
@@ -4953,7 +4952,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                         智能自动分配最优 Key (auto)
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        优先挑选未满 3 台独立设备、当前并发最少的可用 Key。
+                        优先挑选已激活设备更少、当前并行名额充足的可用 Key（同 Key 可跨多台设备激活）。
                       </div>
                     </div>
                   </label>
@@ -4961,7 +4960,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     .filter((k) => k.enabled)
                     .map((k) => {
                       const alreadyBound = (overview?.env.activated_key_ids || []).includes(k.id);
-                      const disabled = !alreadyBound && k.free_device_slots <= 0;
+                      const maxSlots = k.max_slots ?? 3;
+                      const disabled = maxSlots <= 0;
                       return (
                         <label
                           key={k.id}
@@ -4986,15 +4986,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                 {k.name}
                               </span>
                               <span className="font-mono text-[10px] text-slate-500 shrink-0">
-                                进程 {k.active_processes}/{k.max_slots ?? 3} · 设备 {k.active_devices}/
-                                {k.max_slots ?? 3}
+                                并行 {k.active_processes}/{maxSlots} · 已激活 {k.active_devices} 台
                               </span>
                             </div>
                             <div className="flex items-center gap-2 text-[11px] text-slate-500 font-mono">
                               <span>{k.masked_code}</span>
-                              {(k.external_used_slots ?? Math.max(0, 3 - (k.max_slots ?? 3))) > 0 && (
+                              {(k.external_used_slots ?? Math.max(0, 3 - maxSlots)) > 0 && (
                                 <span className="text-amber-600 dark:text-amber-400 font-sans">
-                                  · 外部已占 {k.external_used_slots ?? Math.max(0, 3 - (k.max_slots ?? 3))}
+                                  · 外部已占 {k.external_used_slots ?? Math.max(0, 3 - maxSlots)}
                                 </span>
                               )}
                               {alreadyBound && (
@@ -5003,7 +5002,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                 </span>
                               )}
                               {disabled && (
-                                <span className="text-rose-500 font-sans">· 可用名额已满</span>
+                                <span className="text-rose-500 font-sans">· 本机额度为 0</span>
                               )}
                             </div>
                           </div>
@@ -5035,7 +5034,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   onChange={(e) => setSaveManualToManager(e.target.checked)}
                   className="accent-amber-500"
                 />
-                <span>同时保存到 Key 管理器（统一参与 3 进程 / 3 设备池调度）</span>
+                <span>同时保存到 Key 管理器（共享 3 并发进程名额，可跨多台设备激活）</span>
               </label>
               {saveManualToManager && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

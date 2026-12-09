@@ -239,8 +239,8 @@ func TestJasnaKeysBatchActivateDryRunAndMaxConcurrentCap(t *testing.T) {
 			overflowCount++
 		}
 	}
-	if activateCount != 3 || overflowCount != 1 {
-		t.Fatalf("expected 3 activate + 1 skip_quota_exceeded, got activate=%d overflow=%d", activateCount, overflowCount)
+	if activateCount != 4 || overflowCount != 0 {
+		t.Fatalf("expected all 4 nodes activated onto 1 key (devices unlimited; concurrency capped at 3), got activate=%d overflow=%d", activateCount, overflowCount)
 	}
 
 	// Verify session jasna config allows max_concurrent up to 24 (not capped at 3)

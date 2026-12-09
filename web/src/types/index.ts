@@ -1424,9 +1424,20 @@ export interface PublishTasksRequest {
   dispatch: DispatchPolicy;
 }
 
+export interface SkippedDuplicateItem {
+  name: string;
+  source: string;
+  input: string;
+  reason: string;
+  existing_task_id?: string;
+  existing_state?: string;
+}
+
 export interface PublishTasksResponse {
   tasks: ManagedTask[];
   batch_id?: string;
+  skipped_duplicates?: number;
+  skipped_items?: SkippedDuplicateItem[];
   snapshot: TaskPoolSnapshot;
 }
 

@@ -932,7 +932,7 @@ struct JasnaStudioView: View {
                 onDeploy: { Task { await deploy(update: false) } },
                 onUpdate: { confirmUpdate = true },
                 onActivate: {
-                    let hasManagerKey = (store.jasnaKeys?.keys ?? []).contains { $0.enabled && $0.freeDeviceSlots > 0 }
+                    let hasManagerKey = (store.jasnaKeys?.keys ?? []).contains { $0.enabled && $0.maxSlots > 0 }
                     activateUseManager = hasManagerKey
                     selectedActivateKeyId = "auto"
                     inlineLicenseCode = ""
@@ -1422,7 +1422,7 @@ struct JasnaStudioView: View {
                                 ForEach(enabledKeys) { key in
                                     let maxSlots = max(0, key.maxSlots)
                                     let extNote = key.externalUsedSlots > 0 ? " · 外部已占\(key.externalUsedSlots)" : ""
-                                    Text("\(key.name) (\(key.maskedCode) · 进程 \(key.activeProcesses)/\(maxSlots) · 设备 \(key.activeDevices)/\(maxSlots)\(extNote))")
+                                    Text("\(key.name) (\(key.maskedCode) · 并行 \(key.activeProcesses)/\(maxSlots) · 已激活 \(key.activeDevices) 台\(extNote))")
                                         .tag(key.id)
                                 }
                             }
@@ -1430,7 +1430,7 @@ struct JasnaStudioView: View {
                     } header: {
                         Text("托管 Key 池")
                     } footer: {
-                        Text("每个 Key 最多同时绑定 3 台独立设备或运行 3 个进程。")
+                        Text("同一个 Key 可部署超过 3 台设备，同时运行 Jasna 最多共享 3 个并发进程名额。")
                     }
                 } else {
                     Section {

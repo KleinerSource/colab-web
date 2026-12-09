@@ -872,6 +872,7 @@ const AppInner: React.FC = () => {
               onNavigate={navigate}
               onUploadCountChange={setFilesUploads}
               onCreateJasnaTask={openCreateJasnaTaskFromFiles}
+              managedTasks={taskPool?.tasks}
               onOpenTerminal={(sess, tabId, title) => {
                 setAttachTabReq({ seq: Date.now(), session: sess, tabId, title });
                 navigate('terminal', sess);
@@ -902,6 +903,7 @@ const AppInner: React.FC = () => {
               onConnectionChange={handleTerminalConnChange}
               onUploadCountChange={setTerminalUploads}
               onCreateJasnaTask={openCreateJasnaTaskFromFiles}
+              managedTasks={taskPool?.tasks}
             />
           </div>
         )}

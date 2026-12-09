@@ -17,6 +17,9 @@
 
 ### 功能与体验优化
 
+- **Web 与 iOS 文件管理列表支持交叉识别 Jasna 任务状态（[`fileTaskMatch.ts`](web/src/utils/fileTaskMatch.ts)、[`FileManagerPanel.tsx`](web/src/components/FileManagerPanel.tsx)、[`RcloneFilesPanel.tsx`](web/src/components/RcloneFilesPanel.tsx)、[`FileTaskMatchHelper.swift`](ios/ColabManager/Features/More/Files/FileTaskMatchHelper.swift)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)、[`RcloneFilesPanelView.swift`](ios/ColabManager/Features/More/Files/RcloneFilesPanelView.swift)）**：
+  - 在节点本地文件与 rclone 云盘文件列表中（含终端分屏及 Jasna Studio 磁盘浏览弹窗），基于任务池输入路径、批量子项、目录及输出/归档路径自动匹配并展示 **修复中**（含进度百分比与呼吸圆点）、**队列中**、**已完成** 状态徽章，支持 Colab Drive 挂载目录（`/content/drive/MyDrive/...`）与 rclone 云盘路径双向交叉识别（优先显示更高优先级状态，忽略失败与取消状态）；
+  - 处于「修复中」或「队列中」的文件会自动禁用行内重复「创建 Jasna 任务」按钮，而「已完成」文件仍保留点击重新发起能力。
 - **创建 Jasna 任务自动忽略完全重复的路径与链接（Go + Web + iOS，[`pool_models.go`](internal/jasna/pool_models.go)、[`publish_dedupe.go`](internal/jasna/publish_dedupe.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)）**：
   - 发布任务前由调度器串行原子比对等待队列（`pending`/`paused`）、运行中任务（`dispatching`/`running`）、外部运行中任务（含目录任务与批量任务中未终态的子项）以及单次提交内部的输入项，严格匹配归一化后完全相同的 URL（忽略大小写域名、默认端口与 `#fragment`，保留精确路径与参数）、rclone 路径、本地/共享路径及批处理目录，自动忽略重复项，同时允许已结束（`succeeded`/`failed`/`cancelled`）或不同 URL/不同目录的任务正常创建；
   - API 返回 `skipped_duplicates` 与 `skipped_items` 明细，Web 与 iOS 端在部分或全部忽略时均给出清晰的状态提示。
@@ -67,6 +70,7 @@
 
 ### 问题修复
 
+- **修复 iOS 云盘文件面板编译报错导致 GitHub Actions `Build iOS Unsigned IPA` 构建失败的问题（[`RcloneFilesPanelView.swift`](ios/ColabManager/Features/More/Files/RcloneFilesPanelView.swift)）**：新增 `isArchiveEntry(_:)` 辅助判断方法并修复 `entryIcon(_:)` 中遗漏声明局部变量 `lower` 导致的 Swift `cannot find 'lower' in scope` 编译错误。
 - **修复 iOS「新建视频任务」表单「影片输入源」行样式错乱与按钮拥挤的问题（[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)）**：
   - 将「节点多文件」中原本挤在同一行的手动输入与「添加 / 浏览多选」拆分为规范输入行（胶囊式「添加」按钮 + 回车提交）与全宽「从节点浏览并多选视频」原生入口行，为单文件/目录「浏览」按钮补充胶囊样式与 `.buttonStyle(.borderless)` 防误触，并对齐各行 `.listRowSeparatorLeading` 分隔线；
   - 为已添加文件列表增加「清空」快捷按钮、文件名与父目录分层展示、序号徽章、`chevron.up/down` 排序与红色移除/左滑删除。

@@ -37,7 +37,13 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { formatBytes } from '../constants/jasna';
-import type { FileEntry, SharedFileClipboard } from '../types';
+import type { FileEntry, ManagedTask, SharedFileClipboard } from '../types';
+import {
+  buildFileJasnaTaskIndex,
+  formatFileJasnaTaskTooltip,
+  lookupFileJasnaTask,
+  type FileJasnaTaskMatch,
+} from '../utils/fileTaskMatch';
 import { QuickDirBar } from './QuickDirBar';
 import { useToast } from './Toast';
 import { useConfirm } from './ui/ConfirmDialog';
@@ -74,6 +80,7 @@ export interface FileManagerPanelProps {
   onPasteFromRclone?: (destLocalDir: string) => void;
   onDropFromRclone?: (items: { path: string; name: string; is_dir: boolean }[], destLocalDir: string) => void;
   onCreateJasnaTask?: (paths: string[]) => void;
+  managedTasks?: ManagedTask[];
 }
 
 interface UploadTask {
@@ -234,9 +241,48 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   onPasteFromRclone,
   onDropFromRclone,
   onCreateJasnaTask,
+  managedTasks,
 }) => {
   const { pushToast } = useToast();
   const confirm = useConfirm();
+  const taskIndex = useMemo(() => buildFileJasnaTaskIndex(managedTasks), [managedTasks]);
+
+  const renderTaskStatusBadge = (match: FileJasnaTaskMatch | null) => {
+    if (!match) return null;
+    if (match.status === 'running') {
+      const pct =
+        !compact && match.progress !== undefined && match.progress > 0 && match.progress < 100
+          ? ` ${Math.round(match.progress)}%`
+          : '';
+      return (
+        <span
+          title={formatFileJasnaTaskTooltip(match)}
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-sky-500/15 text-sky-600 dark:text-sky-300 border border-sky-500/30"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse" />
+          修复中{pct}
+        </span>
+      );
+    }
+    if (match.status === 'queued') {
+      return (
+        <span
+          title={formatFileJasnaTaskTooltip(match)}
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30"
+        >
+          队列中
+        </span>
+      );
+    }
+    return (
+      <span
+        title={formatFileJasnaTaskTooltip(match)}
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30"
+      >
+        已完成
+      </span>
+    );
+  };
   const [cwd, setCwd] = useState(defaultPath || '/content');
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -1247,6 +1293,8 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
               const isVideo = !item.is_dir && isVideoName(item.name);
               const canOpenText = !item.is_dir && isEditableTextFileName(item.name);
               const menuOpen = rowMenu?.item.path === item.path;
+              const taskMatch = lookupFileJasnaTask(taskIndex, item, 'local');
+              const isTaskLocked = taskMatch?.status === 'running' || taskMatch?.status === 'queued';
 
               return (
                 <div
@@ -1287,6 +1335,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                           <FileCode2 className="w-4 h-4 text-sky-400 shrink-0" />
                         )}
                         <span className="font-mono truncate">{item.name}</span>
+                        {renderTaskStatusBadge(taskMatch)}
                       </button>
                     ) : (
                       <div
@@ -1301,6 +1350,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                           <FileIcon className="w-4 h-4 text-slate-400 shrink-0" />
                         )}
                         <span className="font-mono truncate">{item.name}</span>
+                        {renderTaskStatusBadge(taskMatch)}
                       </div>
                     )}
                   </div>
@@ -1317,9 +1367,22 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                       {onCreateJasnaTask && isVideo && (
                         <button
                           type="button"
+                          disabled={isTaskLocked}
                           onClick={() => onCreateJasnaTask([item.path])}
-                          title="使用此视频创建 Jasna 任务"
-                          className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-amber-500/15 text-amber-500 cursor-pointer"
+                          title={
+                            taskMatch?.status === 'running'
+                              ? '当前视频正在修复中，无需重复创建'
+                              : taskMatch?.status === 'queued'
+                              ? '当前视频已在等待队列中，无需重复创建'
+                              : taskMatch?.status === 'completed'
+                              ? '此视频已完成修复，点击可重新创建 Jasna 任务'
+                              : '使用此视频创建 Jasna 任务'
+                          }
+                          className={`inline-flex items-center justify-center p-1 rounded-lg ${
+                            isTaskLocked
+                              ? 'text-slate-400 dark:text-slate-600 opacity-40 cursor-not-allowed'
+                              : 'hover:bg-amber-500/15 text-amber-500 cursor-pointer'
+                          }`}
                         >
                           <Film className="w-3.5 h-3.5" />
                         </button>

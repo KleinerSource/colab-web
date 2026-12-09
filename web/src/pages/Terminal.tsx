@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { api, subscribeJasnaStream } from '../api/client';
 import { formatCompactModelLabel } from '../constants/jasna';
-import type { AccountSummary, HealthInfo, JasnaOverview, NavTab, SessionInfo, SSHTunnelStatus, WizardSource } from '../types';
+import type { AccountSummary, HealthInfo, JasnaOverview, ManagedTask, NavTab, SessionInfo, SSHTunnelStatus, WizardSource } from '../types';
 import {
   AccountBadge,
   getColabConnectTooltip,
@@ -59,6 +59,7 @@ interface TerminalPageProps {
   onConnectionChange?: (connected: boolean, session: string, connectedCount: number) => void;
   onUploadCountChange?: (activeCount: number) => void;
   onCreateJasnaTask?: (req: JasnaPrefillFilesInput) => void;
+  managedTasks?: ManagedTask[];
 }
 
 interface TerminalTab {
@@ -159,6 +160,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   onConnectionChange,
   onUploadCountChange,
   onCreateJasnaTask,
+  managedTasks,
 }) => {
   const { pushToast } = useToast();
   const confirm = useConfirm();
@@ -955,6 +957,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                     ? (paths) => onCreateJasnaTask({ source: 'node', session: filesSession, paths })
                     : undefined
                 }
+                managedTasks={managedTasks}
               />
             </div>
           </>

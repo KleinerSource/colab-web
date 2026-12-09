@@ -5149,6 +5149,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               visible
               initialPath={diskFileModal.path}
               modalZIndexClass="z-[60]"
+              managedTasks={taskPool?.tasks}
               onCreateJasnaTask={
                 onCreateJasnaTask
                   ? (paths) => {
@@ -5169,6 +5170,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               defaultPath={diskFileModal.path}
               compact
               modalZIndexClass="z-[60]"
+              managedTasks={taskPool?.tasks}
               onCreateJasnaTask={
                 onCreateJasnaTask
                   ? (paths) => {

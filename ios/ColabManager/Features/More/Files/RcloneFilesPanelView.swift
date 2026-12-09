@@ -595,9 +595,15 @@ struct RcloneFilesPanelView: View {
         }
     }
 
+    private var taskIndex: FileJasnaTaskIndex {
+        FileJasnaTaskIndex.build(from: store.taskPool?.tasks ?? [])
+    }
+
     private func entryRow(_ entry: RcloneEntry) -> some View {
         let isBusyDelete = deletingPath == entry.path
         let isSelected = selectedPaths.contains(entry.path)
+        let taskMatch = taskIndex.lookupRclone(path: entry.path, isDir: entry.isDir)
+        let isTaskLocked = taskMatch?.isLocked == true
         return HStack(spacing: 0) {
             if selectionMode {
                 Button {
@@ -641,7 +647,10 @@ struct RcloneFilesPanelView: View {
                             .font(.subheadline.monospaced().weight(entry.isDir ? .semibold : .regular))
                             .foregroundColor(.primary)
                             .lineLimit(2)
-                        HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            if let taskMatch {
+                                FileJasnaTaskBadgeView(match: taskMatch)
+                            }
                             Text(entry.isDir ? "目录" : formatRcloneBytesHuman(entry.size))
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
@@ -674,11 +683,13 @@ struct RcloneFilesPanelView: View {
                         } label: {
                             Image(systemName: "film.stack")
                                 .font(.caption)
-                                .foregroundColor(.orange)
+                                .foregroundColor(isTaskLocked ? .secondary : .orange)
+                                .opacity(isTaskLocked ? 0.35 : 1)
                                 .padding(6)
                         }
-                        .accessibilityLabel("创建 Jasna 任务")
+                        .accessibilityLabel(isTaskLocked ? "已有活跃 Jasna 任务" : "创建 Jasna 任务")
                         .buttonStyle(.plain)
+                        .disabled(isTaskLocked)
                     }
                     if let onRequestTransferToLocal {
                         Button {
@@ -828,6 +839,16 @@ struct RcloneFilesPanelView: View {
             || mime.hasPrefix("video/")
     }
 
+    private func isArchiveEntry(_ entry: RcloneEntry) -> Bool {
+        if entry.isDir { return false }
+        let lower = entry.name.lowercased()
+        return lower.hasSuffix(".zip")
+            || lower.hasSuffix(".tar")
+            || lower.hasSuffix(".gz")
+            || lower.hasSuffix(".7z")
+            || lower.hasSuffix(".rar")
+    }
+
     @ViewBuilder
     private func entryIcon(_ entry: RcloneEntry) -> some View {
         if entry.isDir {
@@ -837,7 +858,7 @@ struct RcloneFilesPanelView: View {
             if isVideoEntry(entry) {
                 Image(systemName: "film")
                     .foregroundColor(.green)
-            } else if lower.hasSuffix(".zip") || lower.hasSuffix(".tar") || lower.hasSuffix(".gz") || lower.hasSuffix(".7z") || lower.hasSuffix(".rar") {
+            } else if isArchiveEntry(entry) {
                 Image(systemName: "doc.zipper")
                     .foregroundColor(.blue)
             } else {

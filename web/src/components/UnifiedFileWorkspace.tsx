@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import type {
+  ManagedTask,
   RcloneTransferDirection,
   RcloneTransferJob,
   RcloneTransferOp,
@@ -40,6 +41,7 @@ export interface UnifiedFileWorkspaceProps {
   onNavigateJasna?: () => void;
   onUploadCountChange?: (activeCount: number) => void;
   onCreateJasnaTask?: (req: JasnaPrefillFilesInput) => void;
+  managedTasks?: ManagedTask[];
 }
 
 type WorkspaceLayoutMode = 'local' | 'split' | 'rclone';
@@ -64,6 +66,7 @@ export const UnifiedFileWorkspace: React.FC<UnifiedFileWorkspaceProps> = ({
   onNavigateJasna,
   onUploadCountChange,
   onCreateJasnaTask,
+  managedTasks,
 }) => {
   const { pushToast } = useToast();
 
@@ -584,6 +587,7 @@ export const UnifiedFileWorkspace: React.FC<UnifiedFileWorkspaceProps> = ({
             onCreateJasnaTask={
               onCreateJasnaTask ? (paths) => onCreateJasnaTask({ source: 'node', session, paths }) : undefined
             }
+            managedTasks={managedTasks}
             sharedClipboard={rcloneConfigured ? sharedClipboard : null}
             onSetSharedClipboard={rcloneConfigured ? setSharedClipboard : undefined}
             onPasteFromRclone={
@@ -653,6 +657,7 @@ export const UnifiedFileWorkspace: React.FC<UnifiedFileWorkspaceProps> = ({
             }}
             onNavigateJasna={onNavigateJasna}
             onRequestTransferToLocal={handleRequestTransferToLocal}
+            managedTasks={managedTasks}
             onCreateJasnaTask={
               onCreateJasnaTask ? (paths) => onCreateJasnaTask({ source: 'rclone', session, paths }) : undefined
             }

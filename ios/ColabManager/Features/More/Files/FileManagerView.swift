@@ -247,6 +247,11 @@ struct FileManagerView: View {
                 )
                 .environmentObject(store)
             }
+            .task {
+                if store.taskPool == nil {
+                    await store.refreshTaskPool()
+                }
+            }
             .task(id: selectedSession) {
                 transfers = []
                 prevTransferStages = [:]
@@ -802,8 +807,15 @@ struct FileManagerView: View {
         }
     }
 
+    private var taskIndex: FileJasnaTaskIndex {
+        FileJasnaTaskIndex.build(from: store.taskPool?.tasks ?? [])
+    }
+
     private func fileRowContent(_ entry: FileEntry, showTrailingAccessory: Bool = true) -> some View {
-        HStack(spacing: 10) {
+        let taskMatch = taskIndex.lookupLocal(path: entry.path, isDir: entry.isDir)
+        let isTaskLocked = taskMatch?.isLocked == true
+
+        return HStack(spacing: 10) {
             Image(systemName: entry.isDir ? "folder.fill" : (entry.isVideo ? "film.fill" : (entry.isArchive ? "doc.zipper" : (entry.isEditableText ? "doc.text" : "doc"))))
                 .foregroundColor(entry.isDir ? .accentColor : .secondary)
                 .frame(width: 24)
@@ -812,7 +824,10 @@ struct FileManagerView: View {
                     .font(.subheadline)
                     .foregroundColor(.primary)
                     .lineLimit(1)
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    if let taskMatch {
+                        FileJasnaTaskBadgeView(match: taskMatch)
+                    }
                     if !entry.isDir {
                         Text(DateFormatters.formatBytes(entry.size))
                     }
@@ -840,10 +855,12 @@ struct FileManagerView: View {
                             } label: {
                                 Image(systemName: "film.stack")
                                     .font(.body)
-                                    .foregroundColor(.orange)
+                                    .foregroundColor(isTaskLocked ? .secondary : .orange)
+                                    .opacity(isTaskLocked ? 0.35 : 1)
                             }
-                            .accessibilityLabel("创建 Jasna 任务")
+                            .accessibilityLabel(isTaskLocked ? "已有活跃 Jasna 任务" : "创建 Jasna 任务")
                             .buttonStyle(.borderless)
+                            .disabled(isTaskLocked)
                         }
                         Button {
                             Task { await downloadAndShare(entry) }

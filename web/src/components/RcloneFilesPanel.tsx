@@ -25,7 +25,13 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { RcloneEntry, RcloneListResult, RcloneQuota, SharedFileClipboard } from '../types';
+import type { ManagedTask, RcloneEntry, RcloneListResult, RcloneQuota, SharedFileClipboard } from '../types';
+import {
+  buildFileJasnaTaskIndex,
+  formatFileJasnaTaskTooltip,
+  lookupFileJasnaTask,
+  type FileJasnaTaskMatch,
+} from '../utils/fileTaskMatch';
 import { formatBytesCompact, formatBytesHuman } from '../utils/storage';
 import { RcloneRemoteManagerModal } from './RcloneRemoteManagerModal';
 import { useToast } from './Toast';
@@ -111,6 +117,7 @@ export interface RcloneFilesPanelProps {
   onPasteFromRclone?: (destRcloneDir: string) => void;
   onDropFromLocal?: (items: { path: string; name: string; is_dir: boolean }[], destRcloneDir: string) => void;
   onCreateJasnaTask?: (paths: string[]) => void;
+  managedTasks?: ManagedTask[];
 }
 
 export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
@@ -133,9 +140,48 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
   onPasteFromRclone,
   onDropFromLocal,
   onCreateJasnaTask,
+  managedTasks,
 }) => {
   const { pushToast } = useToast();
   const confirm = useConfirm();
+  const taskIndex = useMemo(() => buildFileJasnaTaskIndex(managedTasks), [managedTasks]);
+
+  const renderTaskStatusBadge = (match: FileJasnaTaskMatch | null) => {
+    if (!match) return null;
+    if (match.status === 'running') {
+      const pct =
+        !splitMode && match.progress !== undefined && match.progress > 0 && match.progress < 100
+          ? ` ${Math.round(match.progress)}%`
+          : '';
+      return (
+        <span
+          title={formatFileJasnaTaskTooltip(match)}
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-sky-500/15 text-sky-600 dark:text-sky-300 border border-sky-500/30"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse" />
+          修复中{pct}
+        </span>
+      );
+    }
+    if (match.status === 'queued') {
+      return (
+        <span
+          title={formatFileJasnaTaskTooltip(match)}
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30"
+        >
+          队列中
+        </span>
+      );
+    }
+    return (
+      <span
+        title={formatFileJasnaTaskTooltip(match)}
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30"
+      >
+        已完成
+      </span>
+    );
+  };
 
   const [currentPath, setCurrentPath] = useState(initialPath || '');
   const [result, setResult] = useState<RcloneListResult | null>(null);
@@ -1024,6 +1070,8 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
                 const busyDelete = deletingPath === entry.path;
                 const checked = selectedPaths.includes(entry.path);
                 const menuOpen = rowMenu?.entry.path === entry.path;
+                const taskMatch = lookupFileJasnaTask(taskIndex, entry, 'rclone');
+                const isTaskLocked = taskMatch?.status === 'running' || taskMatch?.status === 'queued';
 
                 return (
                   <div
@@ -1079,6 +1127,7 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
                       >
                         {entry.name}
                       </span>
+                      {renderTaskStatusBadge(taskMatch)}
                     </button>
 
                     <span className="w-16 text-right font-mono text-[11px] text-slate-500 shrink-0">
@@ -1094,9 +1143,22 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
                       {onCreateJasnaTask && isVideo && (
                         <button
                           type="button"
-                          title="使用此云盘视频创建 Jasna 任务"
+                          disabled={isTaskLocked}
+                          title={
+                            taskMatch?.status === 'running'
+                              ? '当前云盘视频正在修复中，无需重复创建'
+                              : taskMatch?.status === 'queued'
+                              ? '当前云盘视频已在等待队列中，无需重复创建'
+                              : taskMatch?.status === 'completed'
+                              ? '此云盘视频已完成修复，点击可重新创建 Jasna 任务'
+                              : '使用此云盘视频创建 Jasna 任务'
+                          }
                           onClick={() => onCreateJasnaTask([entry.path])}
-                          className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-amber-500/15 text-amber-500 cursor-pointer"
+                          className={`inline-flex items-center justify-center p-1 rounded-lg ${
+                            isTaskLocked
+                              ? 'text-slate-400 dark:text-slate-600 opacity-40 cursor-not-allowed'
+                              : 'hover:bg-amber-500/15 text-amber-500 cursor-pointer'
+                          }`}
                         >
                           <Film className="w-3.5 h-3.5" />
                         </button>

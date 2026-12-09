@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Cloud, Download, FolderOpen, TerminalSquare, X } from 'lucide-react';
-import type { AccountSummary, HealthInfo, NavTab, SessionInfo, WizardSource } from '../types';
+import type { AccountSummary, HealthInfo, ManagedTask, NavTab, SessionInfo, WizardSource } from '../types';
 import { AccountBadge, getSessionKey, isAccountReadyForColab, isColabSession, ProviderBadge } from '../components/AccountBadge';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { NodeSelect } from '../components/NodeSelect';
@@ -35,6 +35,7 @@ interface FilesProps {
   onOpenTerminalSplit?: (session: string) => void;
   onUploadCountChange?: (activeCount: number) => void;
   onCreateJasnaTask?: (req: JasnaPrefillFilesInput) => void;
+  managedTasks?: ManagedTask[];
 }
 
 export const Files: React.FC<FilesProps> = ({
@@ -54,6 +55,7 @@ export const Files: React.FC<FilesProps> = ({
   onOpenTerminalSplit,
   onUploadCountChange,
   onCreateJasnaTask,
+  managedTasks,
 }) => {
   const activeSessions = useMemo(() => sessions.filter((s) => !s.is_orphan), [sessions]);
   const totalActiveNodeCount = (allSessions ?? sessions).filter((s) => !s.is_orphan).length;
@@ -295,6 +297,7 @@ export const Files: React.FC<FilesProps> = ({
           onNavigateJasna={() => onNavigate('jasna')}
           onUploadCountChange={onUploadCountChange}
           onCreateJasnaTask={onCreateJasnaTask}
+          managedTasks={managedTasks}
         />
       ) : (
         <VideoDownloadPanel

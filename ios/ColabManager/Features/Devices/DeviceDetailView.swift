@@ -526,7 +526,10 @@ struct DeviceDetailView: View {
     }
 
     private var dangerZoneSection: some View {
-        Section("设备生命周期") {
+        let jasnaInfo = store.runningJasnaInfo(for: currentSession)
+        let stopBlocked = store.colabBlockStopWhenJasnaRunning && jasnaInfo.isRunning
+
+        return Section {
             if session.effectiveCapabilities.supportsRestartKernel {
                 Button {
                     confirmRestart = true
@@ -536,10 +539,28 @@ struct DeviceDetailView: View {
             }
             if session.effectiveCapabilities.supportsStop {
                 Button(role: .destructive) {
-                    confirmStop = true
+                    if stopBlocked {
+                        store.showToast(
+                            .warning,
+                            title: "已禁止释放设备",
+                            detail: "当前有 \(jasnaInfo.count) 个 Jasna 任务运行中（系统设置已开启保护）"
+                        )
+                    } else {
+                        confirmStop = true
+                    }
                 } label: {
-                    Label("停止并释放设备", systemImage: "stop.circle.fill")
+                    Label(
+                        stopBlocked ? "运行中禁止停止释放" : "停止并释放设备",
+                        systemImage: stopBlocked ? "lock.fill" : "stop.circle.fill"
+                    )
                 }
+                .disabled(stopBlocked)
+            }
+        } header: {
+            Text("设备生命周期")
+        } footer: {
+            if stopBlocked {
+                Text("当前节点有 \(jasnaInfo.count) 个 Jasna 任务运行中，系统设置已开启「运行 Jasna 任务时禁止释放设备」。")
             }
         }
     }

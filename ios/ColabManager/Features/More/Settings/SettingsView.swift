@@ -93,6 +93,7 @@ struct SettingsView: View {
                     colabToggleSection
                     if isColabEnabled || showDisabledColabDetails {
                         colabConfigSection
+                        colabReleaseGuardSection
                         colabDispatchAndReleaseSection
                         colabDiagnosticsSection
                     }
@@ -506,6 +507,19 @@ struct SettingsView: View {
                 Text("Colab CLI 与认证")
             } footer: {
                 Text("回收时长用于计算各套餐设备剩余可用时间、回收倒计时与临近回收预警（支持 0.5 小时步进，如 3.5 小时）；默认 Pro+ / Ultra 为 24 小时，Pro 及其他为 4 小时。")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var colabReleaseGuardSection: some View {
+        if let cfg = Binding($draftConfig) {
+            Section {
+                Toggle("运行 Jasna 任务时禁止释放设备", isOn: cfg.colabBlockStopWhenJasnaRunning)
+            } header: {
+                Text("Colab 释放保护")
+            } footer: {
+                Text("开启后，正在运行或调度 Jasna 任务的 Colab 设备将直接禁止停止并释放（服务端同步拦截）；关闭时，点击释放仍会弹出双重高危确认提示。")
             }
         }
     }

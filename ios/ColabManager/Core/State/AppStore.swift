@@ -128,6 +128,7 @@ final class AppStore: ObservableObject {
     @Published var showAppUpdateSheet: Bool = false
     @Published var colabRuntimeHoursPro: Double = SessionRuntimeStats.standardColabRuntimeHours
     @Published var colabRuntimeHoursProPlus: Double = SessionRuntimeStats.proPlusColabRuntimeHours
+    @Published var colabBlockStopWhenJasnaRunning: Bool = false
 
     private var autoRefreshTask: Task<Void, Never>?
     private var globalStreamTask: Task<Void, Never>?
@@ -331,6 +332,9 @@ final class AppStore: ObservableObject {
         }
         if cfg.colabRuntimeHoursProPlus > 0 && abs(colabRuntimeHoursProPlus - cfg.colabRuntimeHoursProPlus) > 1e-9 {
             colabRuntimeHoursProPlus = cfg.colabRuntimeHoursProPlus
+        }
+        if colabBlockStopWhenJasnaRunning != cfg.colabBlockStopWhenJasnaRunning {
+            colabBlockStopWhenJasnaRunning = cfg.colabBlockStopWhenJasnaRunning
         }
     }
 
@@ -706,6 +710,7 @@ final class AppStore: ObservableObject {
         showLogCenterSheet = false
         colabRuntimeHoursPro = SessionRuntimeStats.standardColabRuntimeHours
         colabRuntimeHoursProPlus = SessionRuntimeStats.proPlusColabRuntimeHours
+        colabBlockStopWhenJasnaRunning = false
         await checkAndConnectActiveProfile()
     }
 

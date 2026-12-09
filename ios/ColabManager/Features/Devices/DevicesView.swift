@@ -178,10 +178,19 @@ struct DevicesView: View {
                                     }
                                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                         if sess.effectiveCapabilities.supportsStop {
-                                            Button(role: .destructive) {
-                                                confirmStopSession = sess
-                                            } label: {
-                                                Label("停止", systemImage: "stop.circle")
+                                            if isStopBlockedByJasna(sess) {
+                                                Button {
+                                                    requestStopSession(sess)
+                                                } label: {
+                                                    Label("运行中禁止", systemImage: "lock.fill")
+                                                }
+                                                .tint(.gray)
+                                            } else {
+                                                Button(role: .destructive) {
+                                                    requestStopSession(sess)
+                                                } label: {
+                                                    Label("停止", systemImage: "stop.circle")
+                                                }
                                             }
                                         }
                                         if sess.effectiveCapabilities.supportsRestartKernel {
@@ -250,11 +259,13 @@ struct DevicesView: View {
                                             }
                                         }
                                         if sess.effectiveCapabilities.supportsStop {
+                                            let blocked = isStopBlockedByJasna(sess)
                                             Button(role: .destructive) {
-                                                confirmStopSession = sess
+                                                requestStopSession(sess)
                                             } label: {
-                                                Label("停止释放设备", systemImage: "trash")
+                                                Label(blocked ? "运行中禁止释放" : "停止释放设备", systemImage: blocked ? "lock.fill" : "trash")
                                             }
+                                            .disabled(blocked)
                                         }
                                     }
                                 }
@@ -296,7 +307,7 @@ struct DevicesView: View {
                                         }
                                         .swipeActions(edge: .trailing) {
                                             Button(role: .destructive) {
-                                                confirmStopSession = sess
+                                                requestStopSession(sess)
                                             } label: {
                                                 Label("释放", systemImage: "trash")
                                             }
@@ -565,7 +576,7 @@ struct DevicesView: View {
                 }
 
                 Button {
-                    confirmStopSession = sess
+                    requestStopSession(sess)
                 } label: {
                     Label("释放", systemImage: "trash")
                         .font(.caption.weight(.semibold))
@@ -772,6 +783,23 @@ struct DevicesView: View {
         } catch {
             store.showToast(.error, title: "纳管失败", detail: error.localizedDescription)
         }
+    }
+
+    private func isStopBlockedByJasna(_ sess: SessionInfo) -> Bool {
+        store.colabBlockStopWhenJasnaRunning && store.runningJasnaInfo(for: sess).isRunning
+    }
+
+    private func requestStopSession(_ sess: SessionInfo) {
+        let info = store.runningJasnaInfo(for: sess)
+        if store.colabBlockStopWhenJasnaRunning && info.isRunning {
+            store.showToast(
+                .warning,
+                title: "已禁止释放设备",
+                detail: "当前有 \(info.count) 个 Jasna 任务运行中（系统设置已开启保护）"
+            )
+            return
+        }
+        confirmStopSession = sess
     }
 
     private func stopSession(_ sess: SessionInfo) async {

@@ -77,6 +77,17 @@ func (s *Server) handleSessionStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if s.store != nil && s.store.Get().ColabBlockStopWhenJasnaRunning && s.jasna != nil {
+		if running, count, _ := s.jasna.HasRunningJasnaTaskForNode(name); running {
+			writeError(
+				w,
+				http.StatusConflict,
+				fmt.Sprintf("设备 %s 当前仍有 %d 个 Jasna 任务正在运行，系统设置已开启「运行 Jasna 任务时禁止释放设备」，请先等待任务完成或取消后再释放", name, count),
+				"colab_block_stop_when_jasna_running",
+			)
+			return
+		}
+	}
 	if s.jasna != nil {
 		syncCtx, syncCancel := context.WithTimeout(r.Context(), 6*time.Second)
 		s.jasna.SyncTerminalTaskLogsForNode(syncCtx, name)

@@ -127,6 +127,7 @@ struct AppConfig: Codable, Equatable {
     var colabDispatchMinRemainingMinutesProPlus: [String: Int]
     var colabAutoReleaseIdleDevicesPro: [String: Bool]
     var colabAutoReleaseIdleDevicesProPlus: [String: Bool]
+    var colabBlockStopWhenJasnaRunning: Bool
     var autoRefreshSec: Int
     var language: String
     var telegram: TelegramConfig
@@ -150,6 +151,7 @@ struct AppConfig: Codable, Equatable {
         case colabDispatchMinRemainingMinutesProPlus = "colab_dispatch_min_remaining_minutes_pro_plus"
         case colabAutoReleaseIdleDevicesPro = "colab_auto_release_idle_devices_pro"
         case colabAutoReleaseIdleDevicesProPlus = "colab_auto_release_idle_devices_pro_plus"
+        case colabBlockStopWhenJasnaRunning = "colab_block_stop_when_jasna_running"
         case autoRefreshSec = "auto_refresh_sec"
         case language
         case telegram
@@ -174,6 +176,7 @@ struct AppConfig: Codable, Equatable {
         colabDispatchMinRemainingMinutesProPlus: [String: Int] = [:],
         colabAutoReleaseIdleDevicesPro: [String: Bool] = [:],
         colabAutoReleaseIdleDevicesProPlus: [String: Bool] = [:],
+        colabBlockStopWhenJasnaRunning: Bool = false,
         autoRefreshSec: Int = 15,
         language: String = "zh",
         telegram: TelegramConfig = TelegramConfig(),
@@ -196,6 +199,7 @@ struct AppConfig: Codable, Equatable {
         self.colabDispatchMinRemainingMinutesProPlus = colabDispatchMinRemainingMinutesProPlus
         self.colabAutoReleaseIdleDevicesPro = colabAutoReleaseIdleDevicesPro
         self.colabAutoReleaseIdleDevicesProPlus = colabAutoReleaseIdleDevicesProPlus
+        self.colabBlockStopWhenJasnaRunning = colabBlockStopWhenJasnaRunning
         self.autoRefreshSec = autoRefreshSec
         self.language = language
         self.telegram = telegram
@@ -223,6 +227,7 @@ struct AppConfig: Codable, Equatable {
         colabDispatchMinRemainingMinutesProPlus = try c.decodeIfPresent([String: Int].self, forKey: .colabDispatchMinRemainingMinutesProPlus) ?? [:]
         colabAutoReleaseIdleDevicesPro = try c.decodeIfPresent([String: Bool].self, forKey: .colabAutoReleaseIdleDevicesPro) ?? [:]
         colabAutoReleaseIdleDevicesProPlus = try c.decodeIfPresent([String: Bool].self, forKey: .colabAutoReleaseIdleDevicesProPlus) ?? [:]
+        colabBlockStopWhenJasnaRunning = try c.decodeIfPresent(Bool.self, forKey: .colabBlockStopWhenJasnaRunning) ?? false
         autoRefreshSec = try c.decodeIfPresent(Int.self, forKey: .autoRefreshSec) ?? 15
         language = try c.decodeIfPresent(String.self, forKey: .language) ?? "zh"
         telegram = try c.decodeIfPresent(TelegramConfig.self, forKey: .telegram) ?? TelegramConfig()
@@ -264,6 +269,7 @@ struct AppConfigUpdateBody: Encodable {
     let colabDispatchMinRemainingMinutesProPlus: [String: Int]
     let colabAutoReleaseIdleDevicesPro: [String: Bool]
     let colabAutoReleaseIdleDevicesProPlus: [String: Bool]
+    let colabBlockStopWhenJasnaRunning: Bool
     let autoRefreshSec: Int
     let language: String
     let telegram: TelegramConfig
@@ -294,6 +300,7 @@ struct AppConfigUpdateBody: Encodable {
             config.colabAutoReleaseIdleDevicesProPlus,
             limits: self.colabDispatchMinRemainingMinutesProPlus
         )
+        self.colabBlockStopWhenJasnaRunning = config.colabBlockStopWhenJasnaRunning
         self.autoRefreshSec = config.autoRefreshSec
         self.language = config.language
         self.telegram = config.telegram
@@ -351,6 +358,7 @@ struct AppConfigUpdateBody: Encodable {
         case colabDispatchMinRemainingMinutesProPlus = "colab_dispatch_min_remaining_minutes_pro_plus"
         case colabAutoReleaseIdleDevicesPro = "colab_auto_release_idle_devices_pro"
         case colabAutoReleaseIdleDevicesProPlus = "colab_auto_release_idle_devices_pro_plus"
+        case colabBlockStopWhenJasnaRunning = "colab_block_stop_when_jasna_running"
         case autoRefreshSec = "auto_refresh_sec"
         case language
         case telegram

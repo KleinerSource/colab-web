@@ -147,6 +147,7 @@ type AppConfig struct {
 	ColabDispatchMinRemainingMinutesProPlus map[string]int  `json:"colab_dispatch_min_remaining_minutes_pro_plus,omitempty"`
 	ColabAutoReleaseIdleDevicesPro          map[string]bool `json:"colab_auto_release_idle_devices_pro,omitempty"`
 	ColabAutoReleaseIdleDevicesProPlus      map[string]bool `json:"colab_auto_release_idle_devices_pro_plus,omitempty"`
+	ColabBlockStopWhenJasnaRunning          bool            `json:"colab_block_stop_when_jasna_running"`
 	AutoRefreshSec                          int             `json:"auto_refresh_sec"`
 	Language                  string           `json:"language"`
 	DefaultAccountID          string                           `json:"default_account_id,omitempty"`

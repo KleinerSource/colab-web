@@ -1586,3 +1586,84 @@ func TestBuildTaskProgressSnapshotFiltersExportAndUpload(t *testing.T) {
 		t.Fatalf("unexpected third item: %+v", got.Items[2])
 	}
 }
+
+func TestSettingsAndStopBlockedWhenJasnaRunning(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	if err := os.WriteFile(sessionsPath, []byte(`{"g4-busy":{"name":"g4-busy","endpoint":"m-s-busy"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	poolPayload := `{"tasks":[{"id":"t-run-1","title":"demo.mp4","state":"running","assigned_node":"g4-busy","remote_task_id":"jasna_111"}]}`
+	if err := os.WriteFile(filepath.Join(tmp, "jasna-task-pool.json"), []byte(poolPayload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := config.NewStore(filepath.Join(tmp, "webcfg.json"), config.AppOverrides{
+		SessionConfigPath: sessionsPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	runner := &idleStatusStopMockRunner{}
+	svc := colab.NewService(runner, store)
+	defer svc.Shutdown()
+	jasnaMgr := jasna.NewManager(runner, store, nil, nil)
+	defer jasnaMgr.Shutdown()
+
+	srv := New(Options{
+		Store:     store,
+		ColabSvc:  svc,
+		Jasna:     jasnaMgr,
+		Terminal:  terminal.NewBridge(runner, store, nil),
+		AuthToken: "secret-123",
+	})
+	h := srv.Handler()
+
+	// 1. Default is false, enabling persists true and partial updates preserve it.
+	if store.Get().ColabBlockStopWhenJasnaRunning {
+		t.Fatalf("expected colab_block_stop_when_jasna_running default false")
+	}
+	reqEnable := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","colab_block_stop_when_jasna_running":true}`))
+	reqEnable.Header.Set("Authorization", "Bearer secret-123")
+	recEnable := httptest.NewRecorder()
+	h.ServeHTTP(recEnable, reqEnable)
+	if recEnable.Code != http.StatusOK || !store.Get().ColabBlockStopWhenJasnaRunning {
+		t.Fatalf("expected 200 enabling colab_block_stop_when_jasna_running, got %d %s (val=%v)", recEnable.Code, recEnable.Body.String(), store.Get().ColabBlockStopWhenJasnaRunning)
+	}
+
+	reqPartial := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","alert_low_balance":66}`))
+	reqPartial.Header.Set("Authorization", "Bearer secret-123")
+	recPartial := httptest.NewRecorder()
+	h.ServeHTTP(recPartial, reqPartial)
+	if recPartial.Code != http.StatusOK || !store.Get().ColabBlockStopWhenJasnaRunning {
+		t.Fatalf("expected omitted colab_block_stop_when_jasna_running preserved as true, got %d (val=%v)", recPartial.Code, store.Get().ColabBlockStopWhenJasnaRunning)
+	}
+
+	// 2. Stopping node with running Jasna task returns 409 Conflict when enabled.
+	reqStopBlocked := httptest.NewRequest(http.MethodPost, "/api/sessions/g4-busy/stop", nil)
+	reqStopBlocked.Header.Set("Authorization", "Bearer secret-123")
+	recStopBlocked := httptest.NewRecorder()
+	h.ServeHTTP(recStopBlocked, reqStopBlocked)
+	if recStopBlocked.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict when blocking enabled and Jasna running, got %d %s", recStopBlocked.Code, recStopBlocked.Body.String())
+	}
+
+	// 3. Disabling setting allows stopping again.
+	reqDisable := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"auth_mode":"oauth2","colab_block_stop_when_jasna_running":false}`))
+	reqDisable.Header.Set("Authorization", "Bearer secret-123")
+	recDisable := httptest.NewRecorder()
+	h.ServeHTTP(recDisable, reqDisable)
+	if recDisable.Code != http.StatusOK || store.Get().ColabBlockStopWhenJasnaRunning {
+		t.Fatalf("expected 200 disabling colab_block_stop_when_jasna_running, got %d", recDisable.Code)
+	}
+
+	reqStopAllowed := httptest.NewRequest(http.MethodPost, "/api/sessions/g4-busy/stop", nil)
+	reqStopAllowed.Header.Set("Authorization", "Bearer secret-123")
+	recStopAllowed := httptest.NewRecorder()
+	h.ServeHTTP(recStopAllowed, reqStopAllowed)
+	if recStopAllowed.Code != http.StatusOK {
+		t.Fatalf("expected 200 after disabling block switch, got %d %s", recStopAllowed.Code, recStopAllowed.Body.String())
+	}
+}

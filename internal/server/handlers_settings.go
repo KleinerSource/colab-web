@@ -41,6 +41,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		ColabDispatchMinRemainingMinutesProPlus *map[string]int  `json:"colab_dispatch_min_remaining_minutes_pro_plus"`
 		ColabAutoReleaseIdleDevicesPro          *map[string]bool `json:"colab_auto_release_idle_devices_pro"`
 		ColabAutoReleaseIdleDevicesProPlus      *map[string]bool `json:"colab_auto_release_idle_devices_pro_plus"`
+		ColabBlockStopWhenJasnaRunning          *bool            `json:"colab_block_stop_when_jasna_running"`
 		ClearTelegramToken                      bool             `json:"clear_telegram_token"`
 		JasnaDefaults                           *struct {
 			WorkDir      *string `json:"work_dir"`
@@ -171,6 +172,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.ColabAutoReleaseIdleDevicesProPlus != nil {
 			c.ColabAutoReleaseIdleDevicesProPlus = validatedAutoReleaseProPlus
+		}
+		if body.ColabBlockStopWhenJasnaRunning != nil {
+			c.ColabBlockStopWhenJasnaRunning = *body.ColabBlockStopWhenJasnaRunning
 		}
 		c.AutoRefreshSec = body.AutoRefreshSec
 		c.Language = body.Language

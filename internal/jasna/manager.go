@@ -474,6 +474,84 @@ func (m *Manager) SessionActivity(session string) (bool, string) {
 	return summary.Busy, summary.Label
 }
 
+// HasRunningJasnaTaskForNode reports whether session currently has any running or dispatching Jasna task.
+func (m *Manager) HasRunningJasnaTaskForNode(session string) (bool, int, []string) {
+	key := canonicalSessionKey(session)
+	if key == "" {
+		return false, 0, nil
+	}
+
+	var titles []string
+	seen := make(map[string]struct{})
+	addTitle := func(title string) {
+		trimmed := strings.TrimSpace(title)
+		if trimmed == "" {
+			return
+		}
+		if _, ok := seen[trimmed]; ok {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		titles = append(titles, trimmed)
+	}
+
+	poolCount := 0
+	if m.poolStore != nil {
+		for _, mt := range m.poolStore.ActiveTasks() {
+			if canonicalSessionKey(mt.AssignedNode) == key {
+				poolCount++
+				addTitle(mt.Title)
+			}
+		}
+	}
+
+	ovCount := 0
+	m.mu.Lock()
+	if ce, ok := m.overviewCache[key]; ok && ce.data != nil {
+		ov := ce.data
+		if ov.ActiveTaskCount > ovCount {
+			ovCount = ov.ActiveTaskCount
+		}
+		if ov.WaitingTaskCount > 0 && ov.ActiveTaskCount+ov.WaitingTaskCount > ovCount {
+			ovCount = ov.ActiveTaskCount + ov.WaitingTaskCount
+		}
+		if ov.Env.ActiveSlots > ovCount {
+			ovCount = ov.Env.ActiveSlots
+		}
+		if ovCount == 0 {
+			uploading := 0
+			for _, t := range ov.Tasks {
+				if !t.LocalOnly && isTaskUploadOnly(t) {
+					uploading++
+					if t.InputPath != "" {
+						addTitle(filepath.Base(t.InputPath))
+					} else {
+						addTitle(t.ID)
+					}
+				}
+			}
+			if uploading > ovCount {
+				ovCount = uploading
+			}
+		}
+		if ovCount == 0 {
+			for _, ts := range ov.TmuxSessions {
+				if !isIdleShellCommand(ts.Command) && ts.IsJasna {
+					ovCount = 1
+					break
+				}
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	count := poolCount
+	if ovCount > count {
+		count = ovCount
+	}
+	return count > 0, count, titles
+}
+
 // HasFreshActivityCache reports whether both overview and download caches for session are newer than maxAge.
 func (m *Manager) HasFreshActivityCache(session string, maxAge time.Duration) bool {
 	key := canonicalSessionKey(session)

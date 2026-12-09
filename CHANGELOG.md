@@ -14,6 +14,9 @@
 
 ### 功能与体验优化
 
+- **新增系统设置「运行 Jasna 任务时禁止释放 Colab 设备」开关（Go + Web + iOS，[`config.go`](internal/config/config.go)、[`manager.go`](internal/jasna/manager.go)、[`handlers_settings.go`](internal/server/handlers_settings.go)、[`handlers_sessions.go`](internal/server/handlers_sessions.go)、[`Settings.tsx`](web/src/pages/Settings.tsx)、[`Devices.tsx`](web/src/pages/Devices.tsx)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)、[`DevicesView.swift`](ios/ColabManager/Features/Devices/DevicesView.swift)、[`DeviceDetailView.swift`](ios/ColabManager/Features/Devices/DeviceDetailView.swift)）**：
+  - 在系统设置 Colab 配置中新增 `colab_block_stop_when_jasna_running`（默认关闭）；
+  - **开启时**：Web 与 iOS 节点停止/释放按钮在节点有运行中或调度中 Jasna 任务时直接禁用并给出原因提示，服务端 `POST /api/sessions/{name}/stop` 同步返回 `409 Conflict` 拦截；**关闭时**：保持原有双重高危确认弹窗提示；同步补充服务端与调度器单元测试（[`manager_test.go`](internal/jasna/manager_test.go)、[`server_test.go`](internal/server/server_test.go)）。
 - **算力节点「停止并释放 Colab」增加运行中 Jasna 任务二次强制确认提示（Web + iOS，[`jasnaNodeTasks.ts`](web/src/utils/jasnaNodeTasks.ts)、[`Devices.tsx`](web/src/pages/Devices.tsx)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`AppStore.swift`](ios/ColabManager/Core/State/AppStore.swift)、[`DevicesView.swift`](ios/ColabManager/Features/Devices/DevicesView.swift)、[`DeviceDetailView.swift`](ios/ColabManager/Features/Devices/DeviceDetailView.swift)）**：
   - 结合节点会话运行标签、`taskPool` 活跃任务列表与算力节点槽位状态，在用户点击「停止并释放 Colab」首次确认后若检测到当前节点仍有 Jasna 任务正在运行或调度中，自动弹出红色二次高危确认提示（展示运行中任务数量与任务名称预览），确认「强制停止并释放」后才执行释放，避免误停运行中的修复任务。
 - **按原生 iOS 交互规范重构「Jasna Key 管理器」（[`JasnaKeyManagerSheet.swift`](ios/ColabManager/Features/Jasna/JasnaKeyManagerSheet.swift)）**：

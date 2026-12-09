@@ -419,6 +419,7 @@ export const SettingsPage: React.FC<{
         colab_dispatch_min_remaining_minutes_pro_plus: cleanDispatchProPlus,
         colab_auto_release_idle_devices_pro: cleanAutoReleasePro,
         colab_auto_release_idle_devices_pro_plus: cleanAutoReleaseProPlus,
+        colab_block_stop_when_jasna_running: Boolean(form.colab_block_stop_when_jasna_running),
       },
       { successTitle: 'Colab 配置已保存' }
     );
@@ -1502,6 +1503,30 @@ export const SettingsPage: React.FC<{
                             </div>
                           </div>
                         </div>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3">
+                        <label className="flex items-start gap-2.5 cursor-pointer text-xs">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(form.colab_block_stop_when_jasna_running)}
+                            onChange={(e) =>
+                              setForm({
+                                ...form,
+                                colab_block_stop_when_jasna_running: e.target.checked,
+                              })
+                            }
+                            className="mt-0.5 rounded accent-amber-500 cursor-pointer shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-800 dark:text-slate-100">
+                              运行 Jasna 任务时禁止释放 Colab 设备
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                              开启后，当前节点只要存在运行中或调度中的 Jasna 任务，将直接禁止点击「停止并释放 Colab」（后端停止接口同步拦截）；关闭时，点击释放仍会弹出双重高危确认提示。
+                            </div>
+                          </div>
+                        </label>
                       </div>
 
                       {(() => {

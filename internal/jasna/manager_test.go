@@ -4272,3 +4272,54 @@ func TestGetPendingDeployExpiresStaleQueued(t *testing.T) {
 		t.Fatalf("expected stale queued pendingDeploy to expire, got %+v", pd)
 	}
 }
+
+func TestHasRunningJasnaTaskForNode(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	if running, count, _ := mgr.HasRunningJasnaTaskForNode("g4-idle"); running || count != 0 {
+		t.Fatalf("expected idle node to report false, got running=%v count=%d", running, count)
+	}
+
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:           "mt-run-1",
+			Title:        "clip_alpha.mp4",
+			State:        StateRunning,
+			AssignedNode: "default::g4-busy",
+		},
+		{
+			ID:           "mt-done-1",
+			Title:        "clip_done.mp4",
+			State:        StateSucceeded,
+			AssignedNode: "default::g4-idle",
+		},
+	})
+
+	if running, count, titles := mgr.HasRunningJasnaTaskForNode("default::g4-busy"); !running || count != 1 || len(titles) != 1 || titles[0] != "clip_alpha.mp4" {
+		t.Fatalf("expected g4-busy pool running check true/1, got running=%v count=%d titles=%v", running, count, titles)
+	}
+	if running, _, _ := mgr.HasRunningJasnaTaskForNode("default::g4-idle"); running {
+		t.Fatalf("expected finished task on g4-idle not to block stop")
+	}
+
+	mgr.mu.Lock()
+	mgr.overviewCache[canonicalSessionKey("default::g4-ov")] = overviewCacheEntry{
+		data: &DeviceOverview{
+			ActiveTaskCount: 2,
+		},
+		fetchedAt: time.Now(),
+	}
+	mgr.mu.Unlock()
+
+	if running, count, _ := mgr.HasRunningJasnaTaskForNode("default::g4-ov"); !running || count != 2 {
+		t.Fatalf("expected overviewCache active count 2 on g4-ov, got running=%v count=%d", running, count)
+	}
+}

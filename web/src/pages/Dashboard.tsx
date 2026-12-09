@@ -64,6 +64,7 @@ interface DashboardProps {
   health: HealthInfo | null;
   jobs: Job[];
   taskPool?: TaskPoolSnapshot | null;
+  colabBlockStopWhenJasnaRunning?: boolean;
   runtimeAlertIntervalHours?: number;
   colabRuntimeLimits?: ColabRuntimeLimits;
   onNavigate: (tab: NavTab, session?: string) => void;
@@ -92,6 +93,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   health,
   jobs,
   taskPool,
+  colabBlockStopWhenJasnaRunning = false,
   runtimeAlertIntervalHours = 6,
   colabRuntimeLimits,
   onNavigate,
@@ -179,6 +181,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
     const key = getSessionKey(session);
     const displayName = session.is_orphan ? session.endpoint : session.name;
     const label = session.account_name ? `[${session.account_name}] ${displayName}` : displayName;
+    const jasnaInfo = getNodeRunningJasnaInfo(session, taskPool);
+    if (colabBlockStopWhenJasnaRunning && jasnaInfo.running) {
+      pushToast({
+        type: 'warning',
+        title: `已禁止释放设备 ${label}`,
+        detail: `当前有 ${jasnaInfo.count} 个 Jasna 任务正在运行，系统设置已开启「运行 Jasna 任务时禁止释放 Colab 设备」。`,
+      });
+      return;
+    }
+
     const ok = await confirm({
       title: session.is_orphan ? `释放并删除孤立 Colab 实例 "${label}"？` : `停止并释放 Colab 设备 "${label}"？`,
       description: '内存与临时数据将被清空，但持久化任务记录仍会保留。',
@@ -187,7 +199,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
     });
     if (!ok) return;
 
-    const jasnaInfo = getNodeRunningJasnaInfo(session, taskPool);
     if (jasnaInfo.running) {
       const forceOk = await confirm({
         title: `二次确认：设备 "${label}" 正在运行 Jasna 任务！`,
@@ -786,15 +797,26 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             <ExternalLink className="w-3.5 h-3.5" /> 官网
                           </a>
                         )}
-                        {(s.capabilities?.supports_stop ?? s.capabilities?.can_stop) && (
-                          <button
-                            type="button"
-                            onClick={() => handleStopSession(s)}
-                            className="ml-auto inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400 hover:bg-rose-500/25 cursor-pointer"
-                          >
-                            <Square className="w-3 h-3 fill-current" /> 停止
-                          </button>
-                        )}
+                        {(s.capabilities?.supports_stop ?? s.capabilities?.can_stop) && (() => {
+                          const stopBlockedByJasna =
+                            Boolean(colabBlockStopWhenJasnaRunning) &&
+                            getNodeRunningJasnaInfo(s, taskPool).running;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleStopSession(s)}
+                              disabled={stopBlockedByJasna}
+                              title={
+                                stopBlockedByJasna
+                                  ? '当前有 Jasna 任务正在运行，系统设置已禁止释放设备'
+                                  : '停止并释放 Colab 设备'
+                              }
+                              className="ml-auto inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400 hover:bg-rose-500/25 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                              <Square className="w-3 h-3 fill-current" /> 停止
+                            </button>
+                          );
+                        })()}
                       </>
                     )}
                   </div>

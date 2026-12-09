@@ -1045,6 +1045,7 @@ export interface AppConfig {
   colab_dispatch_min_remaining_minutes_pro_plus?: Record<string, number>;
   colab_auto_release_idle_devices_pro?: Record<string, boolean>;
   colab_auto_release_idle_devices_pro_plus?: Record<string, boolean>;
+  colab_block_stop_when_jasna_running?: boolean;
   auto_refresh_sec: number;
   language: string;
   telegram: TelegramConfig;

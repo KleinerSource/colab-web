@@ -63,6 +63,7 @@ const AppInner: React.FC = () => {
   const [runtimeAlertIntervalHours, setRuntimeAlertIntervalHours] = useState(6);
   const [colabRuntimeHoursPro, setColabRuntimeHoursPro] = useState(COLAB_RUNTIME_HOURS_STANDARD);
   const [colabRuntimeHoursProPlus, setColabRuntimeHoursProPlus] = useState(COLAB_RUNTIME_HOURS_PRO_PLUS);
+  const [colabBlockStopWhenJasnaRunning, setColabBlockStopWhenJasnaRunning] = useState(false);
   const colabRuntimeLimits = useMemo<ColabRuntimeLimits>(
     () => ({ proHours: colabRuntimeHoursPro, proPlusHours: colabRuntimeHoursProPlus }),
     [colabRuntimeHoursPro, colabRuntimeHoursProPlus]
@@ -346,6 +347,7 @@ const AppInner: React.FC = () => {
             setRuntimeAlertIntervalHours(cfg.config.runtime_alert_interval_hours ?? 6);
             setColabRuntimeHoursPro(cfg.config.colab_runtime_hours_pro || COLAB_RUNTIME_HOURS_STANDARD);
             setColabRuntimeHoursProPlus(cfg.config.colab_runtime_hours_pro_plus || COLAB_RUNTIME_HOURS_PRO_PLUS);
+            setColabBlockStopWhenJasnaRunning(Boolean(cfg.config.colab_block_stop_when_jasna_running));
           }),
           api.listSessions(force).then((s) => {
             setSessions(s.sessions || []);
@@ -735,6 +737,7 @@ const AppInner: React.FC = () => {
             health={health}
             jobs={scopedJobs}
             taskPool={taskPool}
+            colabBlockStopWhenJasnaRunning={colabBlockStopWhenJasnaRunning}
             runtimeAlertIntervalHours={runtimeAlertIntervalHours}
             colabRuntimeLimits={colabRuntimeLimits}
             onNavigate={navigate}
@@ -754,6 +757,7 @@ const AppInner: React.FC = () => {
             health={health}
             jobs={scopedJobs}
             taskPool={taskPool}
+            colabBlockStopWhenJasnaRunning={colabBlockStopWhenJasnaRunning}
             runtimeAlertIntervalHours={runtimeAlertIntervalHours}
             colabRuntimeLimits={colabRuntimeLimits}
             onRefresh={() => void refreshAll(true)}

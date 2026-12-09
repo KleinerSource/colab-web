@@ -22,7 +22,7 @@ import { parseUrlLines } from '../utils/urlList';
 import { useToast } from './Toast';
 import { CardActionButton } from './ui/CardActionButton';
 import { useConfirm } from './ui/ConfirmDialog';
-import { CHECKBOX_CLASS, SELECT_SM_CLASS } from './ui/FormControls';
+import { CHECKBOX_CLASS } from './ui/FormControls';
 import { Modal } from './ui/Modal';
 
 interface VideoDownloadPanelProps {
@@ -38,6 +38,7 @@ interface VideoDownloadPanelProps {
   onOpenTerminal?: (session: string, tabId: string, title: string) => void;
   onActiveCountChange?: (count: number) => void;
   onSubmitted?: (batch: DownloadBatchStatus) => void;
+  onClose?: () => void;
 }
 
 const DEFAULT_PRESET_DIRS = [
@@ -46,6 +47,93 @@ const DEFAULT_PRESET_DIRS = [
   '/content/videos',
   '/content/drive/MyDrive/Jasna/input',
 ];
+
+const DOWNLOAD_PREFS_STORAGE_KEY = 'colab_video_download_prefs_v1';
+
+interface VideoDownloadPrefs {
+  lastTargetDir?: string;
+  bySession?: Record<string, string>;
+  recentDirs?: string[];
+  concurrency?: number;
+  skipExisting?: boolean;
+  ffprobeCheck?: boolean;
+}
+
+function isValidRemoteDir(dir?: string): boolean {
+  const trimmed = (dir || '').trim();
+  return trimmed.startsWith('/') || trimmed.startsWith('~/');
+}
+
+function loadDownloadPrefs(): VideoDownloadPrefs {
+  try {
+    const raw = localStorage.getItem(DOWNLOAD_PREFS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as VideoDownloadPrefs;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDownloadPrefs(
+  patch: Partial<VideoDownloadPrefs> & {
+    sessionKey?: string;
+    sessionDir?: string;
+    addRecentDir?: string;
+  }
+): VideoDownloadPrefs {
+  const current = loadDownloadPrefs();
+  const nextBySession = { ...(current.bySession || {}) };
+  if (patch.sessionKey && isValidRemoteDir(patch.sessionDir)) {
+    nextBySession[patch.sessionKey] = patch.sessionDir!.trim();
+  }
+  let nextRecent = Array.isArray(current.recentDirs)
+    ? current.recentDirs.filter((d) => isValidRemoteDir(d))
+    : [];
+  if (isValidRemoteDir(patch.addRecentDir)) {
+    const clean = patch.addRecentDir!.trim();
+    nextRecent = [clean, ...nextRecent.filter((d) => d !== clean)].slice(0, 4);
+  }
+  const next: VideoDownloadPrefs = {
+    lastTargetDir:
+      patch.lastTargetDir !== undefined && isValidRemoteDir(patch.lastTargetDir)
+        ? patch.lastTargetDir.trim()
+        : current.lastTargetDir,
+    bySession: nextBySession,
+    recentDirs: nextRecent,
+    concurrency:
+      typeof patch.concurrency === 'number' && patch.concurrency >= 1 && patch.concurrency <= 4
+        ? patch.concurrency
+        : current.concurrency,
+    skipExisting:
+      typeof patch.skipExisting === 'boolean' ? patch.skipExisting : current.skipExisting,
+    ffprobeCheck:
+      typeof patch.ffprobeCheck === 'boolean' ? patch.ffprobeCheck : current.ffprobeCheck,
+  };
+  try {
+    localStorage.setItem(DOWNLOAD_PREFS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+  return next;
+}
+
+function resolveInitialTargetDir(
+  prefs: VideoDownloadPrefs,
+  session: string,
+  defaultDir?: string
+): string {
+  if (session && isValidRemoteDir(prefs.bySession?.[session])) {
+    return prefs.bySession![session].trim();
+  }
+  if (isValidRemoteDir(prefs.lastTargetDir)) {
+    return prefs.lastTargetDir!.trim();
+  }
+  if (isValidRemoteDir(defaultDir)) {
+    return defaultDir!.trim();
+  }
+  return '/content/inputs';
+}
 
 export const DOWNLOAD_BATCH_STAGE_META: Record<string, { label: string; cls: string }> = {
   queued: { label: '启动中', cls: 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/30' },
@@ -432,21 +520,48 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
   onOpenTerminal,
   onActiveCountChange,
   onSubmitted,
+  onClose,
 }) => {
   const { pushToast } = useToast();
   const confirm = useConfirm();
 
+  const initialPrefsRef = useRef<VideoDownloadPrefs | null>(null);
+  if (!initialPrefsRef.current) {
+    initialPrefsRef.current = loadDownloadPrefs();
+  }
+
   const [rawURLs, setRawURLs] = useState('');
-  const [targetDir, setTargetDir] = useState(defaultDir || '/content/inputs');
+  const [targetDir, setTargetDir] = useState(() =>
+    resolveInitialTargetDir(initialPrefsRef.current!, session, defaultDir)
+  );
+  const [recentDirs, setRecentDirs] = useState<string[]>(() =>
+    (initialPrefsRef.current!.recentDirs || []).filter((d) => isValidRemoteDir(d))
+  );
   const presetDirs = useMemo(() => {
     const set = new Set<string>();
-    if (defaultDir?.trim()) set.add(defaultDir.trim());
+    recentDirs.forEach((d) => {
+      if (isValidRemoteDir(d)) set.add(d.trim());
+    });
+    if (isValidRemoteDir(defaultDir)) set.add(defaultDir!.trim());
     DEFAULT_PRESET_DIRS.forEach((d) => set.add(d));
     return Array.from(set);
-  }, [defaultDir]);
-  const [concurrency, setConcurrency] = useState<number>(defaultConcurrency || 2);
-  const [skipExisting, setSkipExisting] = useState(true);
-  const [ffprobeCheck, setFfprobeCheck] = useState(true);
+  }, [recentDirs, defaultDir]);
+  const recentDirSet = useMemo(() => new Set(recentDirs), [recentDirs]);
+  const defaultPresetSet = useMemo(() => new Set(DEFAULT_PRESET_DIRS), []);
+  const [concurrency, setConcurrency] = useState<number>(() => {
+    const saved = initialPrefsRef.current!.concurrency;
+    if (typeof saved === 'number' && saved >= 1 && saved <= 4) return saved;
+    if (defaultConcurrency && defaultConcurrency >= 1 && defaultConcurrency <= 4) {
+      return defaultConcurrency;
+    }
+    return 2;
+  });
+  const [skipExisting, setSkipExisting] = useState<boolean>(
+    () => initialPrefsRef.current!.skipExisting ?? true
+  );
+  const [ffprobeCheck, setFfprobeCheck] = useState<boolean>(
+    () => initialPrefsRef.current!.ffprobeCheck ?? true
+  );
 
   const [submitting, setSubmitting] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -461,16 +576,47 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
   const [logTailLines, setLogTailLines] = useState<LogTailOption>(200);
 
   useEffect(() => {
-    if (defaultDir && defaultDir.trim()) {
-      setTargetDir(defaultDir.trim());
-    }
-  }, [defaultDir]);
+    const prefs = loadDownloadPrefs();
+    setTargetDir(resolveInitialTargetDir(prefs, session, defaultDir));
+  }, [session, defaultDir]);
 
   useEffect(() => {
-    if (defaultConcurrency && defaultConcurrency >= 1 && defaultConcurrency <= 4) {
+    const prefs = loadDownloadPrefs();
+    if (
+      typeof prefs.concurrency !== 'number' &&
+      defaultConcurrency &&
+      defaultConcurrency >= 1 &&
+      defaultConcurrency <= 4
+    ) {
       setConcurrency(defaultConcurrency);
     }
   }, [defaultConcurrency]);
+
+  const updateTargetDir = (nextDir: string) => {
+    setTargetDir(nextDir);
+    if (isValidRemoteDir(nextDir)) {
+      saveDownloadPrefs({
+        lastTargetDir: nextDir,
+        sessionKey: session || undefined,
+        sessionDir: nextDir,
+      });
+    }
+  };
+
+  const updateConcurrency = (next: number) => {
+    setConcurrency(next);
+    saveDownloadPrefs({ concurrency: next });
+  };
+
+  const updateSkipExisting = (next: boolean) => {
+    setSkipExisting(next);
+    saveDownloadPrefs({ skipExisting: next });
+  };
+
+  const updateFfprobeCheck = (next: boolean) => {
+    setFfprobeCheck(next);
+    saveDownloadPrefs({ ffprobeCheck: next });
+  };
 
   const parsedLines = useMemo(() => {
     const res = parseUrlLines(rawURLs, 50);
@@ -611,6 +757,16 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
         skip_existing: skipExisting,
         skip_probe: !ffprobeCheck,
       });
+      const updatedPrefs = saveDownloadPrefs({
+        lastTargetDir: cleanDir,
+        sessionKey: session || undefined,
+        sessionDir: cleanDir,
+        addRecentDir: cleanDir,
+        concurrency,
+        skipExisting,
+        ffprobeCheck,
+      });
+      setRecentDirs(updatedPrefs.recentDirs || []);
       setRawURLs('');
       setExpandedMap((prev) => ({ ...prev, [res.batch.id]: true }));
       if (res.merged) {
@@ -740,15 +896,11 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
         onSubmit={handleSubmit}
         className={
           frameless
-            ? 'space-y-4'
+            ? 'space-y-3.5'
             : 'rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-3.5 sm:p-5 space-y-4 shadow-sm'
         }
       >
-        {frameless ? (
-          <p className="text-xs text-slate-500">
-            仅将直链下载保存到指定远端目录（独立 tmux 会话，不关联推理任务队列，支持断点续传）
-          </p>
-        ) : (
+        {!frameless && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm sm:text-base font-bold flex items-center gap-2">
@@ -780,15 +932,20 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
           </div>
         )}
 
-        <div className="space-y-1.5">
-          {effectiveActiveBatchId && (
-            <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-700 dark:text-sky-300">
-              当前已有运行中的下载队列 <span className="font-mono font-semibold">{effectiveActiveBatchId}</span>，本次提交的新链接将自动融合进同一队列并严格遵守并发上限。
-            </div>
-          )}
+        {effectiveActiveBatchId && (
+          <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-700 dark:text-sky-300">
+            当前已有运行中的下载队列 <span className="font-mono font-semibold">{effectiveActiveBatchId}</span>，本次提交的新链接将自动融合进同一队列并严格遵守并发上限。
+          </div>
+        )}
+
+        {/* Card 1: Video URLs */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/35 p-3.5 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <label className="font-medium text-slate-600 dark:text-slate-400">
-              视频下载链接（每行一条，支持 <code className="font-mono text-sky-600 dark:text-sky-400">URL | 自定义文件名.mp4</code>）
+            <label className="font-semibold text-slate-700 dark:text-slate-200">
+              视频下载链接
+              <span className="ml-2 font-normal text-[11px] text-slate-400">
+                每行一条，支持 <code className="font-mono text-sky-600 dark:text-sky-400">URL | 自定义文件名.mp4</code>
+              </span>
             </label>
             <div className="flex items-center gap-2">
               <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
@@ -812,91 +969,125 @@ export const VideoDownloadPanel: React.FC<VideoDownloadPanelProps> = ({
             </div>
           </div>
           <textarea
-            rows={4}
+            rows={frameless ? 5 : 4}
             value={rawURLs}
             onChange={(e) => setRawURLs(e.target.value)}
             placeholder={
               'https://example.com/clip-01.mp4\nhttps://example.com/raw?id=2 | clip-02.mkv\n支持一次粘贴最多 50 条 HTTP/HTTPS 直链'
             }
             spellCheck={false}
-            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3 text-xs font-mono leading-relaxed"
+            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 p-3 text-xs font-mono leading-relaxed text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500/40"
           />
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs">
-          <div className="lg:col-span-6 space-y-1.5">
-            <label className="block font-medium text-slate-500">远端保存目录（支持任意目录 / Google Drive 挂载盘）</label>
-            <div className="flex items-center gap-2">
-              <FolderOpen className="w-4 h-4 text-amber-400 shrink-0" />
+        {/* Card 2: Directory & Options */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/35 p-3.5 space-y-3.5 text-xs">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="font-semibold text-slate-700 dark:text-slate-200">远端保存目录</label>
+              <span className="text-[11px] font-normal text-slate-400">
+                支持任意目录 / Google Drive 挂载盘
+              </span>
+            </div>
+            <div className="relative">
+              <FolderOpen className="w-4 h-4 text-amber-500 dark:text-amber-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 value={targetDir}
-                onChange={(e) => setTargetDir(e.target.value)}
+                onChange={(e) => updateTargetDir(e.target.value)}
                 placeholder="/content/inputs"
                 required
-                className="flex-1 min-w-0 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono text-xs"
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3 py-2 font-mono text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500/40"
               />
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {presetDirs.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setTargetDir(preset)}
-                  className={`px-2 py-0.5 rounded-lg text-[11px] font-mono border cursor-pointer ${
-                    targetDir === preset
-                      ? 'border-sky-500/40 bg-sky-500/15 text-sky-400'
-                      : 'border-slate-300 dark:border-slate-700 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {preset}
-                </button>
-              ))}
+              {presetDirs.map((preset) => {
+                const isSelected = targetDir.trim() === preset;
+                const isRecentCustom = recentDirSet.has(preset) && !defaultPresetSet.has(preset);
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => updateTargetDir(preset)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-mono border cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'border-sky-500/50 bg-sky-500/15 text-sky-600 dark:text-sky-300 font-medium'
+                        : 'border-slate-200 dark:border-slate-700/80 bg-white/80 dark:bg-slate-900/60 text-slate-500 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-600 hover:text-slate-700 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {isRecentCustom && (
+                      <span className="font-sans text-[10px] text-sky-500 dark:text-sky-400">最近</span>
+                    )}
+                    <span>{preset}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <div className="lg:col-span-6 flex flex-wrap items-end justify-between gap-3">
-            <div className="space-y-1.5">
-              <label className="block font-medium text-slate-500">并发下载数</label>
-              <select
-                value={concurrency}
-                onChange={(e) => setConcurrency(Number(e.target.value) || 2)}
-                className={`${SELECT_SM_CLASS} font-mono w-auto`}
-              >
+          <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <span className="font-medium text-slate-600 dark:text-slate-300">并发线程</span>
+              <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-0.5">
                 {[1, 2, 3, 4].map((n) => (
-                  <option key={n} value={n}>
-                    {n} 线程并发
-                  </option>
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => updateConcurrency(n)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-mono cursor-pointer transition-colors ${
+                      concurrency === n
+                        ? 'bg-sky-500 text-slate-950 font-semibold shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {n}x
+                  </button>
                 ))}
-              </select>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 pb-1.5">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200">
                 <input
                   type="checkbox"
                   checked={skipExisting}
-                  onChange={(e) => setSkipExisting(e.target.checked)}
+                  onChange={(e) => updateSkipExisting(e.target.checked)}
                   className={CHECKBOX_CLASS}
                 />
                 <span>跳过已存在文件</span>
               </label>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-200">
                 <input
                   type="checkbox"
                   checked={ffprobeCheck}
-                  onChange={(e) => setFfprobeCheck(e.target.checked)}
+                  onChange={(e) => updateFfprobeCheck(e.target.checked)}
                   className={CHECKBOX_CLASS}
                 />
                 <span>校验视频流 (ffprobe)</span>
               </label>
             </div>
+          </div>
+        </div>
 
+        {/* Bottom Action Row */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <span className="text-[11px] text-slate-400">自动记住保存目录、并发与校验偏好</span>
+          <div className="flex items-center gap-2 ml-auto">
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={submitting}
+                className="px-4 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              >
+                取消
+              </button>
+            )}
             <button
               type="submit"
               disabled={!sessionExists || submitting || parsedLines.valid.length === 0 || parsedLines.invalidCount > 0}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs disabled:opacity-40 cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs disabled:opacity-40 cursor-pointer"
             >
-              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+              {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
               开始批量下载 ({parsedLines.valid.length} 条)
             </button>
           </div>

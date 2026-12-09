@@ -14,6 +14,9 @@
 
 ### 功能与体验优化
 
+- **重构 Web「独立批量视频下载」弹窗与表单排版并新增用户习惯记忆（[`VideoDownloadPanel.tsx`](web/src/components/VideoDownloadPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）**：
+  - 将弹窗收敛为 `2xl` 紧凑宽度并将说明移入标题副标题，拆分为「视频下载链接」与「远端保存目录及并发校验」两组清晰卡片，将并发下拉升级为 `1x~4x` 分段按钮并整理底部「取消 / 开始批量下载」操作行；
+  - 接入基于 `localStorage`（`colab_video_download_prefs_v1`）的用户习惯持久化，自动记忆各节点最后保存目录、最近使用的 4 个自定义目录快捷标签、并发线程数、「跳过已存在文件」与「校验视频流 (ffprobe)」选项，并过滤相对路径默认值（如 `inputs`）避免提交校验失败。
 - **移除 Web 新建/发布任务弹窗顶部冗余「高级参数」按钮（[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)）**：仅保留弹窗底部「高级编码 / LTX / 超分参数」右侧展开入口，减少标题栏冗余按钮。
 - **Web 与 iOS「文件管理」改为与实时终端一致的默认不加载设备模式（[`App.tsx`](web/src/App.tsx)、[`Files.tsx`](web/src/pages/Files.tsx)、[`Terminal.tsx`](web/src/pages/Terminal.tsx)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)）**：
   - 直接进入文件管理页面时默认不自动连接或拉取任何节点目录，而是展示选节点启动卡片（「打开文件 / 打开文件管理」）；从设备卡片、总览或 Jasna 面板显式点击进入指定节点文件/云盘时仍自动直达加载；

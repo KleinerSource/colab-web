@@ -4736,8 +4736,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       <Modal
         open={downloadModalOpen}
         onClose={() => setDownloadModalOpen(false)}
-        maxWidth="4xl"
+        maxWidth="2xl"
         title="独立批量视频下载（仅保存到指定目录）"
+        subtitle="仅将直链下载保存到指定远端目录（独立 tmux 会话，不关联推理任务队列，支持断点续传）"
         icon={<Download className="w-4 h-4 text-sky-500" />}
         bodyClassName="p-4 sm:p-5"
       >
@@ -4753,6 +4754,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           activeBatchId={
             downloadBatches.find((b) => b.stage === 'queued' || b.stage === 'downloading')?.id
           }
+          onClose={() => setDownloadModalOpen(false)}
           onSubmitted={(batch) => {
             setDownloadModalOpen(false);
             setExpandedDownloads((prev) => ({ ...prev, [batch.id]: true }));

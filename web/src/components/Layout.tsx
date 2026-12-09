@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import type { AccountSummary, HealthInfo, Job, NavTab, SessionInfo, UsageInfo, WizardSource } from '../types';
 import { TAB_TO_PATH } from '../utils/router';
+import { useScrollLock } from '../utils/useScrollLock';
 import { AccountSwitcher } from './AccountSwitcher';
 import { TopbarStatusPopovers } from './TopbarStatusPopovers';
 import { OVERLAY_BACKDROP_CLASS } from './ui/Modal';
@@ -133,6 +134,7 @@ export const Layout: React.FC<LayoutProps> = ({
   children,
 }) => {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  useScrollLock(mobileNavOpen);
 
   const activeProvisionJobs = jobs.filter(
     (j) => j.type === 'new' && (j.status === 'running' || j.status === 'pending' || j.status === 'retrying')
@@ -376,7 +378,7 @@ export const Layout: React.FC<LayoutProps> = ({
                 setMobileNavOpen(false);
               }}
             />
-            <nav className="flex-1 p-3 overflow-y-auto">{renderNavLinks(true)}</nav>
+            <nav className="flex-1 p-3 overflow-y-auto overscroll-contain">{renderNavLinks(true)}</nav>
             {renderStatusFooter(true)}
           </aside>
         </div>
@@ -488,7 +490,12 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
         </header>
 
-        <main className="flex-1 p-3 sm:p-5 lg:p-6 pb-20 lg:pb-6 overflow-y-auto min-w-0">{children}</main>
+        <main
+          data-app-scroll-container="true"
+          className="flex-1 p-3 sm:p-5 lg:p-6 pb-20 lg:pb-6 overflow-y-auto min-w-0"
+        >
+          {children}
+        </main>
       </div>
 
       {/* Mobile Bottom Navigation Bar */}

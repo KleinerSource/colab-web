@@ -1,5 +1,7 @@
 import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { useScrollLock } from '../../utils/useScrollLock';
 
 export const OVERLAY_BACKDROP_CLASS = 'bg-black/65';
 
@@ -70,6 +72,8 @@ export const Modal: React.FC<ModalProps> = ({
   panelClassName = '',
   children,
 }) => {
+  useScrollLock(open);
+
   useEffect(() => {
     if (!open || !closeOnEsc) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -87,9 +91,9 @@ export const Modal: React.FC<ModalProps> = ({
   const isSideOpen = Boolean(sidePanel && sidePanelOpen);
   const activeMaxWidth = isSideOpen ? expandedMaxWidth : maxWidth;
 
-  return (
+  const modalContent = (
     <div
-      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center ${OVERLAY_BACKDROP_CLASS} p-3 sm:p-4`}
+      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center ${OVERLAY_BACKDROP_CLASS} p-3 sm:p-4 overscroll-none`}
       role="dialog"
       aria-modal="true"
       onMouseDown={(e) => {
@@ -128,7 +132,7 @@ export const Modal: React.FC<ModalProps> = ({
             <div
               ref={bodyRef}
               onScroll={onBodyScroll}
-              className={`flex-1 min-w-0 min-h-0 overflow-y-auto ${bodyClassName}`}
+              className={`flex-1 min-w-0 min-h-0 overflow-y-auto overscroll-contain ${bodyClassName}`}
             >
               {children}
             </div>
@@ -152,14 +156,14 @@ export const Modal: React.FC<ModalProps> = ({
                   {sidePanelExtra && <div className="shrink-0">{sidePanelExtra}</div>}
                 </div>
               )}
-              <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5">{sidePanel}</div>
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 space-y-3.5">{sidePanel}</div>
             </aside>
           </div>
         ) : (
           <div
             ref={bodyRef}
             onScroll={onBodyScroll}
-            className={`flex-1 min-h-0 overflow-y-auto ${bodyClassName}`}
+            className={`flex-1 min-h-0 overflow-y-auto overscroll-contain ${bodyClassName}`}
           >
             {children}
           </div>
@@ -173,4 +177,6 @@ export const Modal: React.FC<ModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

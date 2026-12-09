@@ -33,6 +33,9 @@
 
 ### 问题修复
 
+- **修复 Web 模态框 / 抽屉开启时鼠标滚轮仍滚动主界面滚动条的问题（[`useScrollLock.ts`](web/src/utils/useScrollLock.ts)、[`Modal.tsx`](web/src/components/ui/Modal.tsx)、[`Layout.tsx`](web/src/components/Layout.tsx)、[`TerminalModal.tsx`](web/src/components/TerminalModal.tsx)、[`LogCenterDrawer.tsx`](web/src/components/LogCenterDrawer.tsx)）**：
+  - 新增支持嵌套计数的全局滚动锁 Hook `useScrollLock`，在弹窗/抽屉或移动端侧栏开启时锁定 `html`/`body` 与主内容区 `[data-app-scroll-container="true"]` 滚动并自动补偿滚动条宽度，防止页面横向抖动；
+  - 将 `Modal`、`TerminalModal` 与 `LogCenterDrawer` 统一通过 `createPortal(..., document.body)` 挂载到顶层 DOM，并为遮罩层与内部滚动区添加 `overscroll-none` / `overscroll-contain`，彻底阻断滚轮与触摸滚动事件穿透到主界面。
 - **修复 Web 新建任务弹窗「参数预设」栏选中预设后「删除」按钮溢出外框的问题（[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)）**：收窄左侧预设下拉占比并移除右侧 `sm:flex-nowrap` 强制不换行及过宽输入框最小宽度，同步优化浅色主题按钮文字对比度，确保「保存新预设 / 更新 / 删除」三按钮完整容纳在容器内。
 
 ## [0.9.34] - 2026-12-09

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowRight,
   Bell,
@@ -9,6 +10,7 @@ import {
 import type { ActivityLogEntry, LogLevel, NavTab } from '../types';
 import { formatLogCopyText, LogEntryCard } from './LogEntryCard';
 import { OVERLAY_BACKDROP_CLASS } from './ui/Modal';
+import { useScrollLock } from '../utils/useScrollLock';
 
 interface LogCenterDrawerProps {
   open: boolean;
@@ -45,6 +47,7 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
   onOpenFullCenter,
   onNavigate,
 }) => {
+  useScrollLock(open);
   const [filter, setFilter] = useState<'all' | LogLevel>('all');
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string>('');
@@ -112,8 +115,8 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
 
   if (!open) return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex justify-end">
+  const content = (
+    <div className="fixed inset-0 z-50 flex justify-end overscroll-none">
       <div className={`fixed inset-0 ${OVERLAY_BACKDROP_CLASS}`} onClick={onClose} />
       <aside className="relative z-10 w-full max-w-xl h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col">
         {/* Header */}
@@ -221,7 +224,7 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
         </div>
 
         {/* Entries List */}
-        <div className="flex-1 overflow-y-auto p-3 space-y-2">
+        <div className="flex-1 overflow-y-auto overscroll-contain p-3 space-y-2">
           {filtered.length === 0 ? (
             <div className="py-16 text-center space-y-2 px-4">
               {unreadEntries.length === 0 ? (
@@ -283,4 +286,6 @@ export const LogCenterDrawer: React.FC<LogCenterDrawerProps> = ({
       </aside>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };

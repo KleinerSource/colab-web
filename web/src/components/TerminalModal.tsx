@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ExternalLink,
   FolderOpen,
@@ -12,6 +13,7 @@ import { FileManagerPanel } from './FileManagerPanel';
 import { TerminalPane, TerminalPaneHandle, TerminalStatus } from './TerminalPane';
 import { useToast } from './Toast';
 import { OVERLAY_BACKDROP_CLASS } from './ui/Modal';
+import { useScrollLock } from '../utils/useScrollLock';
 
 export interface TerminalModalTarget {
   session: string;
@@ -57,6 +59,7 @@ export function TerminalModal({
   onOpenInFullPage,
 }: TerminalModalProps) {
   const { pushToast } = useToast();
+  useScrollLock(Boolean(target));
   const paneRef = useRef<TerminalPaneHandle>(null);
   const [status, setStatus] = useState<TerminalStatus>('disconnected');
   const [connectSeq, setConnectSeq] = useState(0);
@@ -179,9 +182,9 @@ export function TerminalModal({
 
   const statusMeta = STATUS_META[status];
 
-  return (
+  const content = (
     <div
-      className={`fixed inset-0 z-[70] flex items-center justify-center ${OVERLAY_BACKDROP_CLASS} p-2 sm:p-4`}
+      className={`fixed inset-0 z-[70] flex items-center justify-center ${OVERLAY_BACKDROP_CLASS} p-2 sm:p-4 overscroll-none`}
       role="dialog"
       aria-modal="true"
     >
@@ -354,4 +357,6 @@ export function TerminalModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 }

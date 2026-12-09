@@ -234,6 +234,9 @@ func (s *Server) bindEventHooks() {
 				s.notifier.UpdateTaskProgress(buildTaskProgressSnapshot(snap))
 			}
 		})
+		s.jasna.SetKeysChangeHook(func(snap jasna.JasnaKeysSnapshot) {
+			s.eventsHub.publish("jasna_keys", snap)
+		})
 	}
 	if s.telemetry != nil {
 		s.telemetry.SetGPUActivityHook(func(_ string) {
@@ -461,6 +464,10 @@ func (s *Server) handleGlobalEventsStream(w http.ResponseWriter, r *http.Request
 	if s.jasna != nil {
 		snap := s.jasna.GetTaskPoolSnapshot(r.Context())
 		if !writeSSEEvent(w, flusher, "task_pool", snap) {
+			return
+		}
+		keySnap := s.jasna.GetKeyPoolSnapshot()
+		if !writeSSEEvent(w, flusher, "jasna_keys", keySnap) {
 			return
 		}
 	}

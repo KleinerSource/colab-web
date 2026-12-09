@@ -718,6 +718,8 @@ export interface JasnaEnvStatus {
   jasna_installed: boolean;
   jasna_version?: string;
   activated: boolean;
+  activated_key_ids?: string[];
+  legacy_activated?: boolean;
   rclone_installed: boolean;
   rclone_configured: boolean;
   rclone_remotes?: string[];
@@ -893,6 +895,8 @@ export interface JasnaTaskStatus {
   queued_at?: string;
   queue_order?: number;
   queue_position?: number;
+  key_id?: string;
+  key_name?: string;
   created_at?: string;
   started_at?: string;
   updated_at?: string;
@@ -1214,6 +1218,7 @@ export interface DispatchPolicy {
   mode: DispatchMode;
   target_node?: string;
   target_gpu?: string;
+  target_key_id?: string;
   candidate_nodes?: string[];
   allow_auto_reassign: boolean;
   max_retries: number;
@@ -1225,6 +1230,8 @@ export interface TaskAttempt {
   node_name?: string;
   provider?: string;
   gpu_index?: string;
+  assigned_key_id?: string;
+  assigned_key_name?: string;
   remote_task_id?: string;
   started_at: string;
   finished_at?: string;
@@ -1254,6 +1261,8 @@ export interface ManagedTask {
   assigned_node_name?: string;
   assigned_provider?: string;
   assigned_gpu?: string;
+  assigned_key_id?: string;
+  assigned_key_name?: string;
   remote_task_id?: string;
   stage?: string;
   last_stage?: string;
@@ -1306,6 +1315,10 @@ export interface NodeScheduleCandidate {
   jasna_installed: boolean;
   jasna_version?: string;
   activated: boolean;
+  activated_key_ids?: string[];
+  activated_key_names?: string[];
+  legacy_activated?: boolean;
+  key_blocked_reason?: string;
   worker_version?: string;
   supports_staging: boolean;
   deploy_busy: boolean;
@@ -1433,6 +1446,8 @@ export interface BatchDeployRequest {
   weight_download_method?: WeightDownloadMethod;
   sync_rclone_config?: boolean;
   rclone_config?: string;
+  auto_activate?: boolean;
+  preferred_key_ids?: string[];
 }
 
 export interface BatchDeployNodeResult {
@@ -1451,6 +1466,7 @@ export interface BatchDeployResponse {
   failed: number;
   queued?: boolean;
   results: BatchDeployNodeResult[];
+  key_allocation_plan?: JasnaKeyAllocationPlanItem[];
 }
 
 export interface RcloneQuota {
@@ -1647,4 +1663,136 @@ export interface SharedFileClipboard {
   op: 'copy' | 'cut';
   sourceDir: string;
   items: { path: string; name: string; is_dir: boolean }[];
+}
+
+export interface JasnaKeyNodeUsage {
+  node_key: string;
+  node_name: string;
+  online: boolean;
+  active_processes: number;
+  in_flight_slots: number;
+  cooldown_until?: string;
+  activated_at?: string;
+}
+
+export type JasnaKeyState = 'available' | 'busy' | 'full' | 'cooldown' | 'disabled' | string;
+
+export interface JasnaKeyStatus {
+  id: string;
+  name: string;
+  masked_code: string;
+  code_fingerprint: string;
+  enabled: boolean;
+  notes?: string;
+  max_slots: number;
+  active_processes: number;
+  in_flight_slots: number;
+  active_devices: number;
+  free_process_slots: number;
+  free_device_slots: number;
+  status: JasnaKeyState;
+  nodes: JasnaKeyNodeUsage[];
+  created_at: string;
+  updated_at: string;
+  last_used_at?: string;
+}
+
+export interface JasnaKeyPoolSummary {
+  total_keys: number;
+  enabled_keys: number;
+  total_process_capacity: number;
+  active_processes: number;
+  free_process_slots: number;
+  total_device_capacity: number;
+  active_devices: number;
+  free_device_slots: number;
+  unactivated_online_nodes: number;
+}
+
+export interface JasnaKeysSnapshot {
+  keys: JasnaKeyStatus[];
+  summary: JasnaKeyPoolSummary;
+  updated_at: string;
+}
+
+export interface CreateJasnaKeyInput {
+  name?: string;
+  license_code: string;
+  enabled?: boolean;
+  notes?: string;
+}
+
+export interface UpdateJasnaKeyInput {
+  name?: string;
+  license_code?: string;
+  enabled?: boolean;
+  notes?: string;
+}
+
+export interface BatchCreateJasnaKeysItemResult {
+  index: number;
+  name: string;
+  status: 'created' | 'duplicate' | 'invalid' | string;
+  message?: string;
+  key?: JasnaKeyStatus;
+}
+
+export interface BatchCreateJasnaKeysResponse {
+  created: number;
+  duplicates: number;
+  invalid: number;
+  results: BatchCreateJasnaKeysItemResult[];
+  snapshot: JasnaKeysSnapshot;
+}
+
+export interface JasnaActivateRequest {
+  key_id?: string;
+  license_code?: string;
+  save_to_manager?: boolean;
+  key_name?: string;
+}
+
+export interface JasnaActivateResponse {
+  ok: boolean;
+  output: string;
+  key_id?: string;
+  key_name?: string;
+  masked_code?: string;
+}
+
+export interface JasnaKeyAllocationPlanItem {
+  node_key: string;
+  node_name: string;
+  key_id?: string;
+  key_name?: string;
+  action: 'activate' | 'skip_already_activated' | 'skip_quota_exceeded' | string;
+  reason?: string;
+}
+
+export interface BatchActivateJasnaKeysRequest {
+  nodes: string[];
+  preferred_key_ids?: string[];
+  assignments?: Record<string, string>;
+  include_already_activated?: boolean;
+  dry_run?: boolean;
+}
+
+export interface BatchActivateJasnaKeysNodeResult {
+  node_key: string;
+  node_name: string;
+  key_id?: string;
+  key_name?: string;
+  masked_code?: string;
+  status: 'activated' | 'skipped' | 'failed' | string;
+  message?: string;
+}
+
+export interface BatchActivateJasnaKeysResponse {
+  total: number;
+  activated: number;
+  skipped: number;
+  failed: number;
+  plan?: JasnaKeyAllocationPlanItem[];
+  results: BatchActivateJasnaKeysNodeResult[];
+  snapshot: JasnaKeysSnapshot;
 }

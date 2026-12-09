@@ -1226,14 +1226,49 @@ final class APIClient {
         return (res.deploy, res.remoteReached)
     }
 
-    func jasnaActivate(session: String, licenseCode: String) async throws -> (ok: Bool, output: String) {
-        struct Resp: Codable {
-            let ok: Bool
-            let output: String
-        }
+    func jasnaActivate(session: String, request payload: JasnaActivateRequest) async throws -> JasnaActivateResponse {
         let seg = Self.encodePathSegment(session)
-        let res: Resp = try await request("/api/sessions/\(seg)/jasna/activate", method: "POST", body: ["license_code": licenseCode], timeout: 130)
+        return try await request("/api/sessions/\(seg)/jasna/activate", method: "POST", body: payload, timeout: 130)
+    }
+
+    func jasnaActivate(session: String, licenseCode: String) async throws -> (ok: Bool, output: String) {
+        let res = try await jasnaActivate(
+            session: session,
+            request: JasnaActivateRequest(keyId: nil, licenseCode: licenseCode, saveToManager: nil, keyName: nil)
+        )
         return (res.ok, res.output)
+    }
+
+    func listJasnaKeys() async throws -> JasnaKeysSnapshot {
+        return try await request("/api/jasna/keys", timeout: 20)
+    }
+
+    func createJasnaKey(_ payload: CreateJasnaKeyRequest) async throws -> JasnaKeyMutationResponse {
+        return try await request("/api/jasna/keys", method: "POST", body: payload, timeout: 20)
+    }
+
+    func batchCreateJasnaKeys(items: [CreateJasnaKeyRequest]) async throws -> BatchCreateJasnaKeysResponse {
+        return try await request("/api/jasna/keys", method: "POST", body: BatchCreateJasnaKeysRequest(items: items), timeout: 30)
+    }
+
+    func updateJasnaKey(id: String, payload: UpdateJasnaKeyRequest) async throws -> JasnaKeyMutationResponse {
+        let kSeg = Self.encodePathSegment(id)
+        return try await request("/api/jasna/keys/\(kSeg)", method: "PUT", body: payload, timeout: 20)
+    }
+
+    func deleteJasnaKey(id: String) async throws -> JasnaKeyDeleteResponse {
+        let kSeg = Self.encodePathSegment(id)
+        return try await request("/api/jasna/keys/\(kSeg)", method: "DELETE", timeout: 20)
+    }
+
+    func batchActivateJasnaKeys(_ payload: BatchActivateJasnaKeysRequest) async throws -> BatchActivateJasnaKeysResponse {
+        return try await request("/api/jasna/keys/batch-activate", method: "POST", body: payload, timeout: 180)
+    }
+
+    func deactivateNodeJasnaKey(session: String, keyId: String) async throws -> JasnaKeyDeleteResponse {
+        let sSeg = Self.encodePathSegment(session)
+        let kSeg = Self.encodePathSegment(keyId)
+        return try await request("/api/sessions/\(sSeg)/jasna/keys/\(kSeg)", method: "DELETE", timeout: 30)
     }
 
     func jasnaUpgradeWorker(session: String) async throws -> JasnaWorkerUpgradeResult {

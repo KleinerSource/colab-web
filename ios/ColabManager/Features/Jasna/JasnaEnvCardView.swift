@@ -41,6 +41,8 @@ struct JasnaEnvCardView: View {
     var onToggleDispatch: (() -> Void)? = nil
     var cancellingDeploy: Bool = false
     var onCancelDeploy: (() -> Void)? = nil
+    var managedKeys: [JasnaKeyStatus] = []
+    var onDeactivateKey: ((String) -> Void)? = nil
 
     @ViewBuilder
     private func diskActionContainer<Content: View>(
@@ -235,6 +237,45 @@ struct JasnaEnvCardView: View {
                             icon: jasnaBadge.icon,
                             compact: true
                         )
+                    }
+                    if overview.env.activated {
+                        ForEach(overview.env.activatedKeyIds ?? [], id: \.self) { kid in
+                            let keyLabel = managedKeys.first(where: { $0.id == kid })?.name ?? kid
+                            HStack(spacing: 3) {
+                                StatusBadge(
+                                    text: "Key: \(keyLabel)",
+                                    color: .orange,
+                                    icon: "key.fill",
+                                    compact: true
+                                )
+                                if let onDeactivateKey {
+                                    Button {
+                                        onDeactivateKey(kid)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        if overview.env.legacyActivated == true {
+                            StatusBadge(
+                                text: "旧版激活",
+                                color: .secondary,
+                                compact: true
+                            )
+                        }
+                        Button(action: onActivate) {
+                            StatusBadge(
+                                text: "+ Key",
+                                color: .orange,
+                                icon: "plus",
+                                compact: true
+                            )
+                        }
+                        .buttonStyle(.plain)
                     }
                     let uploadBadge = uploadChannelBadge
                     Button(action: onConfigureDrive) {

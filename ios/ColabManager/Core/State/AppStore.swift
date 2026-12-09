@@ -73,6 +73,7 @@ final class AppStore: ObservableObject {
     @Published var sessions: [SessionInfo] = []
     @Published var jobs: [Job] = []
     @Published var taskPool: TaskPoolSnapshot? = nil
+    @Published var jasnaKeys: JasnaKeysSnapshot? = nil
     @Published var isRefreshing: Bool = false
 
     @Published var selectedTab: AppTab = .dashboard
@@ -624,6 +625,7 @@ final class AppStore: ObservableObject {
         sessions = []
         jobs = []
         taskPool = nil
+        jasnaKeys = nil
         clearConnectedTerminalTabs()
         hasCompletedInitialLoad = false
         usage = nil
@@ -648,6 +650,7 @@ final class AppStore: ObservableObject {
         globalStreamConnected = false
         clearConnectedTerminalTabs()
         taskPool = nil
+        jasnaKeys = nil
         recentLogs = []
         latestLogSeq = 0
         lastReadLogSeq = 0
@@ -721,6 +724,11 @@ final class AppStore: ObservableObject {
         let tpTask = Task<Void, Never> {
             if let tp = try? await api.listManagedTasks(), taskPool?.hasSameContent(as: tp) != true {
                 taskPool = tp
+            }
+        }
+        let jkTask = Task<Void, Never> {
+            if let jk = try? await api.listJasnaKeys(), jasnaKeys != jk {
+                jasnaKeys = jk
             }
         }
         let lTask = Task<Void, Never> {
@@ -799,7 +807,7 @@ final class AppStore: ObservableObject {
             if !accounts.isEmpty { accounts = [] }
         }
 
-        _ = await (localTask.value, sshTask.value, jTask.value, sTask.value, tpTask.value, lTask.value, cfgTask.value)
+        _ = await (localTask.value, sshTask.value, jTask.value, sTask.value, tpTask.value, jkTask.value, lTask.value, cfgTask.value)
 
         if !hasCompletedInitialLoad {
             hasCompletedInitialLoad = true
@@ -986,6 +994,10 @@ final class AppStore: ObservableObject {
                         case .taskPool(let snap):
                             if self.taskPool?.hasSameContent(as: snap) != true {
                                 self.taskPool = snap
+                            }
+                        case .jasnaKeys(let snap):
+                            if self.jasnaKeys != snap {
+                                self.jasnaKeys = snap
                             }
                         case .logsSnapshot(let snap):
                             if self.recentLogs != snap.entries {
@@ -1230,10 +1242,26 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func refreshJasnaKeys() async {
+        guard isAuthenticated else { return }
+        if let snap = try? await api.listJasnaKeys(), jasnaKeys != snap {
+            jasnaKeys = snap
+        }
+    }
+
     func startJasnaOnlineActivation(session: String, sessionName: String, licenseCode: String) {
+        startJasnaOnlineActivation(
+            session: session,
+            sessionName: sessionName,
+            request: JasnaActivateRequest(keyId: nil, licenseCode: licenseCode, saveToManager: nil, keyName: nil)
+        )
+    }
+
+    func startJasnaOnlineActivation(session: String, sessionName: String, request payload: JasnaActivateRequest) {
         let trimmedSession = session.trimmingCharacters(in: .whitespacesAndNewlines)
-        let code = licenseCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedSession.isEmpty, !code.isEmpty else { return }
+        let keyId = payload.keyId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let code = payload.licenseCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmedSession.isEmpty, (!keyId.isEmpty || !code.isEmpty) else { return }
         guard !activatingJasnaSessions.contains(trimmedSession) else { return }
 
         let displayName = sessionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1250,8 +1278,12 @@ final class AppStore: ObservableObject {
                 self.jasnaActivationRevision &+= 1
             }
             do {
-                _ = try await self.api.jasnaActivate(session: trimmedSession, licenseCode: code)
-                self.showToast(.success, title: "Jasna 在线激活成功", detail: displayName)
+                let res = try await self.api.jasnaActivate(session: trimmedSession, request: payload)
+                let keyDetail = (res.keyName?.isEmpty == false)
+                    ? "\(displayName) · \(res.keyName ?? "")"
+                    : displayName
+                self.showToast(.success, title: "Jasna 在线激活成功", detail: keyDetail)
+                await self.refreshJasnaKeys()
                 await self.refreshTaskPool(refresh: true)
             } catch {
                 self.showToast(.error, title: "在线激活失败（\(displayName)）", detail: error.localizedDescription)

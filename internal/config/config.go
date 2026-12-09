@@ -30,6 +30,7 @@ const (
 	DefaultTelegramTaskProgressIntervalSec = 15
 	MinTelegramTaskProgressIntervalSec     = 5
 	MaxTelegramTaskProgressIntervalSec     = 300
+	MaxNodeConcurrent                      = 24
 )
 
 var reColabDeviceTypeKey = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{0,23}$`)
@@ -882,8 +883,8 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 	if j.MaxConcurrent <= 0 {
 		j.MaxConcurrent = 3
-	} else if j.MaxConcurrent > 3 {
-		j.MaxConcurrent = 3
+	} else if j.MaxConcurrent > MaxNodeConcurrent {
+		j.MaxConcurrent = MaxNodeConcurrent
 	}
 	j.DefaultDispatchMode = strings.ToLower(strings.TrimSpace(j.DefaultDispatchMode))
 	switch j.DefaultDispatchMode {

@@ -51,6 +51,7 @@ import type {
   TaskPoolSnapshot,
   JasnaConfig,
   JasnaConfigResponse,
+  JasnaKeysSnapshot,
   JasnaOverview,
   JasnaStreamMode,
   JasnaTaskLogs,
@@ -102,6 +103,7 @@ import { JasnaTaskDetailModal } from '../components/JasnaTaskDetailModal';
 import { JasnaCreateTaskModal } from '../components/JasnaCreateTaskModal';
 import { JasnaTaskCenterPanel } from '../components/JasnaTaskCenterPanel';
 import { JasnaBatchDeployModal } from '../components/JasnaBatchDeployModal';
+import { JasnaKeyManagerModal } from '../components/JasnaKeyManagerModal';
 import { TerminalModal, TerminalModalTarget } from '../components/TerminalModal';
 import { TaskProgressMetricsLine, TaskStageStepper } from '../components/TaskStageProgress';
 import {
@@ -136,8 +138,10 @@ interface JasnaStudioProps {
   runtimeAlertIntervalHours?: number;
   colabRuntimeLimits?: ColabRuntimeLimits;
   taskPool?: TaskPoolSnapshot | null;
+  jasnaKeys?: JasnaKeysSnapshot | null;
   globalStreamConnected?: boolean;
   onTaskPoolChange?: (snap: TaskPoolSnapshot) => void;
+  onJasnaKeysChange?: (snap: JasnaKeysSnapshot) => void;
   onSelectSession?: (session: string) => void;
   onOpenWizard: (source?: WizardSource) => void;
   onOpenCreateColab?: () => void;
@@ -190,8 +194,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   runtimeAlertIntervalHours = 6,
   colabRuntimeLimits,
   taskPool,
+  jasnaKeys,
   globalStreamConnected = true,
   onTaskPoolChange,
+  onJasnaKeysChange,
   onSelectSession,
   onOpenWizard,
   onOpenCreateColab,
@@ -425,6 +431,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   }, []);
   const [inlineLicenseCode, setInlineLicenseCode] = useState('');
   const [activateModalOpen, setActivateModalOpen] = useState(false);
+  const [keyManagerOpen, setKeyManagerOpen] = useState(false);
+  const [activateMode, setActivateMode] = useState<'manager' | 'manual'>('manager');
+  const [selectedActivateKeyId, setSelectedActivateKeyId] = useState<string>('auto');
+  const [saveManualToManager, setSaveManualToManager] = useState(true);
+  const [manualKeyName, setManualKeyName] = useState('');
+  const [unbindingNodeKeyId, setUnbindingNodeKeyId] = useState<string | null>(null);
 
   // Waiting queue drag-and-drop state (ONLY waiting tasks are draggable/reorderable)
   const [optimisticQueueOrder, setOptimisticQueueOrder] = useState<string[] | null>(null);
@@ -1482,18 +1494,83 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     }
   };
 
+  const openActivateModalForCurrentNode = () => {
+    const enabledWithDeviceQuota = (jasnaKeys?.keys || []).filter(
+      (k) => k.enabled && k.free_device_slots > 0
+    );
+    setActivateMode(enabledWithDeviceQuota.length > 0 ? 'manager' : 'manual');
+    setSelectedActivateKeyId('auto');
+    setInlineLicenseCode('');
+    setSaveManualToManager(true);
+    setManualKeyName('');
+    setActivateModalOpen(true);
+  };
+
   const handleActivateNow = async () => {
     if (!session || !sessionExists) return;
     const targetSession = session;
     const targetLabel = selectedSessInfo?.name || targetSession;
     if (globalActivatingSessions.has(targetSession)) return;
+
+    if (activateMode === 'manager') {
+      const kid = selectedActivateKeyId.trim() || 'auto';
+      setActivateModalOpen(false);
+      globalActivatingSessions.add(targetSession);
+      notifyActivatingSessions();
+      pushToast({
+        type: 'info',
+        title: `已提交后台激活（${targetLabel}）`,
+        detail: kid === 'auto' ? '正在从 Key 管理器自动分配最优 Key 并校验' : '正在使用所选托管 Key 进行在线激活',
+      });
+      try {
+        const res = await api.jasnaActivate(targetSession, { key_id: kid });
+        globalActivatingSessions.delete(targetSession);
+        notifyActivatingSessions();
+        pushToast({
+          type: 'success',
+          title: `Jasna 在线激活成功（${targetLabel}）`,
+          detail: res.key_name ? `已绑定 Key：${res.key_name} (${res.masked_code || ''})` : undefined,
+        });
+        api.listJasnaKeys().then((snap) => onJasnaKeysChange?.(snap)).catch(() => {});
+        if (mountedRef.current && currentSessionRef.current === targetSession) {
+          setOverview((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  env: {
+                    ...prev.env,
+                    activated: true,
+                    activated_key_ids: res.key_id
+                      ? Array.from(new Set([...(prev.env.activated_key_ids || []), res.key_id]))
+                      : prev.env.activated_key_ids,
+                  },
+                }
+              : prev
+          );
+          void fetchOverview(true, true);
+        }
+      } catch (err) {
+        globalActivatingSessions.delete(targetSession);
+        notifyActivatingSessions();
+        pushToast({
+          type: 'error',
+          title: `在线激活失败（${targetLabel}）`,
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
     const code = inlineLicenseCode.trim();
     if (!code) {
       pushToast({ type: 'error', title: '请输入 Jasna 激活码' });
       return;
     }
 
+    const wantSave = saveManualToManager;
+    const nameInput = manualKeyName.trim();
     setInlineLicenseCode('');
+    setManualKeyName('');
     setActivateModalOpen(false);
     globalActivatingSessions.add(targetSession);
     notifyActivatingSessions();
@@ -1504,14 +1581,23 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     });
 
     try {
-      await api.jasnaActivate(targetSession, code);
+      const res = await api.jasnaActivate(targetSession, {
+        license_code: code,
+        save_to_manager: wantSave,
+        key_name: wantSave && nameInput ? nameInput : undefined,
+      });
       globalActivatingSessions.delete(targetSession);
       notifyActivatingSessions();
       pushToast({
         type: 'success',
         title: `Jasna 在线激活成功（${targetLabel}）`,
-        detail: '激活状态已保存在目标设备，本地已自动清除激活码',
+        detail: res.key_name
+          ? `已保存并绑定 Key：${res.key_name} (${res.masked_code || ''})`
+          : '激活状态已保存在目标设备，本地已自动清除激活码',
       });
+      if (wantSave) {
+        api.listJasnaKeys().then((snap) => onJasnaKeysChange?.(snap)).catch(() => {});
+      }
       if (mountedRef.current && currentSessionRef.current === targetSession) {
         setOverview((prev) =>
           prev
@@ -1520,6 +1606,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 env: {
                   ...prev.env,
                   activated: true,
+                  activated_key_ids: res.key_id
+                    ? Array.from(new Set([...(prev.env.activated_key_ids || []), res.key_id]))
+                    : prev.env.activated_key_ids,
                 },
               }
             : prev
@@ -1534,6 +1623,30 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         title: `在线激活失败（${targetLabel}）`,
         detail: err instanceof Error ? err.message : String(err),
       });
+    }
+  };
+
+  const handleDeactivateCurrentNodeKey = async (keyId: string, keyLabel: string) => {
+    if (!session || !keyId) return;
+    setUnbindingNodeKeyId(keyId);
+    try {
+      const res = await api.deactivateNodeJasnaKey(session, keyId);
+      if (res.snapshot) {
+        onJasnaKeysChange?.(res.snapshot);
+      }
+      pushToast({
+        type: 'info',
+        title: `已解绑节点 Key「${keyLabel}」`,
+      });
+      void fetchOverview(true, true);
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '解绑 Key 失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setUnbindingNodeKeyId(null);
     }
   };
 
@@ -2215,30 +2328,46 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             </p>
           </div>
 
-          {/* Mode Switcher (pinned on top-right) */}
-          <div className="inline-flex shrink-0 ml-auto rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-900 p-0.5 text-xs">
+          {/* Top-right actions: Key Manager + Mode Switcher */}
+          <div className="flex items-center gap-2 shrink-0 ml-auto flex-wrap">
             <button
               type="button"
-              onClick={() => setWorkspaceMode('center')}
-              className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
-                workspaceMode === 'center'
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
+              onClick={() => setKeyManagerOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-semibold cursor-pointer transition-colors"
             >
-              多节点任务中心
+              <KeyRound className="w-3.5 h-3.5 text-amber-500" />
+              <span>Key 管理</span>
+              {jasnaKeys && (
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 font-mono text-[10px] tabular-nums">
+                  {jasnaKeys.summary.enabled_keys} Key · {jasnaKeys.summary.active_processes}/
+                  {jasnaKeys.summary.total_process_capacity}
+                </span>
+              )}
             </button>
-            <button
-              type="button"
-              onClick={() => setWorkspaceMode('node')}
-              className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
-                workspaceMode === 'node'
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              节点环境管理
-            </button>
+            <div className="inline-flex rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-900 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('center')}
+                className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+                  workspaceMode === 'center'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                多节点任务中心
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('node')}
+                className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+                  workspaceMode === 'node'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                节点环境管理
+              </button>
+            </div>
           </div>
         </div>
 
@@ -3107,10 +3236,53 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                         : `Jasna ${rawVer}`
                       : 'Jasna 已部署';
                     if (overview.env.activated) {
+                      const boundIDs = overview.env.activated_key_ids || [];
                       return (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-emerald-500/15 text-emerald-400">
-                          <CheckCircle2 className="w-3 h-3" /> {baseLabel} · 已激活
-                        </span>
+                        <div className="inline-flex flex-wrap items-center gap-1">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-emerald-500/15 text-emerald-400">
+                            <CheckCircle2 className="w-3 h-3" /> {baseLabel} · 已激活
+                          </span>
+                          {boundIDs.map((kid) => {
+                            const matchedKey = jasnaKeys?.keys.find((k) => k.id === kid);
+                            const label = matchedKey?.name || kid;
+                            return (
+                              <span
+                                key={kid}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 border border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-300 font-mono text-[10px]"
+                              >
+                                <KeyRound className="w-2.5 h-2.5 shrink-0" />
+                                {label}
+                                <button
+                                  type="button"
+                                  disabled={unbindingNodeKeyId === kid}
+                                  onClick={() => void handleDeactivateCurrentNodeKey(kid, label)}
+                                  title={`解绑 Key「${label}」`}
+                                  className="ml-0.5 hover:text-rose-500 cursor-pointer disabled:opacity-40"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              </span>
+                            );
+                          })}
+                          {overview.env.legacy_activated && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full leading-4 border border-slate-400/30 bg-slate-500/10 text-slate-400 text-[10px]">
+                              旧版激活
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={openActivateModalForCurrentNode}
+                            title={
+                              hasMultiGPU
+                                ? '为多卡节点追加绑定另一个 Jasna Key 以突破单 Key 3 进程上限'
+                                : '切换或追加 Jasna Key'
+                            }
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full leading-4 border border-slate-300 dark:border-slate-700 text-[10px] text-slate-500 dark:text-slate-300 hover:border-amber-500/40 hover:text-amber-500 cursor-pointer"
+                          >
+                            <Plus className="w-2.5 h-2.5" />
+                            Key
+                          </button>
+                        </div>
                       );
                     }
                     if (activating) {
@@ -3126,11 +3298,8 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     return (
                       <button
                         type="button"
-                        onClick={() => {
-                          setInlineLicenseCode('');
-                          setActivateModalOpen(true);
-                        }}
-                        title="点击输入激活码并在线激活"
+                        onClick={openActivateModalForCurrentNode}
+                        title="点击从 Key 管理器分配或手动输入激活码"
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 font-medium bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 border border-amber-500/30 cursor-pointer transition-colors"
                       >
                         <KeyRound className="w-3 h-3" /> {baseLabel} · 待激活
@@ -4366,6 +4535,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         selectedNode={selectedSessInfo}
         allSessions={manageableSessions}
         nodeCandidates={effectiveTaskPool?.nodes || []}
+        jasnaKeys={jasnaKeys}
         gpus={nodeGPUs}
         cfgMeta={cfgMeta}
         initialPresetId={createModalPresetId}
@@ -4649,14 +4819,30 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       {batchDeployOpen && (
         <JasnaBatchDeployModal
           nodes={effectiveTaskPool?.nodes || []}
+          jasnaKeys={jasnaKeys}
           initialConfig={cfgMeta?.config}
           onClose={() => setBatchDeployOpen(false)}
           onDeployed={() => {
             void fetchTaskPool(true);
             void loadConfig();
+            api.listJasnaKeys().then((snap) => onJasnaKeysChange?.(snap)).catch(() => {});
           }}
         />
       )}
+
+      <JasnaKeyManagerModal
+        open={keyManagerOpen}
+        keysSnapshot={jasnaKeys || null}
+        nodes={effectiveTaskPool?.nodes || []}
+        onClose={() => setKeyManagerOpen(false)}
+        onKeysChange={(snap) => onJasnaKeysChange?.(snap)}
+        onRefreshNodes={() => {
+          void fetchTaskPool(true);
+          if (sessionExists) {
+            void fetchOverview(true, true);
+          }
+        }}
+      />
 
       {/* Node Environment Preflight Modal */}
       <Modal
@@ -4689,6 +4875,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         onClose={() => {
           setActivateModalOpen(false);
           setInlineLicenseCode('');
+          setManualKeyName('');
         }}
         maxWidth="lg"
         icon={<KeyRound className="w-4 h-4 text-amber-500" />}
@@ -4709,26 +4896,163 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           }}
           className="space-y-4 text-xs"
         >
-          <div className="space-y-1.5">
-            <label className="block font-semibold text-slate-700 dark:text-slate-200">Jasna 激活码</label>
-            <input
-              type="password"
-              autoFocus
-              value={inlineLicenseCode}
-              onChange={(e) => setInlineLicenseCode(e.target.value)}
-              placeholder="输入 Jasna 激活码 (--online)"
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs font-mono"
-            />
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              提交后将自动关闭弹窗并在后台完成激活校验，不影响继续操作。
-            </p>
+          <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 p-0.5 w-full">
+            <button
+              type="button"
+              onClick={() => setActivateMode('manager')}
+              className={`flex-1 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors ${
+                activateMode === 'manager'
+                  ? 'bg-amber-500 text-slate-950 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              从 Key 管理器选择
+            </button>
+            <button
+              type="button"
+              onClick={() => setActivateMode('manual')}
+              className={`flex-1 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors ${
+                activateMode === 'manual'
+                  ? 'bg-amber-500 text-slate-950 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              手动输入激活码
+            </button>
           </div>
+
+          {activateMode === 'manager' ? (
+            <div className="space-y-2.5">
+              {(jasnaKeys?.keys || []).filter((k) => k.enabled).length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-4 text-center text-slate-500 space-y-2">
+                  <p>Key 管理器暂无已启用的 Key</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivateModalOpen(false);
+                      setKeyManagerOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-300 font-semibold cursor-pointer"
+                  >
+                    打开 Key 管理器添加
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
+                  <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-2.5 cursor-pointer hover:border-amber-500/40">
+                    <input
+                      type="radio"
+                      name="activate_key"
+                      value="auto"
+                      checked={selectedActivateKeyId === 'auto'}
+                      onChange={() => setSelectedActivateKeyId('auto')}
+                      className="mt-0.5 accent-amber-500"
+                    />
+                    <div className="space-y-0.5">
+                      <div className="font-semibold text-slate-800 dark:text-slate-100">
+                        智能自动分配最优 Key (auto)
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        优先挑选未满 3 台独立设备、当前并发最少的可用 Key。
+                      </div>
+                    </div>
+                  </label>
+                  {(jasnaKeys?.keys || [])
+                    .filter((k) => k.enabled)
+                    .map((k) => {
+                      const alreadyBound = (overview?.env.activated_key_ids || []).includes(k.id);
+                      const disabled = !alreadyBound && k.free_device_slots <= 0;
+                      return (
+                        <label
+                          key={k.id}
+                          className={`flex items-start gap-2.5 rounded-xl border p-2.5 transition-colors ${
+                            disabled
+                              ? 'opacity-50 cursor-not-allowed border-slate-200 dark:border-slate-800 bg-slate-100/40 dark:bg-slate-900/30'
+                              : 'cursor-pointer border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/60 hover:border-amber-500/40'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="activate_key"
+                            value={k.id}
+                            disabled={disabled}
+                            checked={selectedActivateKeyId === k.id}
+                            onChange={() => setSelectedActivateKeyId(k.id)}
+                            className="mt-0.5 accent-amber-500"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold truncate text-slate-800 dark:text-slate-100">
+                                {k.name}
+                              </span>
+                              <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                                进程 {k.active_processes}/{k.max_slots || 3} · 设备 {k.active_devices}/
+                                {k.max_slots || 3}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 text-[11px] text-slate-500 font-mono">
+                              <span>{k.masked_code}</span>
+                              {alreadyBound && (
+                                <span className="text-emerald-600 dark:text-emerald-400 font-sans">
+                                  · 本节点已绑定
+                                </span>
+                              )}
+                              {disabled && (
+                                <span className="text-rose-500 font-sans">· 已达 3 台设备上限</span>
+                              )}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-slate-700 dark:text-slate-200">
+                  Jasna 激活码
+                </label>
+                <input
+                  type="password"
+                  autoFocus
+                  value={inlineLicenseCode}
+                  onChange={(e) => setInlineLicenseCode(e.target.value)}
+                  placeholder="输入 Jasna 激活码 (--online)"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs font-mono"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={saveManualToManager}
+                  onChange={(e) => setSaveManualToManager(e.target.checked)}
+                  className="accent-amber-500"
+                />
+                <span>同时保存到 Key 管理器（统一参与 3 进程 / 3 设备池调度）</span>
+              </label>
+              {saveManualToManager && (
+                <input
+                  value={manualKeyName}
+                  onChange={(e) => setManualKeyName(e.target.value)}
+                  placeholder="Key 别名（可选，留空自动生成）"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs"
+                />
+              )}
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                提交后将自动关闭弹窗并在后台完成激活校验，不影响继续操作。
+              </p>
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
               onClick={() => {
                 setActivateModalOpen(false);
                 setInlineLicenseCode('');
+                setManualKeyName('');
               }}
               className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >
@@ -4736,7 +5060,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             </button>
             <button
               type="submit"
-              disabled={!inlineLicenseCode.trim()}
+              disabled={
+                activateMode === 'manager'
+                  ? (jasnaKeys?.keys || []).filter((k) => k.enabled).length === 0
+                  : !inlineLicenseCode.trim()
+              }
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-40"
             >
               在线激活
@@ -5781,10 +6109,15 @@ const JasnaConfigModal: React.FC<JasnaConfigModalProps> = ({
                           className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2"
                         >
                           <option value={0}>跟随默认 / 自动 (当前生效：{nodeCfg?.effective.max_concurrent || 1})</option>
-                          <option value={1}>1 个并发槽位</option>
-                          <option value={2}>2 个并发槽位</option>
-                          <option value={3}>3 个并发槽位</option>
+                          {[1, 2, 3, 4, 6, 8, 9, 12, 16, 24].map((cnt) => (
+                            <option key={cnt} value={cnt}>
+                              {cnt} 个并发槽位
+                            </option>
+                          ))}
                         </select>
+                        <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                          单个 Jasna Key 最多同时运行 3 个进程；多卡高并发请在上方为节点绑定多个不同 Key。
+                        </p>
                       </div>
 
                       {effectiveSupportsGPUIndex && (

@@ -26,6 +26,7 @@ struct JasnaBatchDeploySheet: View {
     @State private var syncRcloneConfig = false
     @State private var rcloneConfig = ""
     @State private var updateExisting = false
+    @State private var autoActivate = false
 
     @State private var submitting = false
     @State private var savingDefaults = false
@@ -285,7 +286,7 @@ struct JasnaBatchDeploySheet: View {
                     text: $releaseVersion,
                     showInheritedBadge: true
                 )
-                Stepper("手动并行上限：\(maxConcurrent)", value: $maxConcurrent, in: 1...3)
+                Stepper("手动并行上限：\(maxConcurrent)", value: $maxConcurrent, in: 1...24)
                 Toggle("自动升级远端 Worker", isOn: $autoUpgradeWorker)
             }
         } header: {
@@ -335,8 +336,22 @@ struct JasnaBatchDeploySheet: View {
     }
 
     private var optionsAndDefaultsSection: some View {
-        Section {
+        let unactivatedSelected = rawNodes.filter { selectedNodes.contains($0.nodeKey) && !$0.activated }.count
+        let freeDeviceSlots = store.jasnaKeys?.summary.freeDeviceSlots ?? 0
+        return Section {
             Toggle("对已部署节点同步检查更新 (update)", isOn: $updateExisting)
+            Toggle("部署完成后自动分配 Key 在线激活", isOn: $autoActivate)
+            if autoActivate {
+                HStack {
+                    Text("可用 Key 设备配额")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("余 \(freeDeviceSlots) 设备 · 待激活 \(unactivatedSelected) 台")
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(freeDeviceSlots >= unactivatedSelected ? .green : .orange)
+                }
+            }
             Button {
                 Task { await saveDefaultsOnly() }
             } label: {
@@ -417,7 +432,7 @@ struct JasnaBatchDeploySheet: View {
             localCopyDir = "jasna-archive"
         }
         releaseVersion = cfg.releaseVersion
-        maxConcurrent = max(1, min(3, cfg.maxConcurrent))
+        maxConcurrent = max(1, min(24, cfg.maxConcurrent))
         autoUpgradeWorker = cfg.autoUpgradeWorker
     }
 
@@ -504,7 +519,8 @@ struct JasnaBatchDeploySheet: View {
             maxConcurrent: applyConfig ? maxConcurrent : nil,
             autoUpgradeWorker: applyConfig ? autoUpgradeWorker : nil,
             syncRcloneConfig: effectiveSyncRclone,
-            rcloneConfig: effectiveSyncRclone ? trimmedRclone : nil
+            rcloneConfig: effectiveSyncRclone ? trimmedRclone : nil,
+            autoActivate: autoActivate
         )
         do {
             let res = try await store.api.batchDeployJasnaNodes(payload)

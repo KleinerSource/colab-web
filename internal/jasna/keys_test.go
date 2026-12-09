@@ -1,0 +1,485 @@
+package jasna
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"jasna-studio/internal/config"
+	"jasna-studio/internal/nodes"
+)
+
+func TestJasnaKeyStoreCRUDAndPersistence(t *testing.T) {
+	tmp := t.TempDir()
+	storePath := filepath.Join(tmp, "jasna_keys.json")
+	ks := NewJasnaKeyStore(storePath)
+
+	rec1, err := ks.Add(CreateJasnaKeyInput{
+		Name:        "Main Key 1",
+		LicenseCode: "JASNA-AAAA-BBBB-CCCC-1111",
+		Notes:       "primary pool",
+	})
+	if err != nil {
+		t.Fatalf("Add failed: %v", err)
+	}
+	if !IsValidJasnaKeyID(rec1.ID) {
+		t.Fatalf("expected valid key id, got %q", rec1.ID)
+	}
+	if masked := MaskLicenseCode(rec1.LicenseCode); masked != "JASN****1111" {
+		t.Fatalf("MaskLicenseCode = %q, want JASN****1111", masked)
+	}
+
+	// Duplicate license code must be rejected even with surrounding whitespace
+	if _, err := ks.Add(CreateJasnaKeyInput{
+		Name:        "Dup",
+		LicenseCode: "  JASNA-AAAA-BBBB-CCCC-1111  ",
+	}); err == nil {
+		t.Fatalf("expected duplicate license code to be rejected")
+	}
+
+	// Batch import skips duplicates and empty rows
+	batchRes, err := ks.AddBatch([]CreateJasnaKeyInput{
+		{Name: "Main Key 1 Dup", LicenseCode: "JASNA-AAAA-BBBB-CCCC-1111"},
+		{Name: "Empty", LicenseCode: "   "},
+		{Name: "Main Key 2", LicenseCode: "JASNA-DDDD-EEEE-FFFF-2222"},
+	})
+	if err != nil {
+		t.Fatalf("AddBatch failed: %v", err)
+	}
+	if len(batchRes) != 3 || batchRes[0].Status != "duplicate" || batchRes[1].Status != "invalid" || batchRes[2].Status != "created" {
+		t.Fatalf("unexpected AddBatch results: %+v", batchRes)
+	}
+
+	// Verify file permissions on Unix (and existence/reload everywhere)
+	if info, err := os.Stat(storePath); err != nil {
+		t.Fatalf("stat jasna_keys.json failed: %v", err)
+	} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("jasna_keys.json mode = %o, want 0600", info.Mode().Perm())
+	}
+
+	// Reload from disk
+	ks2 := NewJasnaKeyStore(storePath)
+	list := ks2.List()
+	if len(list) != 2 || list[0].Name != "Main Key 1" || list[1].Name != "Main Key 2" {
+		t.Fatalf("reloaded keys mismatch: %+v", list)
+	}
+
+	// Update + Delete
+	disabled := false
+	upd, err := ks2.Update(rec1.ID, UpdateJasnaKeyInput{Enabled: &disabled})
+	if err != nil || upd.Enabled {
+		t.Fatalf("Update disable failed: upd=%+v err=%v", upd, err)
+	}
+	if err := ks2.Delete(rec1.ID); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+	if len(ks2.List()) != 1 {
+		t.Fatalf("expected 1 key remaining after delete, got %d", len(ks2.List()))
+	}
+}
+
+func TestConfigDoesNotStoreKeysAndMaxConcurrentUpTo24(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	store, err := config.NewStore(cfgPath, config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	_, err = store.Update(func(c *config.AppConfig) {
+		c.Jasna.MaxConcurrent = 12
+		c.Jasna.LicenseCode = "SHOULD-NOT-PERSIST"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get().Jasna.MaxConcurrent; got != 12 {
+		t.Fatalf("expected MaxConcurrent=12, got %d", got)
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "SHOULD-NOT-PERSIST") {
+		t.Fatalf("config.json must never persist plaintext license_code")
+	}
+
+	_, _ = store.Update(func(c *config.AppConfig) {
+		c.Jasna.MaxConcurrent = 99
+	})
+	if got := store.Get().Jasna.MaxConcurrent; got != config.MaxNodeConcurrent {
+		t.Fatalf("expected MaxConcurrent clamped to %d, got %d", config.MaxNodeConcurrent, got)
+	}
+}
+
+func TestSchedulerPerKey3DevicesAndMultiKeyExpansion(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Scenario A + B + C:
+	// - Node1, Node2, Node3: 1 GPU each
+	// - NodeMulti: 8 GPUs, MaxConcurrent=8, bound to Key1 + Key2 -> should get up to 6 slots (3 on Key1 + 3 on Key2)
+	// - Node4: 1 GPU, also bound to Key1 -> blocked by Key1's 3-device limit when Key1 is already active on 3 other nodes
+	for _, n := range []config.SSHNodeConfig{
+		{ID: "n1", Name: "N1", Host: "10.0.1.1", User: "root", Enabled: true, MaxConcurrent: 3},
+		{ID: "n2", Name: "N2", Host: "10.0.1.2", User: "root", Enabled: true, MaxConcurrent: 3},
+		{ID: "n3", Name: "N3", Host: "10.0.1.3", User: "root", Enabled: true, MaxConcurrent: 3},
+		{ID: "n4", Name: "N4", Host: "10.0.1.4", User: "root", Enabled: true, MaxConcurrent: 3},
+		{ID: "nmulti", Name: "Multi-8GPU", Host: "10.0.1.5", User: "root", Enabled: true, MaxConcurrent: 8},
+	} {
+		if _, err := store.AddSSHNode(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reg := nodes.NewRegistry(store, nil)
+	nowSec := time.Now().Unix()
+	for _, id := range []string{"n1", "n2", "n3", "n4"} {
+		reg.UpdateProbeCache("ssh::"+id, nodes.ProbeSummary{Online: true, GPUNames: []string{"L4"}, GPUCount: 1, ProbedAtSec: nowSec})
+	}
+	gpu8 := make([]string, 8)
+	gpu8Status := make([]GPUStatus, 8)
+	for i := 0; i < 8; i++ {
+		gpu8[i] = "RTX 4090"
+		gpu8Status[i] = GPUStatus{Index: i, Name: "RTX 4090", UtilPercent: 0, MemUsedMB: 200, MemTotalMB: 24576}
+	}
+	reg.UpdateProbeCache("ssh::nmulti", nodes.ProbeSummary{Online: true, GPUNames: gpu8, GPUCount: 8, ProbedAtSec: nowSec})
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	ks := mgr.GetKeyStore()
+	k1, err := ks.Add(CreateJasnaKeyInput{Name: "Key-1", LicenseCode: "KEY-ONE-1111"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, err := ks.Add(CreateJasnaKeyInput{Name: "Key-2", LicenseCode: "KEY-TWO-2222"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Test Scenario A: n1, n2, n3 share k1; n1 running 2, n2 running 1 => k1 has 3/3 active processes globally!
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::n1"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session: "ssh::n1",
+			GPUs:    []GPUStatus{{Index: 0, Name: "L4", MemTotalMB: 24576}},
+			Env: EnvStatus{
+				JasnaInstalled: true, Activated: true, ActivatedKeyIDs: []string{k1.ID},
+				WorkerReady: true, WorkerVersion: "2.7.0", RcloneInstalled: true, RcloneConfigured: true, DiskFreeGB: 100,
+			},
+			Tasks: []TaskStatus{
+				{ID: "jasna_a1", Mode: "run", Stage: "processing", KeyID: k1.ID, TmuxAlive: true},
+				{ID: "jasna_a2", Mode: "run", Stage: "processing", KeyID: k1.ID, TmuxAlive: true},
+			},
+		},
+	}
+	mgr.overviewCache["ssh::n2"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session: "ssh::n2",
+			GPUs:    []GPUStatus{{Index: 0, Name: "L4", MemTotalMB: 24576}},
+			Env: EnvStatus{
+				JasnaInstalled: true, Activated: true, ActivatedKeyIDs: []string{k1.ID},
+				WorkerReady: true, WorkerVersion: "2.7.0", RcloneInstalled: true, RcloneConfigured: true, DiskFreeGB: 100,
+			},
+			Tasks: []TaskStatus{
+				{ID: "jasna_b1", Mode: "run", Stage: "encoding", KeyID: k1.ID, TmuxAlive: true},
+			},
+		},
+	}
+	mgr.overviewCache["ssh::n3"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session: "ssh::n3",
+			GPUs:    []GPUStatus{{Index: 0, Name: "L4", MemTotalMB: 24576}},
+			Env: EnvStatus{
+				JasnaInstalled: true, Activated: true, ActivatedKeyIDs: []string{k1.ID},
+				WorkerReady: true, WorkerVersion: "2.7.0", RcloneInstalled: true, RcloneConfigured: true, DiskFreeGB: 100,
+			},
+		},
+	}
+	// n4 also has k1 cached, so k1 has 4 nodes in ActivatedKeyIDs, OR let's test n4 blocked by proc cap first
+	mgr.overviewCache["ssh::n4"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session: "ssh::n4",
+			GPUs:    []GPUStatus{{Index: 0, Name: "L4", MemTotalMB: 24576}},
+			Env: EnvStatus{
+				JasnaInstalled: true, Activated: true, ActivatedKeyIDs: []string{k1.ID},
+				WorkerReady: true, WorkerVersion: "2.7.0", RcloneInstalled: true, RcloneConfigured: true, DiskFreeGB: 100,
+			},
+		},
+	}
+	// nmulti has BOTH k1 and k2 activated -> k1 is full (0 slots), k2 has 3 slots free!
+	mgr.overviewCache["ssh::nmulti"] = overviewCacheEntry{
+		fetchedAt: time.Now(),
+		data: &DeviceOverview{
+			Session:       "ssh::nmulti",
+			MaxConcurrent: 8,
+			GPUs:          gpu8Status,
+			Env: EnvStatus{
+				JasnaInstalled: true, Activated: true, ActivatedKeyIDs: []string{k1.ID, k2.ID},
+				WorkerReady: true, WorkerVersion: "2.7.0", RcloneInstalled: true, RcloneConfigured: true, DiskFreeGB: 200,
+			},
+		},
+	}
+	mgr.mu.Unlock()
+
+	cands := mgr.EvaluateNodeReadiness(context.Background())
+	cmap := make(map[string]NodeScheduleCandidate, len(cands))
+	for _, c := range cands {
+		cmap[c.NodeKey] = c
+	}
+
+	// n3 is idle locally, yet k1 is at 3/3 global processes -> n3 FreeSlots must be 0 with KeyBlockedReason!
+	if cmap["ssh::n3"].FreeSlots != 0 || !strings.Contains(cmap["ssh::n3"].KeyBlockedReason, "3/3") {
+		t.Fatalf("expected ssh::n3 blocked by key 3/3 process cap, got FreeSlots=%d KeyBlockedReason=%q",
+			cmap["ssh::n3"].FreeSlots, cmap["ssh::n3"].KeyBlockedReason)
+	}
+	// nmulti has k1 (0 free) + k2 (3 free) -> FreeSlots must be 3 (capped by k2's 3-slot limit, even with 8 GPUs)!
+	if cmap["ssh::nmulti"].FreeSlots != 3 {
+		t.Fatalf("expected ssh::nmulti FreeSlots=3 (0 from k1 + 3 from k2), got %d (reasons=%v)",
+			cmap["ssh::nmulti"].FreeSlots, cmap["ssh::nmulti"].IneligibleReasons)
+	}
+
+	// Now free k1 completely (0 running) and remove k1 from n3/n4, leaving k1 on n1, n2, nmulti (3 devices),
+	// and k2 ONLY on nmulti -> nmulti must now have 6 FreeSlots (3 from k1 + 3 from k2)!
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::n1"].data.Tasks = nil
+	mgr.overviewCache["ssh::n2"].data.Tasks = nil
+	mgr.overviewCache["ssh::n3"].data.Env.ActivatedKeyIDs = nil
+	mgr.overviewCache["ssh::n3"].data.Env.Activated = false
+	mgr.overviewCache["ssh::n4"].data.Env.ActivatedKeyIDs = nil
+	mgr.overviewCache["ssh::n4"].data.Env.Activated = false
+	mgr.mu.Unlock()
+
+	cands2 := mgr.EvaluateNodeReadiness(context.Background())
+	for _, c := range cands2 {
+		if c.NodeKey == "ssh::nmulti" {
+			if c.FreeSlots != 6 {
+				t.Fatalf("expected multi-GPU node with 2 keys to have 6 FreeSlots, got %d (reasons=%v)", c.FreeSlots, c.IneligibleReasons)
+			}
+		}
+	}
+
+	// Verify KeyPoolSnapshot summary
+	snap := mgr.GetKeyPoolSnapshot()
+	if snap.Summary.EnabledKeys != 2 || snap.Summary.TotalProcessCapacity != 6 || snap.Summary.TotalDeviceCapacity != 6 {
+		t.Fatalf("unexpected key pool summary: %+v", snap.Summary)
+	}
+
+	// Verify Scenario D: per-(key, node) cooldown isolation on multi-key node!
+	// Put (k1, ssh::nmulti) into 15-minute cooldown; nmulti must STILL have 3 FreeSlots via k2!
+	mgr.scheduler.recordKeyNodeCooldown(k1.ID, "ssh::nmulti", time.Now().Add(-1*time.Minute), "模拟 k1 冷却")
+	cands3 := mgr.EvaluateNodeReadiness(context.Background())
+	for _, c := range cands3 {
+		if c.NodeKey == "ssh::nmulti" {
+			if c.FreeSlots != 3 || !c.EligibleForRun {
+				t.Fatalf("expected nmulti to keep 3 FreeSlots via k2 while k1 cools down, got FreeSlots=%d Eligible=%v Reasons=%v",
+					c.FreeSlots, c.EligibleForRun, c.IneligibleReasons)
+			}
+		}
+	}
+
+	// Verify k1 cooldown lease persists in KeyPoolSnapshot even if node goes offline / Colab deleted
+	ks.RecordCooldown(k1.ID, "colab::default::ephemeral", "Colab-T4", time.Now().Add(-2*time.Minute), jasnaLicenseCooldown)
+	snapAfterColabDel := mgr.GetKeyPoolSnapshot()
+	var k1St JasnaKeyStatus
+	for _, k := range snapAfterColabDel.Keys {
+		if k.ID == k1.ID {
+			k1St = k
+			break
+		}
+	}
+	foundCoolingColab := false
+	for _, u := range k1St.Nodes {
+		if u.NodeKey == "colab::default::ephemeral" && u.CooldownUntil != "" {
+			foundCoolingColab = true
+		}
+	}
+	if !foundCoolingColab {
+		t.Fatalf("expected deleted Colab cooldown lease to remain visible in KeyPoolSnapshot, got %+v", k1St.Nodes)
+	}
+}
+
+func TestSchedulerDispatchRespectsKey3ProcessLimitInSameCycle(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// 4 nodes all sharing 1 single key (e.g. 2 procs running or 4 tasks submitted for 1 key)
+	// Wait: 3 nodes sharing 1 key; enqueue 5 pending tasks -> at most 3 may dispatch in the same cycle!
+	for i := 1; i <= 3; i++ {
+		id := fmt.Sprintf("node%d", i)
+		if _, err := store.AddSSHNode(config.SSHNodeConfig{
+			ID: id, Name: id, Host: fmt.Sprintf("10.0.2.%d", i), User: "root", Enabled: true, MaxConcurrent: 3,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg := nodes.NewRegistry(store, nil)
+	nowSec := time.Now().Unix()
+	for i := 1; i <= 3; i++ {
+		reg.UpdateProbeCache(fmt.Sprintf("ssh::node%d", i), nodes.ProbeSummary{
+			Online: true, GPUNames: []string{"RTX 4090", "RTX 4090"}, GPUCount: 2, ProbedAtSec: nowSec,
+		})
+	}
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	k1, err := mgr.GetKeyStore().Add(CreateJasnaKeyInput{Name: "Single-Key", LicenseCode: "KEY-CYCLE-3333"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mgr.mu.Lock()
+	for i := 1; i <= 3; i++ {
+		sk := fmt.Sprintf("ssh::node%d", i)
+		mgr.overviewCache[sk] = overviewCacheEntry{
+			fetchedAt: time.Now(),
+			data: &DeviceOverview{
+				Session: sk,
+				GPUs: []GPUStatus{
+					{Index: 0, Name: "RTX 4090", MemTotalMB: 24576},
+					{Index: 1, Name: "RTX 4090", MemTotalMB: 24576},
+				},
+				Env: EnvStatus{
+					JasnaInstalled: true, Activated: true, ActivatedKeyIDs: []string{k1.ID},
+					WorkerReady: true, WorkerVersion: "2.7.0", RcloneInstalled: true, RcloneConfigured: true, DiskFreeGB: 100,
+				},
+			},
+		}
+	}
+	mgr.mu.Unlock()
+
+	// Publish 5 tasks: total GPU capacity across 3x2GPU nodes is 6, BUT key capacity is strictly 3!
+	autoUpFalse := false
+	resp, err := mgr.scheduler.PublishTasks(context.Background(), PublishTasksRequest{
+		InputSource: "url",
+		URLs: []string{
+			"https://example.com/1.mp4",
+			"https://example.com/2.mp4",
+			"https://example.com/3.mp4",
+			"https://example.com/4.mp4",
+			"https://example.com/5.mp4",
+		},
+		Mode:       "run",
+		Model:      "ltx-undistilled",
+		AutoUpload: &autoUpFalse,
+		Dispatch:   DispatchPolicy{Mode: DispatchModeAuto},
+	})
+	if err != nil {
+		t.Fatalf("PublishTasks failed: %v", err)
+	}
+	if len(resp.Tasks) != 5 {
+		t.Fatalf("expected 5 tasks, got %d", len(resp.Tasks))
+	}
+
+	// Run a single dispatch cycle synchronously
+	mgr.scheduler.runDispatchCycle()
+
+	dispatched := 0
+	pending := 0
+	for _, mt := range mgr.poolStore.List() {
+		if mt.State == StateDispatching || mt.State == StateRunning {
+			dispatched++
+			if mt.AssignedKeyID != k1.ID {
+				t.Fatalf("expected AssignedKeyID=%s, got %q", k1.ID, mt.AssignedKeyID)
+			}
+		} else if mt.State == StatePending {
+			pending++
+		}
+	}
+	// Note: executeDispatch runs async and may mark failed->retrying if spyRunner fails,
+	// so check total tasks no longer pending (dispatched+retrying <= 3) and pending >= 2!
+	nonPending := len(mgr.poolStore.List()) - pending
+	if nonPending > 3 || pending < 2 {
+		t.Fatalf("expected at most 3 tasks dispatched under 1 key (6 GPUs available!), got nonPending=%d pending=%d (dispatched=%d)",
+			nonPending, pending, dispatched)
+	}
+}
+
+func TestAllocateKeysForNodesBalancedAndQuotaCap(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	var nodeKeys []string
+	for i := 1; i <= 7; i++ {
+		id := fmt.Sprintf("n%d", i)
+		if _, err := store.AddSSHNode(config.SSHNodeConfig{
+			ID: id, Name: fmt.Sprintf("Node-%d", i), Host: fmt.Sprintf("10.0.3.%d", i), User: "root", Enabled: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		nodeKeys = append(nodeKeys, "ssh::"+id)
+	}
+	reg := nodes.NewRegistry(store, nil)
+	nowSec := time.Now().Unix()
+	for _, nk := range nodeKeys {
+		reg.UpdateProbeCache(nk, nodes.ProbeSummary{Online: true, GPUNames: []string{"L4"}, GPUCount: 1, ProbedAtSec: nowSec})
+	}
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	k1, _ := mgr.GetKeyStore().Add(CreateJasnaKeyInput{Name: "K1", LicenseCode: "BATCH-KEY-1111"})
+	k2, _ := mgr.GetKeyStore().Add(CreateJasnaKeyInput{Name: "K2", LicenseCode: "BATCH-KEY-2222"})
+
+	plan := mgr.AllocateKeysForNodes(nodeKeys, nil, false)
+	if len(plan) != 7 {
+		t.Fatalf("expected 7 plan items, got %d", len(plan))
+	}
+
+	counts := map[string]int{}
+	skipped := 0
+	for _, item := range plan {
+		if item.Action == "activate" {
+			counts[item.KeyID]++
+		} else if item.Action == "skip_quota_exceeded" {
+			skipped++
+		}
+	}
+	if counts[k1.ID] != 3 || counts[k2.ID] != 3 || skipped != 1 {
+		t.Fatalf("expected balanced 3 + 3 + 1 skipped, got counts=%v skipped=%d plan=%+v", counts, skipped, plan)
+	}
+
+	// Ensure BatchActivateNodes DryRun returns sanitized info without plaintext license codes
+	dryResp, err := mgr.BatchActivateNodes(context.Background(), BatchActivateKeysRequest{
+		Nodes:  nodeKeys,
+		DryRun: true,
+	})
+	if err != nil {
+		t.Fatalf("BatchActivateNodes DryRun failed: %v", err)
+	}
+	rawJSON, _ := json.Marshal(dryResp)
+	if strings.Contains(string(rawJSON), "BATCH-KEY-1111") || strings.Contains(string(rawJSON), "BATCH-KEY-2222") {
+		t.Fatalf("BatchActivateNodes response leaked plaintext license code!")
+	}
+	if dryResp.Activated != 6 || dryResp.Skipped != 1 {
+		t.Fatalf("expected dryResp Activated=6 Skipped=1, got %+v", dryResp)
+	}
+}

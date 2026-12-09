@@ -667,6 +667,8 @@ struct JasnaEnvStatus: Codable, Equatable {
     let jasnaInstalled: Bool
     let jasnaVersion: String?
     let activated: Bool
+    var activatedKeyIds: [String]? = nil
+    var legacyActivated: Bool? = nil
     var rcloneInstalled: Bool
     var rcloneConfigured: Bool
     var rcloneRemotes: [String]?
@@ -707,6 +709,8 @@ struct JasnaEnvStatus: Codable, Equatable {
         case jasnaInstalled = "jasna_installed"
         case jasnaVersion = "jasna_version"
         case activated
+        case activatedKeyIds = "activated_key_ids"
+        case legacyActivated = "legacy_activated"
         case rcloneInstalled = "rclone_installed"
         case rcloneConfigured = "rclone_configured"
         case rcloneRemotes = "rclone_remotes"
@@ -932,6 +936,8 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
     let hasResumeCache: Bool
     let queuedAt: String?
     let queuePosition: Int?
+    let keyId: String?
+    let keyName: String?
     let needsConfirm: Bool?
     let confirmPrompt: String?
     let tmuxAlive: Bool
@@ -986,6 +992,8 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         case hasResumeCache = "has_resume_cache"
         case queuedAt = "queued_at"
         case queuePosition = "queue_position"
+        case keyId = "key_id"
+        case keyName = "key_name"
         case needsConfirm = "needs_confirm"
         case confirmPrompt = "confirm_prompt"
         case tmuxAlive = "tmux_alive"
@@ -1042,6 +1050,8 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         hasResumeCache = try c.decodeIfPresent(Bool.self, forKey: .hasResumeCache) ?? false
         queuedAt = try c.decodeIfPresent(String.self, forKey: .queuedAt)
         queuePosition = try c.decodeIfPresent(Int.self, forKey: .queuePosition)
+        keyId = try c.decodeIfPresent(String.self, forKey: .keyId)
+        keyName = try c.decodeIfPresent(String.self, forKey: .keyName)
         needsConfirm = try c.decodeIfPresent(Bool.self, forKey: .needsConfirm)
         confirmPrompt = try c.decodeIfPresent(String.self, forKey: .confirmPrompt)
         tmuxAlive = try c.decodeIfPresent(Bool.self, forKey: .tmuxAlive) ?? false

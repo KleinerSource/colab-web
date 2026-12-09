@@ -18,6 +18,7 @@ struct JasnaPublishTaskSheet: View {
     @State private var dispatchMode: DispatchMode = .auto
     @State private var targetNode = ""
     @State private var targetGPU = ""
+    @State private var targetKeyId = ""
     @State private var candidateNodes: Set<String> = []
     @State private var allowAutoReassign = true
 
@@ -652,6 +653,15 @@ struct JasnaPublishTaskSheet: View {
             if dispatchMode != .pinned {
                 Toggle("节点故障/超限时自动改派其他就绪节点", isOn: $allowAutoReassign)
             }
+            if let keys = store.jasnaKeys?.keys.filter(\.enabled), !keys.isEmpty {
+                Picker("指定 Jasna Key（可选）", selection: $targetKeyId) {
+                    Text("自动选择可用 Key").tag("")
+                    ForEach(keys) { key in
+                        Text("\(key.name) (进程 \(key.activeProcesses)/\(max(1, key.maxSlots)) · 设备 \(key.activeDevices)/\(max(1, key.maxSlots)))")
+                            .tag(key.id)
+                    }
+                }
+            }
         } header: {
             Text("节点调度")
         } footer: {
@@ -1266,6 +1276,7 @@ struct JasnaPublishTaskSheet: View {
             dispatchMode = DispatchMode(rawValue: src.dispatch.mode) ?? .auto
             targetNode = src.dispatch.targetNode.isEmpty ? initialSession : src.dispatch.targetNode
             targetGPU = src.dispatch.targetGPU
+            targetKeyId = src.dispatch.targetKeyId
             candidateNodes = Set(src.dispatch.candidateNodes)
             allowAutoReassign = src.dispatch.allowAutoReassign
 
@@ -1607,7 +1618,8 @@ struct JasnaPublishTaskSheet: View {
             targetGPU: effectiveDispatchMode == .pinned ? targetGPU : "",
             candidateNodes: effectiveDispatchMode == .pool ? filteredPool : [],
             allowAutoReassign: effectiveDispatchMode == .pinned ? false : allowAutoReassign,
-            maxRetries: 3
+            maxRetries: 3,
+            targetKeyId: targetKeyId
         )
         let effectiveAutoUpload = (mode == "run") && autoUpload
         let effectiveUploadMode = effectiveAutoUpload ? "" : "none"

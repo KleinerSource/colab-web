@@ -667,8 +667,8 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 				mc := *req.MaxConcurrent
 				if mc < 0 {
 					mc = 0
-				} else if mc > 3 {
-					mc = 3
+				} else if mc > config.MaxNodeConcurrent {
+					mc = config.MaxNodeConcurrent
 				}
 				ln.MaxConcurrent = mc
 			}
@@ -720,8 +720,8 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 				mc := *req.MaxConcurrent
 				if mc < 0 {
 					mc = 0
-				} else if mc > 3 {
-					mc = 3
+				} else if mc > config.MaxNodeConcurrent {
+					mc = config.MaxNodeConcurrent
 				}
 				n.MaxConcurrent = mc
 			}
@@ -773,8 +773,8 @@ func (s *Server) handleUpdateSessionJasnaConfig(w http.ResponseWriter, r *http.R
 				mc := *req.MaxConcurrent
 				if mc < 0 {
 					mc = 0
-				} else if mc > 3 {
-					mc = 3
+				} else if mc > config.MaxNodeConcurrent {
+					mc = config.MaxNodeConcurrent
 				}
 				ov.MaxConcurrent = mc
 			}
@@ -993,20 +993,45 @@ func (s *Server) handleJasnaActivate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := r.PathValue("name")
-	var body struct {
-		LicenseCode string `json:"license_code"`
-	}
+	var body jasna.ActivateNodeRequest
 	if r.ContentLength > 0 {
-		_ = decodeJSON(r, &body)
+		if err := decodeJSON(r, &body); err != nil {
+			writeError(w, http.StatusBadRequest, "无效的激活请求 JSON", "")
+			return
+		}
 	}
-	out, err := s.jasna.ActivateOnline(r.Context(), session, body.LicenseCode)
+	res, err := s.jasna.ActivateOnlineWithOptions(r.Context(), session, body)
+	out := ""
+	if res != nil {
+		out = res.Output
+	}
 	if err != nil {
 		s.recordEvent(eventlog.LevelError, eventlog.CategoryJasna, "jasna.activate_failed", "Jasna 在线激活失败", err.Error(), session, "", "jasna")
 		writeError(w, http.StatusBadRequest, err.Error(), out)
 		return
 	}
-	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "jasna.activated", "Jasna 在线激活成功", "", session, "", "jasna")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+	detail := ""
+	if res != nil && res.KeyName != "" {
+		detail = fmt.Sprintf("Key: %s (%s)", res.KeyName, res.MaskedCode)
+	}
+	s.jasna.EmitKeysSnapshot()
+	s.recordEvent(eventlog.LevelSuccess, eventlog.CategoryJasna, "jasna.activated", "Jasna 在线激活成功", detail, session, "", "jasna")
+	payload := map[string]any{
+		"ok":     true,
+		"output": out,
+	}
+	if res != nil {
+		if res.KeyID != "" {
+			payload["key_id"] = res.KeyID
+		}
+		if res.KeyName != "" {
+			payload["key_name"] = res.KeyName
+		}
+		if res.MaskedCode != "" {
+			payload["masked_code"] = res.MaskedCode
+		}
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleJasnaTestUpload(w http.ResponseWriter, r *http.Request) {

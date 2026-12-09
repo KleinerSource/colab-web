@@ -104,6 +104,8 @@ type TaskManifest struct {
 	StageDir           string                  `json:"stage_dir,omitempty"`
 	DownloadDir        string                  `json:"download_dir,omitempty"`
 	JasnaRoot          string                  `json:"jasna_root"`
+	KeyID              string                  `json:"key_id,omitempty"`
+	KeyName            string                  `json:"key_name,omitempty"`
 	MaxConcurrent      int                     `json:"max_concurrent"`
 	CleanupStagedInput bool                    `json:"cleanup_staged_input,omitempty"`
 	ForceStart         bool                    `json:"force_start,omitempty"`
@@ -157,6 +159,8 @@ type TaskStatus struct {
 	DriveDest        string           `json:"drive_dest,omitempty"`
 	RemotePath       string           `json:"remote_path,omitempty"`
 	GPUIndex         string           `json:"gpu_index,omitempty"`
+	KeyID            string           `json:"key_id,omitempty"`
+	KeyName          string           `json:"key_name,omitempty"`
 	Stage            string           `json:"stage"`
 	LastStage        string           `json:"last_stage,omitempty"`
 	Stages           []StageStep      `json:"stages,omitempty"`
@@ -492,12 +496,14 @@ func streamProcess(cmd *exec.Cmd, onLine func(line string, sep byte)) ([]string,
 	return tail, fullBuf.String(), rc, waitErr
 }
 
-func acquireProcessSlot(jasnaRoot string, maxConc int) (*os.File, int, error) {
+func acquireProcessSlot(jasnaRoot, keyID string, enforceKeyLimit bool, maxConc int) (*os.File, *os.File, int, error) {
 	maxConc = clampMaxConc(maxConc)
 	locksDir := filepath.Join(jasnaRoot, "locks")
 	if err := os.MkdirAll(locksDir, 0o700); err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
+	var nodeFile *os.File
+	slotIdx := 0
 	for i := 1; i <= maxConc; i++ {
 		slotPath := filepath.Join(locksDir, fmt.Sprintf("slot-%d.lock", i))
 		f, err := os.OpenFile(slotPath, os.O_CREATE|os.O_RDWR, 0o600)
@@ -505,11 +511,32 @@ func acquireProcessSlot(jasnaRoot string, maxConc int) (*os.File, int, error) {
 			continue
 		}
 		if err := flockFile(f, true, true); err == nil {
-			return f, i, nil
+			nodeFile = f
+			slotIdx = i
+			break
 		}
 		_ = f.Close()
 	}
-	return nil, 0, fmt.Errorf("已达到最大并发任务数上限 (%d/%d)，请等待已有任务完成后再试。", maxConc, maxConc)
+	if nodeFile == nil {
+		return nil, nil, 0, fmt.Errorf("已达到最大并发任务数上限 (%d/%d)，请等待已有任务完成后再试。", maxConc, maxConc)
+	}
+	if !enforceKeyLimit {
+		return nodeFile, nil, slotIdx, nil
+	}
+	keyPrefix := sanitizeKeySlotLockPrefix(keyID)
+	for i := 1; i <= 3; i++ {
+		keySlotPath := filepath.Join(locksDir, fmt.Sprintf("%s-slot-%d.lock", keyPrefix, i))
+		kf, err := os.OpenFile(keySlotPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			continue
+		}
+		if err := flockFile(kf, true, true); err == nil {
+			return nodeFile, kf, slotIdx, nil
+		}
+		_ = kf.Close()
+	}
+	_ = nodeFile.Close()
+	return nil, nil, 0, errors.New("当前 Jasna Key 已达到单机最大并发上限 (3/3)，请等待已有任务完成或为该设备绑定更多 Key")
 }
 
 func computeSHA256Hex(s string) string {
@@ -956,7 +983,7 @@ func runJasnaProcessWithHook(m *TaskManifest, taskID, inputPath, outputPath stri
 
 	cmd := exec.Command(jasnaBin, jasnaArgs...)
 	cmd.Dir = curDir
-	env := buildJasnaEnv(jasnaRoot, "", true)
+	env := buildJasnaEnvWithKey(jasnaRoot, m.KeyID, "", true)
 	if gpuIdx != "" && gpuIdx != "auto" {
 		env = append(env, "CUDA_VISIBLE_DEVICES="+gpuIdx)
 	}
@@ -1532,7 +1559,7 @@ func cmdTaskRun(args []string) error {
 		_ = saveJSONAtomic(stPath, st)
 	}
 
-	slotFile, _, slotErr := acquireProcessSlot(m.JasnaRoot, maxConc)
+	slotFile, keySlotFile, _, slotErr := acquireProcessSlot(m.JasnaRoot, m.KeyID, m.Mode != "trial", maxConc)
 	if slotErr != nil {
 		logBoth("[jasna-studio] 错误：" + slotErr.Error())
 		setStage("failed", 1, slotErr.Error(), "", "")
@@ -1541,6 +1568,10 @@ func cmdTaskRun(args []string) error {
 	var slotReleaseOnce sync.Once
 	releaseComputeSlot := func(dispatchWaiting bool) {
 		slotReleaseOnce.Do(func() {
+			if keySlotFile != nil {
+				_ = keySlotFile.Close()
+				keySlotFile = nil
+			}
 			if slotFile != nil {
 				_ = slotFile.Close()
 				slotFile = nil
@@ -1583,8 +1614,17 @@ func cmdTaskRun(args []string) error {
 	}
 
 	if m.Mode == "run" && strings.HasPrefix(m.Model, "ltx") {
-		if !checkActivationStatus(m.JasnaRoot) {
+		actOK := false
+		if strings.TrimSpace(m.KeyID) != "" {
+			actOK = checkActivationStatusForKey(m.JasnaRoot, m.KeyID)
+		} else {
+			actOK = checkActivationStatus(m.JasnaRoot)
+		}
+		if !actOK {
 			msg := "当前设备尚未完成 Jasna 在线激活，请先在控制台输入激活码完成一次性在线激活"
+			if strings.TrimSpace(m.KeyID) != "" {
+				msg = fmt.Sprintf("指定的 Jasna Key (%s) 在当前设备未处于激活状态，请先重新激活或切换其他 Key", m.KeyID)
+			}
 			logBoth("[jasna-studio] 错误：" + msg)
 			setStage("failed", 1, msg, "", "")
 			return errors.New(msg)

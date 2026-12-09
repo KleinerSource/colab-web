@@ -160,8 +160,8 @@ func normalizeColabJasnaOverride(raw *AccountJasnaOverride) *AccountJasnaOverrid
 	ov.ReleaseVersion = strings.TrimSpace(ov.ReleaseVersion)
 	if ov.MaxConcurrent < 0 {
 		ov.MaxConcurrent = 0
-	} else if ov.MaxConcurrent > 3 {
-		ov.MaxConcurrent = 3
+	} else if ov.MaxConcurrent > MaxNodeConcurrent {
+		ov.MaxConcurrent = MaxNodeConcurrent
 	}
 	ov.UploadMode = normalizeUploadMode(ov.UploadMode, true)
 	ov.LocalCopyDir = CleanOptionalSubdirOrUnixDir(ov.LocalCopyDir)

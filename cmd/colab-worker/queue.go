@@ -123,15 +123,50 @@ func hasTaskRunner(tdir string) bool {
 }
 
 func isJasnaActivatedFast(jasnaRoot string) bool {
+	ok, _ := isJasnaActivatedForKeyFast(jasnaRoot, "")
+	return ok
+}
+
+func isJasnaActivatedForKeyFast(jasnaRoot, keyID string) (bool, string) {
+	reqKey := strings.TrimSpace(keyID)
+	pickMatch := func(legacy bool, keys []string) (bool, string) {
+		if reqKey == "legacy" {
+			return legacy, "legacy"
+		}
+		if reqKey != "" {
+			for _, k := range keys {
+				if k == reqKey {
+					return true, k
+				}
+			}
+			return false, ""
+		}
+		if legacy {
+			return true, ""
+		}
+		if len(keys) > 0 {
+			return true, keys[0]
+		}
+		return false, ""
+	}
+
 	fp := computeEnvFingerprint(jasnaRoot)
 	var cache envProbeCache
 	if loadJSON(envProbeCachePath(), &cache) == nil {
 		age := float64(time.Now().UnixNano())/1e9 - cache.TS
 		if fpRawMatches(cache.FP, fp) && cache.Activated && age >= 0 && age < 120 {
-			return true
+			legacy := cache.LegacyActivated
+			if !legacy && len(cache.ActivatedKeyIDs) == 0 {
+				legacy = true
+			}
+			if ok, resolved := pickMatch(legacy, cache.ActivatedKeyIDs); ok {
+				return true, resolved
+			}
 		}
 	}
-	if checkActivationStatus(jasnaRoot) {
+
+	legacyAct, keyIDs, anyAct := probeAllActivations(jasnaRoot)
+	if anyAct {
 		ver := extractVersionFromCurrentLink(jasnaRoot)
 		if ver == "" {
 			if tag, _, ok := detectInstalledJasnaVersion(jasnaRoot); ok {
@@ -139,11 +174,10 @@ func isJasnaActivatedFast(jasnaRoot string) bool {
 			}
 		}
 		if ver != "" {
-			seedEnvProbeCache(jasnaRoot, ver, true)
+			seedEnvProbeCacheFull(jasnaRoot, ver, anyAct, legacyAct, keyIDs)
 		}
-		return true
 	}
-	return false
+	return pickMatch(legacyAct, keyIDs)
 }
 
 func findActiveRemoteTaskForPoolLocked(poolTaskID, excludeTaskID string, isAlive func(string) bool) (string, bool) {
@@ -211,8 +245,24 @@ func cmdTaskSubmit() error {
 	if err := checkJasnaBinary(m.JasnaRoot); err != nil {
 		return err
 	}
-	if m.Mode != "trial" && !isJasnaActivatedFast(m.JasnaRoot) {
-		return errors.New("当前设备尚未完成 Jasna 在线激活，未激活状态下禁止创建正式修复任务，仅允许创建试用测速 (trial)；请先在主界面完成在线激活")
+	if m.Mode != "trial" {
+		actOK, resolvedKeyID := isJasnaActivatedForKeyFast(m.JasnaRoot, m.KeyID)
+		if !actOK {
+			if strings.TrimSpace(m.KeyID) != "" {
+				return fmt.Errorf("指定的 Jasna Key (%s) 尚未在当前设备激活，请先完成在线激活或切换其他 Key", m.KeyID)
+			}
+			return errors.New("当前设备尚未完成 Jasna 在线激活，未激活状态下禁止创建正式修复任务，仅允许创建试用测速 (trial)；请先在主界面完成在线激活")
+		}
+		if strings.TrimSpace(m.KeyID) == "" && resolvedKeyID != "" {
+			m.KeyID = resolvedKeyID
+			st.KeyID = resolvedKeyID
+		}
+	}
+	if strings.TrimSpace(m.KeyID) != "" && strings.TrimSpace(st.KeyID) == "" {
+		st.KeyID = m.KeyID
+	}
+	if strings.TrimSpace(m.KeyName) != "" && strings.TrimSpace(st.KeyName) == "" {
+		st.KeyName = m.KeyName
 	}
 	if m.Mode == "trial" && (m.InputSource == "batch" || m.InputSource == "dir") {
 		return errors.New("试用测速模式 (trial) 仅支持单个视频，不支持多视频队列或目录批处理")
@@ -388,7 +438,7 @@ func cmdQueueStart(args []string) error {
 		}
 		runningCnt := activeJasnaCount("", jasnaRoot)
 		if runningCnt >= maxConc {
-			return fmt.Errorf("当前设备已有 %d 个运行中的 Jasna 任务，已达到最高并发上限 (%d)（单激活码最多支持 3 个在线并发）", runningCnt, maxConc)
+			return fmt.Errorf("当前设备已有 %d 个运行中的 Jasna 任务，已达到最高并发上限 (%d)（单 Key 最多支持 3 个在线并发，多卡节点绑定多个 Key 可突破上限）", runningCnt, maxConc)
 		}
 		if err := ensureTmux(); err != nil {
 			return err

@@ -18,17 +18,48 @@ func TestTaskLogStorePersistenceAndWindowsSafeNames(t *testing.T) {
 		rawSB.WriteString(fmt.Sprintf("\x1b[32mline-%d\x1b[0m\r", i))
 	}
 
-	cleaned, ok := store.SaveBoth("mt_12345678", "default::vm-alpha", "jasna_aabbccdd", rawSB.String())
+	// Pre-create a legacy session file for mt_12345678 and ensure Save stores only pool_mt_12345678 and removes the node_* duplicate.
+	if _, ok := store.SaveSessionTask("default::vm-alpha", "jasna_aabbccdd", "legacy duplicate"); !ok {
+		t.Fatalf("expected pre-existing SaveSessionTask to succeed")
+	}
+	cleaned, ok := store.Save("mt_12345678", "default::vm-alpha", "jasna_aabbccdd", rawSB.String())
 	if !ok || cleaned == "" {
-		t.Fatalf("expected SaveBoth to succeed, got ok=%v cleaned=%q", ok, cleaned)
+		t.Fatalf("expected Save to succeed, got ok=%v cleaned=%q", ok, cleaned)
 	}
 	if !store.HasManaged("mt_12345678") {
 		t.Fatalf("expected HasManaged true")
 	}
-	if !store.HasSessionTask("default::vm-alpha", "jasna_aabbccdd") {
-		t.Fatalf("expected HasSessionTask true for default::vm-alpha")
+	if store.HasSessionTask("default::vm-alpha", "jasna_aabbccdd") {
+		t.Fatalf("expected no duplicate node_* archive when managedTaskID is present")
 	}
-	// Canonical session key equivalence ("g4" == "default::g4")
+
+	// Test PromoteSessionToManaged moves node_* -> pool_* leaving only 1 file on disk.
+	if _, ok := store.SaveSessionTask("default::vm-beta", "jasna_55667788", "promote me"); !ok {
+		t.Fatalf("expected SaveSessionTask for promote test to succeed")
+	}
+	promoted, ok := store.PromoteSessionToManaged("mt_promoted1", "default::vm-beta", "jasna_55667788")
+	if !ok || promoted != "promote me" {
+		t.Fatalf("expected PromoteSessionToManaged to move log, got ok=%v val=%q", ok, promoted)
+	}
+	if !store.HasManaged("mt_promoted1") || store.HasSessionTask("default::vm-beta", "jasna_55667788") {
+		t.Fatalf("expected PromoteSessionToManaged to leave only pool_mt_promoted1")
+	}
+
+	// Test DeduplicateSessionForManaged deletes redundant node_* when both files exist.
+	if _, ok := store.SaveManaged("mt_dedup001", "canonical log"); !ok {
+		t.Fatalf("expected SaveManaged to succeed")
+	}
+	if _, ok := store.SaveSessionTask("default::vm-gamma", "jasna_99aabbcc", "redundant log"); !ok {
+		t.Fatalf("expected SaveSessionTask to succeed")
+	}
+	if !store.DeduplicateSessionForManaged("mt_dedup001", "default::vm-gamma", "jasna_99aabbcc") {
+		t.Fatalf("expected DeduplicateSessionForManaged to return true")
+	}
+	if !store.HasManaged("mt_dedup001") || store.HasSessionTask("default::vm-gamma", "jasna_99aabbcc") {
+		t.Fatalf("expected DeduplicateSessionForManaged to keep only pool_mt_dedup001")
+	}
+
+	// Canonical session key equivalence ("g4" == "default::g4") for standalone tasks
 	store.SaveSessionTask("g4", "jasna_11223344", "hello g4")
 	if !store.HasSessionTask("default::g4", "jasna_11223344") {
 		t.Fatalf("expected canonical session equivalence for g4 and default::g4")
@@ -55,8 +86,8 @@ func TestTaskLogStorePersistenceAndWindowsSafeNames(t *testing.T) {
 
 	// Reload from disk in a fresh store instance
 	reloaded := NewTaskLogStore(dir)
-	if !reloaded.HasManaged("mt_12345678") || !reloaded.HasSessionTask("default::vm-alpha", "jasna_aabbccdd") {
-		t.Fatalf("expected reloaded store to detect existing log files")
+	if !reloaded.HasManaged("mt_12345678") || reloaded.HasSessionTask("default::vm-alpha", "jasna_aabbccdd") {
+		t.Fatalf("expected reloaded store to see only managed log file for mt_12345678")
 	}
 
 	// Tail clamping & LogTailAll
@@ -64,15 +95,15 @@ func TestTaskLogStorePersistenceAndWindowsSafeNames(t *testing.T) {
 	if !ok200 || len(strings.Split(tail200, "\n")) != 200 {
 		t.Fatalf("expected 200 lines from LoadManaged(200), got ok=%v len=%d", ok200, len(strings.Split(tail200, "\n")))
 	}
-	allText, okAll := reloaded.LoadSessionTask("default::vm-alpha", "jasna_aabbccdd", LogTailAll)
+	allText, okAll := reloaded.LoadManaged("mt_12345678", LogTailAll)
 	if !okAll || len(strings.Split(allText, "\n")) != 300 {
-		t.Fatalf("expected 300 lines from LoadSessionTask(LogTailAll), got ok=%v len=%d", okAll, len(strings.Split(allText, "\n")))
+		t.Fatalf("expected 300 lines from LoadManaged(LogTailAll), got ok=%v len=%d", okAll, len(strings.Split(allText, "\n")))
 	}
 
 	// Delete removes from memory and disk
 	reloaded.DeleteManaged("mt_12345678")
-	reloaded.DeleteSessionTask("default::vm-alpha", "jasna_aabbccdd")
-	if reloaded.HasManaged("mt_12345678") || reloaded.HasSessionTask("default::vm-alpha", "jasna_aabbccdd") {
+	reloaded.DeleteSessionTask("default::g4", "jasna_11223344")
+	if reloaded.HasManaged("mt_12345678") || reloaded.HasSessionTask("default::g4", "jasna_11223344") {
 		t.Fatalf("expected deleted keys to report false")
 	}
 	if _, ok := reloaded.LoadManaged("mt_12345678", 200); ok {

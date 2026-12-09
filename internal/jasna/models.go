@@ -40,6 +40,8 @@ type EnvStatus struct {
 	JasnaInstalled             bool     `json:"jasna_installed"`
 	JasnaVersion               string   `json:"jasna_version,omitempty"`
 	Activated                  bool     `json:"activated"`
+	ActivatedKeyIDs            []string `json:"activated_key_ids,omitempty"`
+	LegacyActivated            bool     `json:"legacy_activated,omitempty"`
 	RcloneInstalled            bool     `json:"rclone_installed"`
 	RcloneConfigured           bool     `json:"rclone_configured"`
 	RcloneRemotes              []string `json:"rclone_remotes,omitempty"`
@@ -236,6 +238,8 @@ type TaskStatus struct {
 	DriveDest        string           `json:"drive_dest,omitempty"`
 	RemotePath       string           `json:"remote_path,omitempty"`
 	GPUIndex         string           `json:"gpu_index,omitempty"`
+	KeyID            string           `json:"key_id,omitempty"`
+	KeyName          string           `json:"key_name,omitempty"`
 	Stage            string           `json:"stage"` // waiting | queued | activating | scanning | encoding | denoising | processing | upscaling | exporting | uploading | succeeded | failed | cancelled
 	LastStage        string           `json:"last_stage,omitempty"`
 	Stages           []StageStep      `json:"stages,omitempty"`
@@ -424,6 +428,8 @@ type SubmitTaskRequest struct {
 	UploadSuffix        *string                 `json:"upload_suffix,omitempty"`
 	DriveDest           string                  `json:"drive_dest,omitempty"`
 	GPUIndex            string                  `json:"gpu_index,omitempty"`
+	KeyID               string                  `json:"key_id,omitempty"`
+	KeyName             string                  `json:"key_name,omitempty"`
 	CleanupStagedInput  *bool                   `json:"cleanup_staged_input,omitempty"`
 	ForceStart          bool                    `json:"force_start,omitempty"`
 }

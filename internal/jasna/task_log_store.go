@@ -153,17 +153,17 @@ func (s *TaskLogStore) HasSessionTask(session, remoteTaskID string) bool {
 
 // SaveManaged normalizes and persists rawLog under the managed task archive key.
 func (s *TaskLogStore) SaveManaged(managedTaskID, rawLog string) (string, bool) {
-	return s.SaveBoth(managedTaskID, "", "", rawLog)
+	return s.Save(managedTaskID, "", "", rawLog)
 }
 
 // SaveSessionTask normalizes and persists rawLog under the session/remote task archive key.
 func (s *TaskLogStore) SaveSessionTask(session, remoteTaskID, rawLog string) (string, bool) {
-	return s.SaveBoth("", session, remoteTaskID, rawLog)
+	return s.Save("", session, remoteTaskID, rawLog)
 }
 
-// SaveBoth normalizes rawLog once and persists it under whichever managed/session keys are non-empty.
-// Returns the normalized full log text and whether at least one target key was written.
-func (s *TaskLogStore) SaveBoth(managedTaskID, session, remoteTaskID, rawLog string) (string, bool) {
+// Save normalizes rawLog once and persists it under a single canonical key
+// (preferring managedTaskID over session/remoteTaskID) while removing any duplicate session log.
+func (s *TaskLogStore) Save(managedTaskID, session, remoteTaskID, rawLog string) (string, bool) {
 	if s == nil {
 		return "", false
 	}
@@ -171,30 +171,155 @@ func (s *TaskLogStore) SaveBoth(managedTaskID, session, remoteTaskID, rawLog str
 	if strings.TrimSpace(cleaned) == "" {
 		return "", false
 	}
-	var keys []string
-	if mk := managedTaskLogKey(managedTaskID); mk != "" {
-		keys = append(keys, mk)
-	}
-	if sk := sessionTaskLogKey(session, remoteTaskID); sk != "" {
-		keys = append(keys, sk)
-	}
-	if len(keys) == 0 {
+	mk := managedTaskLogKey(managedTaskID)
+	sk := sessionTaskLogKey(session, remoteTaskID)
+	var targetKey, staleKey string
+	switch {
+	case mk != "":
+		targetKey = mk
+		staleKey = sk
+	case sk != "":
+		targetKey = sk
+	default:
 		return "", false
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	saved := false
-	for _, key := range keys {
-		if s.writeKeyLocked(key, cleaned) {
-			saved = true
+	if !s.writeKeyLocked(targetKey, cleaned) {
+		return "", false
+	}
+	if staleKey != "" && staleKey != targetKey {
+		s.deleteKeyLocked(staleKey)
+	}
+	s.pruneIfNeededLocked()
+	return cleaned, true
+}
+
+// PromoteSessionToManaged moves an existing session/remote log archive to the managed task key
+// (or removes the session duplicate if the managed archive already exists) and returns its full contents.
+func (s *TaskLogStore) PromoteSessionToManaged(managedTaskID, session, remoteTaskID string) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	mk := managedTaskLogKey(managedTaskID)
+	sk := sessionTaskLogKey(session, remoteTaskID)
+	if mk == "" || sk == "" {
+		return "", false
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.dir == "" {
+		if val, ok := s.mem[mk]; ok {
+			s.present[mk] = true
+			s.deleteKeyLocked(sk)
+			return val, strings.TrimSpace(val) != ""
+		}
+		if val, ok := s.mem[sk]; ok {
+			if strings.TrimSpace(val) == "" {
+				s.deleteKeyLocked(sk)
+				return "", false
+			}
+			if s.mem == nil {
+				s.mem = make(map[string]string)
+			}
+			s.mem[mk] = val
+			s.present[mk] = true
+			s.deleteKeyLocked(sk)
+			return val, true
+		}
+		return "", false
+	}
+
+	dst := filepath.Join(s.dir, mk+".log")
+	src := filepath.Join(s.dir, sk+".log")
+	if s.present[mk] {
+		data, err := os.ReadFile(dst)
+		if err == nil {
+			s.deleteKeyLocked(sk)
+			return string(data), strings.TrimSpace(string(data)) != ""
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			delete(s.present, mk)
+		} else {
+			return "", false
 		}
 	}
-	if saved {
-		s.pruneIfNeededLocked()
+
+	data, err := os.ReadFile(src)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			delete(s.present, sk)
+		}
+		return "", false
 	}
-	return cleaned, saved
+	if strings.TrimSpace(string(data)) == "" {
+		s.deleteKeyLocked(sk)
+		return "", false
+	}
+	if err := os.Rename(src, dst); err == nil {
+		s.present[mk] = true
+		delete(s.present, sk)
+	} else {
+		if !s.writeKeyLocked(mk, string(data)) {
+			return "", false
+		}
+		s.deleteKeyLocked(sk)
+	}
+	return string(data), true
+}
+
+// DeduplicateSessionForManaged ensures at most one archive file (the managed key) exists
+// for a managed task paired with (session, remoteTaskID), renaming or deleting the session file.
+func (s *TaskLogStore) DeduplicateSessionForManaged(managedTaskID, session, remoteTaskID string) bool {
+	if s == nil {
+		return false
+	}
+	mk := managedTaskLogKey(managedTaskID)
+	sk := sessionTaskLogKey(session, remoteTaskID)
+	if mk == "" || sk == "" || mk == sk {
+		return false
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.present[mk] && s.present[sk] {
+		s.deleteKeyLocked(sk)
+		return true
+	}
+	if !s.present[mk] && s.present[sk] {
+		if s.dir == "" {
+			val, ok := s.mem[sk]
+			if !ok {
+				delete(s.present, sk)
+				return false
+			}
+			if s.mem == nil {
+				s.mem = make(map[string]string)
+			}
+			s.mem[mk] = val
+			s.present[mk] = true
+			s.deleteKeyLocked(sk)
+			return true
+		}
+		src := filepath.Join(s.dir, sk+".log")
+		dst := filepath.Join(s.dir, mk+".log")
+		if err := os.Rename(src, dst); err == nil {
+			s.present[mk] = true
+			delete(s.present, sk)
+			return true
+		}
+		if _, statErr := os.Stat(dst); statErr == nil {
+			s.present[mk] = true
+			s.deleteKeyLocked(sk)
+			return true
+		}
+	}
+	return false
 }
 
 func (s *TaskLogStore) writeKeyLocked(key, cleaned string) bool {

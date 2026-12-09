@@ -73,6 +73,7 @@ type DispatchPolicy struct {
 	Mode              DispatchMode `json:"mode"` // auto | pool | pinned
 	TargetNode        string       `json:"target_node,omitempty"`
 	TargetGPU         string       `json:"target_gpu,omitempty"`
+	TargetKeyID       string       `json:"target_key_id,omitempty"`
 	CandidateNodes    []string     `json:"candidate_nodes,omitempty"`
 	AllowAutoReassign bool         `json:"allow_auto_reassign"`
 	MaxRetries        int          `json:"max_retries"`
@@ -85,6 +86,8 @@ type TaskAttempt struct {
 	NodeName     string `json:"node_name,omitempty"`
 	Provider     string `json:"provider,omitempty"`
 	GPUIndex     string `json:"gpu_index,omitempty"`
+	KeyID        string `json:"key_id,omitempty"`
+	KeyName      string `json:"key_name,omitempty"`
 	RemoteTaskID string `json:"remote_task_id,omitempty"`
 	StartedAt    string `json:"started_at"`
 	FinishedAt   string `json:"finished_at,omitempty"`
@@ -115,6 +118,8 @@ type ManagedTask struct {
 	AssignedNodeName string           `json:"assigned_node_name,omitempty"`
 	AssignedProvider string           `json:"assigned_provider,omitempty"`
 	AssignedGPU      string           `json:"assigned_gpu,omitempty"`
+	AssignedKeyID    string           `json:"assigned_key_id,omitempty"`
+	AssignedKeyName  string           `json:"assigned_key_name,omitempty"`
 	RemoteTaskID     string           `json:"remote_task_id,omitempty"`
 	Stage            string           `json:"stage,omitempty"`
 	LastStage        string           `json:"last_stage,omitempty"`
@@ -170,6 +175,10 @@ type NodeScheduleCandidate struct {
 	JasnaInstalled    bool        `json:"jasna_installed"`
 	JasnaVersion      string      `json:"jasna_version,omitempty"`
 	Activated         bool        `json:"activated"`
+	ActivatedKeyIDs   []string    `json:"activated_key_ids,omitempty"`
+	ActivatedKeyNames []string    `json:"activated_key_names,omitempty"`
+	LegacyActivated   bool        `json:"legacy_activated,omitempty"`
+	KeyBlockedReason  string      `json:"key_blocked_reason,omitempty"`
 	WorkerVersion     string      `json:"worker_version,omitempty"`
 	SupportsStaging    bool        `json:"supports_staging"`
 	DeployBusy         bool        `json:"deploy_busy"`

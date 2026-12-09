@@ -338,6 +338,35 @@ func (s *TaskStore) UpdateTasksUploadConfig(session string, taskIDs []string, au
 	}
 }
 
+type taskPoolLink struct {
+	PoolTaskID string
+	Session    string
+	TaskID     string
+}
+
+// PoolTaskLinks returns all persisted session task records that carry a PoolTaskID link.
+func (s *TaskStore) PoolTaskLinks() []taskPoolLink {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []taskPoolLink
+	for _, t := range s.tasks {
+		pid := strings.TrimSpace(t.PoolTaskID)
+		sess := strings.TrimSpace(t.Session)
+		tid := strings.TrimSpace(t.ID)
+		if pid != "" && sess != "" && tid != "" {
+			out = append(out, taskPoolLink{
+				PoolTaskID: pid,
+				Session:    sess,
+				TaskID:     tid,
+			})
+		}
+	}
+	return out
+}
+
 // Delete removes a single task record from persisted local history for a session.
 func (s *TaskStore) Delete(session, taskID string) bool {
 	if session == "" || taskID == "" {

@@ -83,6 +83,10 @@ func countHeldProcessSlots(_ string) int {
 	return 0
 }
 
+func isKeySlotLockHeld(_, _ string) bool {
+	return false
+}
+
 func isInstallLockHeld(_ string) bool {
 	return false
 }

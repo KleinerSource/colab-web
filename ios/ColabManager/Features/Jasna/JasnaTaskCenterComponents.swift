@@ -1467,7 +1467,7 @@ struct QueuedManagedTaskCard: View {
                             }
                             Divider()
                             ForEach(readyNodes) { node in
-                                let hardLimit = min(3, max(1, node.maxConcurrent))
+                                let hardLimit = max(1, node.maxConcurrent)
                                 let isFull = node.activeSlots >= hardLimit
                                 let statusText = isFull
                                     ? "已满 \(node.activeSlots)/\(hardLimit)"

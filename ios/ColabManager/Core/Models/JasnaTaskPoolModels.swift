@@ -252,6 +252,7 @@ struct DispatchPolicy: Codable, Equatable, Hashable {
     var mode: String
     var targetNode: String
     var targetGPU: String
+    var targetKeyId: String
     var candidateNodes: [String]
     var allowAutoReassign: Bool
     var maxRetries: Int
@@ -260,6 +261,7 @@ struct DispatchPolicy: Codable, Equatable, Hashable {
         case mode
         case targetNode = "target_node"
         case targetGPU = "target_gpu"
+        case targetKeyId = "target_key_id"
         case candidateNodes = "candidate_nodes"
         case allowAutoReassign = "allow_auto_reassign"
         case maxRetries = "max_retries"
@@ -271,11 +273,13 @@ struct DispatchPolicy: Codable, Equatable, Hashable {
         targetGPU: String = "",
         candidateNodes: [String] = [],
         allowAutoReassign: Bool = true,
-        maxRetries: Int = 2
+        maxRetries: Int = 2,
+        targetKeyId: String = ""
     ) {
         self.mode = mode
         self.targetNode = targetNode
         self.targetGPU = targetGPU
+        self.targetKeyId = targetKeyId
         self.candidateNodes = candidateNodes
         self.allowAutoReassign = allowAutoReassign
         self.maxRetries = maxRetries
@@ -286,6 +290,7 @@ struct DispatchPolicy: Codable, Equatable, Hashable {
         mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "auto"
         targetNode = try c.decodeIfPresent(String.self, forKey: .targetNode) ?? ""
         targetGPU = try c.decodeIfPresent(String.self, forKey: .targetGPU) ?? ""
+        targetKeyId = try c.decodeIfPresent(String.self, forKey: .targetKeyId) ?? ""
         candidateNodes = try c.decodeIfPresent([String].self, forKey: .candidateNodes) ?? []
         allowAutoReassign = try c.decodeIfPresent(Bool.self, forKey: .allowAutoReassign) ?? true
         maxRetries = try c.decodeIfPresent(Int.self, forKey: .maxRetries) ?? 2
@@ -299,6 +304,8 @@ struct TaskAttempt: Codable, Equatable, Hashable, Identifiable {
     let nodeName: String
     let provider: String
     let gpuIndex: String
+    let assignedKeyId: String
+    let assignedKeyName: String
     let remoteTaskId: String
     let startedAt: String
     let finishedAt: String?
@@ -312,6 +319,8 @@ struct TaskAttempt: Codable, Equatable, Hashable, Identifiable {
         case nodeName = "node_name"
         case provider
         case gpuIndex = "gpu_index"
+        case assignedKeyId = "assigned_key_id"
+        case assignedKeyName = "assigned_key_name"
         case remoteTaskId = "remote_task_id"
         case startedAt = "started_at"
         case finishedAt = "finished_at"
@@ -327,6 +336,8 @@ struct TaskAttempt: Codable, Equatable, Hashable, Identifiable {
         nodeName = try c.decodeIfPresent(String.self, forKey: .nodeName) ?? nodeKey
         provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? ""
         gpuIndex = try c.decodeIfPresent(String.self, forKey: .gpuIndex) ?? ""
+        assignedKeyId = try c.decodeIfPresent(String.self, forKey: .assignedKeyId) ?? ""
+        assignedKeyName = try c.decodeIfPresent(String.self, forKey: .assignedKeyName) ?? ""
         remoteTaskId = try c.decodeIfPresent(String.self, forKey: .remoteTaskId) ?? ""
         startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt) ?? ""
         finishedAt = try c.decodeIfPresent(String.self, forKey: .finishedAt)
@@ -357,6 +368,8 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
     let assignedNodeName: String
     let assignedProvider: String
     let assignedGPU: String
+    let assignedKeyId: String
+    let assignedKeyName: String
     let remoteTaskId: String
     let stage: String
     let lastStage: String?
@@ -414,6 +427,8 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         case assignedNodeName = "assigned_node_name"
         case assignedProvider = "assigned_provider"
         case assignedGPU = "assigned_gpu"
+        case assignedKeyId = "assigned_key_id"
+        case assignedKeyName = "assigned_key_name"
         case remoteTaskId = "remote_task_id"
         case stage
         case lastStage = "last_stage"
@@ -474,6 +489,8 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         assignedNodeName = try c.decodeIfPresent(String.self, forKey: .assignedNodeName) ?? assignedNode
         assignedProvider = try c.decodeIfPresent(String.self, forKey: .assignedProvider) ?? ""
         assignedGPU = try c.decodeIfPresent(String.self, forKey: .assignedGPU) ?? ""
+        assignedKeyId = try c.decodeIfPresent(String.self, forKey: .assignedKeyId) ?? ""
+        assignedKeyName = try c.decodeIfPresent(String.self, forKey: .assignedKeyName) ?? ""
         remoteTaskId = try c.decodeIfPresent(String.self, forKey: .remoteTaskId) ?? ""
         stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? ""
         lastStage = try c.decodeIfPresent(String.self, forKey: .lastStage)
@@ -616,6 +633,10 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
     let jasnaInstalled: Bool
     let jasnaVersion: String?
     let activated: Bool
+    let activatedKeyIds: [String]
+    let activatedKeyNames: [String]
+    let legacyActivated: Bool
+    let keyBlockedReason: String?
     let workerVersion: String?
     let supportsStaging: Bool
     let deployBusy: Bool
@@ -674,6 +695,10 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         case jasnaInstalled = "jasna_installed"
         case jasnaVersion = "jasna_version"
         case activated
+        case activatedKeyIds = "activated_key_ids"
+        case activatedKeyNames = "activated_key_names"
+        case legacyActivated = "legacy_activated"
+        case keyBlockedReason = "key_blocked_reason"
         case workerVersion = "worker_version"
         case supportsStaging = "supports_staging"
         case deployBusy = "deploy_busy"
@@ -734,6 +759,10 @@ struct NodeScheduleCandidate: Codable, Identifiable, Equatable, Hashable {
         jasnaInstalled = try c.decodeIfPresent(Bool.self, forKey: .jasnaInstalled) ?? false
         jasnaVersion = try c.decodeIfPresent(String.self, forKey: .jasnaVersion)
         activated = try c.decodeIfPresent(Bool.self, forKey: .activated) ?? false
+        activatedKeyIds = try c.decodeIfPresent([String].self, forKey: .activatedKeyIds) ?? []
+        activatedKeyNames = try c.decodeIfPresent([String].self, forKey: .activatedKeyNames) ?? []
+        legacyActivated = try c.decodeIfPresent(Bool.self, forKey: .legacyActivated) ?? false
+        keyBlockedReason = try c.decodeIfPresent(String.self, forKey: .keyBlockedReason)
         workerVersion = try c.decodeIfPresent(String.self, forKey: .workerVersion)
         supportsStaging = try c.decodeIfPresent(Bool.self, forKey: .supportsStaging) ?? false
         deployBusy = try c.decodeIfPresent(Bool.self, forKey: .deployBusy) ?? false
@@ -1179,6 +1208,8 @@ struct BatchDeployNodesRequest: Encodable {
     let autoUpgradeWorker: Bool?
     let syncRcloneConfig: Bool
     let rcloneConfig: String?
+    let autoActivate: Bool?
+    let preferredKeyIds: [String]?
 
     enum CodingKeys: String, CodingKey {
         case nodes
@@ -1195,6 +1226,44 @@ struct BatchDeployNodesRequest: Encodable {
         case autoUpgradeWorker = "auto_upgrade_worker"
         case syncRcloneConfig = "sync_rclone_config"
         case rcloneConfig = "rclone_config"
+        case autoActivate = "auto_activate"
+        case preferredKeyIds = "preferred_key_ids"
+    }
+
+    init(
+        nodes: [String],
+        update: Bool,
+        applyConfig: Bool,
+        workDir: String?,
+        jasnaRoot: String?,
+        downloadDir: String?,
+        outputDir: String?,
+        uploadMode: String?,
+        localCopyDir: String?,
+        releaseVersion: String?,
+        maxConcurrent: Int?,
+        autoUpgradeWorker: Bool?,
+        syncRcloneConfig: Bool,
+        rcloneConfig: String?,
+        autoActivate: Bool? = nil,
+        preferredKeyIds: [String]? = nil
+    ) {
+        self.nodes = nodes
+        self.update = update
+        self.applyConfig = applyConfig
+        self.workDir = workDir
+        self.jasnaRoot = jasnaRoot
+        self.downloadDir = downloadDir
+        self.outputDir = outputDir
+        self.uploadMode = uploadMode
+        self.localCopyDir = localCopyDir
+        self.releaseVersion = releaseVersion
+        self.maxConcurrent = maxConcurrent
+        self.autoUpgradeWorker = autoUpgradeWorker
+        self.syncRcloneConfig = syncRcloneConfig
+        self.rcloneConfig = rcloneConfig
+        self.autoActivate = autoActivate
+        self.preferredKeyIds = preferredKeyIds
     }
 }
 
@@ -1234,9 +1303,11 @@ struct BatchDeployNodesResponse: Codable {
     let failed: Int
     let queued: Bool
     let results: [BatchDeployNodeResult]
+    let keyAllocationPlan: [JasnaKeyAllocationPlanItem]
 
     enum CodingKeys: String, CodingKey {
         case total, started, succeeded, failed, queued, results
+        case keyAllocationPlan = "key_allocation_plan"
     }
 
     init(from decoder: Decoder) throws {
@@ -1247,6 +1318,7 @@ struct BatchDeployNodesResponse: Codable {
         failed = try c.decodeIfPresent(Int.self, forKey: .failed) ?? 0
         queued = try c.decodeIfPresent(Bool.self, forKey: .queued) ?? false
         results = try c.decodeIfPresent([BatchDeployNodeResult].self, forKey: .results) ?? []
+        keyAllocationPlan = try c.decodeIfPresent([JasnaKeyAllocationPlanItem].self, forKey: .keyAllocationPlan) ?? []
     }
 }
 

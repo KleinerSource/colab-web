@@ -4,8 +4,12 @@ import type {
   ActivityLogEntry,
   ActivityLogsResponse,
   AppConfig,
+  BatchActivateJasnaKeysRequest,
+  BatchActivateJasnaKeysResponse,
+  BatchCreateJasnaKeysResponse,
   BatchDeployRequest,
   BatchDeployResponse,
+  CreateJasnaKeyInput,
   DetectedChat,
   DeviceTelemetry,
   DispatchPolicy,
@@ -18,14 +22,19 @@ import type {
   HealthInfo,
   HistoryEvent,
   HistorySessionSummary,
+  JasnaActivateRequest,
+  JasnaActivateResponse,
   JasnaConfig,
   JasnaConfigResponse,
   JasnaDeployStatus,
+  JasnaKeyStatus,
+  JasnaKeysSnapshot,
   JasnaOverview,
   JasnaStreamMode,
   JasnaWorkerUpgradeResult,
   JasnaTaskLogs,
   JasnaTaskStatus,
+  UpdateJasnaKeyInput,
   Job,
   JobDetail,
   LocalNodeConfig,
@@ -765,12 +774,53 @@ export const api = {
       `/api/sessions/${encodeURIComponent(session)}/jasna/upgrade-worker`,
       { method: 'POST' }
     ),
-  jasnaActivate: (session: string, licenseCode?: string) =>
-    request<{ ok: boolean; output: string }>(`/api/sessions/${encodeURIComponent(session)}/jasna/activate`, {
+  jasnaActivate: (session: string, payload?: string | JasnaActivateRequest) => {
+    const body: JasnaActivateRequest =
+      typeof payload === 'string'
+        ? payload
+          ? { license_code: payload }
+          : {}
+        : payload || {};
+    return request<JasnaActivateResponse>(`/api/sessions/${encodeURIComponent(session)}/jasna/activate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(licenseCode ? { license_code: licenseCode } : {}),
+      body: JSON.stringify(body),
+    });
+  },
+  listJasnaKeys: () => request<JasnaKeysSnapshot>('/api/jasna/keys'),
+  createJasnaKey: (payload: CreateJasnaKeyInput) =>
+    request<{ key?: JasnaKeyStatus; snapshot: JasnaKeysSnapshot }>('/api/jasna/keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     }),
+  batchCreateJasnaKeys: (items: CreateJasnaKeyInput[]) =>
+    request<BatchCreateJasnaKeysResponse>('/api/jasna/keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items }),
+    }),
+  updateJasnaKey: (id: string, payload: UpdateJasnaKeyInput) =>
+    request<{ key?: JasnaKeyStatus; snapshot: JasnaKeysSnapshot }>(`/api/jasna/keys/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteJasnaKey: (id: string) =>
+    request<{ ok: boolean; snapshot: JasnaKeysSnapshot }>(`/api/jasna/keys/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  batchActivateJasnaKeys: (payload: BatchActivateJasnaKeysRequest) =>
+    request<BatchActivateJasnaKeysResponse>('/api/jasna/keys/batch-activate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deactivateNodeJasnaKey: (session: string, keyId: string) =>
+    request<{ ok: boolean; snapshot: JasnaKeysSnapshot }>(
+      `/api/sessions/${encodeURIComponent(session)}/jasna/keys/${encodeURIComponent(keyId)}`,
+      { method: 'DELETE' }
+    ),
   jasnaTestUpload: (
     session: string,
     payload?: {
@@ -1464,6 +1514,7 @@ export function subscribeGlobalEvents(handlers: {
   onLogsCleared?: (payload: { latest_seq?: number; last_read_seq?: number; read_seqs?: number[] }) => void;
   onLogsRead?: (payload: { last_read_seq: number; latest_seq?: number; read_seqs?: number[] }) => void;
   onTaskPool?: (snapshot: TaskPoolSnapshot) => void;
+  onJasnaKeys?: (snapshot: JasnaKeysSnapshot) => void;
   onStateChange?: (connected: boolean) => void;
 }): () => void {
   let closed = false;
@@ -1598,6 +1649,17 @@ export function subscribeGlobalEvents(handlers: {
         const parsed = JSON.parse((ev as MessageEvent).data) as TaskPoolSnapshot;
         if (parsed && Array.isArray(parsed.tasks)) {
           handlers.onTaskPool?.(parsed);
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('jasna_keys', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as JasnaKeysSnapshot;
+        if (parsed && Array.isArray(parsed.keys)) {
+          handlers.onJasnaKeys?.(parsed);
         }
       } catch {
         // ignore

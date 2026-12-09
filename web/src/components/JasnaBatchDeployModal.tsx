@@ -10,6 +10,7 @@ import {
 import { api } from '../api/client';
 import type {
   JasnaConfig,
+  JasnaKeysSnapshot,
   NodeScheduleCandidate,
 } from '../types';
 import { useToast } from './Toast';
@@ -19,6 +20,7 @@ import { HelpTooltip } from './ui/HelpTooltip';
 
 interface JasnaBatchDeployModalProps {
   nodes: NodeScheduleCandidate[];
+  jasnaKeys?: JasnaKeysSnapshot | null;
   initialConfig?: JasnaConfig | null;
   onClose: () => void;
   onDeployed?: () => void;
@@ -45,6 +47,7 @@ function normalizeDefaultSubdirInput(
 
 export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
   nodes,
+  jasnaKeys,
   initialConfig,
   onClose,
   onDeployed,
@@ -89,8 +92,9 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
   );
   const [releaseVersion, setReleaseVersion] = useState(initialConfig?.release_version || '');
   const [maxConcurrent, setMaxConcurrent] = useState<number>(
-    Math.max(1, Math.min(3, initialConfig?.max_concurrent || 3))
+    Math.max(1, Math.min(24, initialConfig?.max_concurrent || 3))
   );
+  const [autoActivate, setAutoActivate] = useState(false);
 
   const [syncRcloneConfig, setSyncRcloneConfig] = useState(false);
   const [rcloneConfig, setRcloneConfig] = useState('');
@@ -130,7 +134,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
           )
         );
         setReleaseVersion(c.release_version || '');
-        setMaxConcurrent(Math.max(1, Math.min(3, c.max_concurrent || 3)));
+        setMaxConcurrent(Math.max(1, Math.min(24, c.max_concurrent || 3)));
         setAutoUpgradeWorker(c.auto_upgrade_worker ?? true);
       })
       .catch(() => {
@@ -150,6 +154,12 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
   const [savingDefaults, setSavingDefaults] = useState(false);
 
   const selectedSet = useMemo(() => new Set(selectedNodes), [selectedNodes]);
+
+  const unactivatedSelectedNodes = useMemo(
+    () => nodes.filter((n) => selectedSet.has(n.node_key) && !n.activated),
+    [nodes, selectedSet]
+  );
+  const freeKeyDeviceSlots = jasnaKeys?.summary.free_device_slots ?? 0;
 
   const toggleNode = (key: string) => {
     setSelectedNodes((prev) =>
@@ -289,6 +299,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         weight_download_method: downloadWeights ? weightDownloadMethod : undefined,
         sync_rclone_config: effectiveSyncRclone,
         rclone_config: effectiveSyncRclone ? rcloneConfig.trim() : undefined,
+        auto_activate: autoActivate,
       });
       if (res.queued) {
         pushToast({
@@ -402,14 +413,14 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
           />
         </div>
         <div>
-          <label className="block font-semibold mb-1">手动并行上限 (1-3)</label>
+          <label className="block font-semibold mb-1">手动并行上限 (1-24)</label>
           <input
             type="number"
             min={1}
-            max={3}
+            max={24}
             value={maxConcurrent}
             onChange={(e) =>
-              setMaxConcurrent(Math.max(1, Math.min(3, Number(e.target.value) || 3)))
+              setMaxConcurrent(Math.max(1, Math.min(24, Number(e.target.value) || 3)))
             }
             className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono"
           />
@@ -710,6 +721,34 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
               />
               <span>对已部署 Jasna 的所选节点同步检查升级 (<code className="font-mono">update</code>)</span>
             </label>
+          </div>
+
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-1.5">
+            <label className="flex items-center justify-between gap-2 text-slate-800 dark:text-slate-200 font-semibold cursor-pointer">
+              <span className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={autoActivate}
+                  onChange={(e) => setAutoActivate(e.target.checked)}
+                  className="accent-amber-500"
+                />
+                部署完成后从 Key 管理器自动分配并激活未激活节点
+              </span>
+              {jasnaKeys && (
+                <span className="text-[11px] font-mono text-amber-600 dark:text-amber-300 shrink-0">
+                  剩余设备配额 {freeKeyDeviceSlots} · 待激活 {unactivatedSelectedNodes.length} 台
+                </span>
+              )}
+            </label>
+            {autoActivate && (
+              <p className="pl-5 text-[11px] text-slate-600 dark:text-slate-400">
+                {unactivatedSelectedNodes.length === 0
+                  ? '所选节点均已激活，将自动跳过重复激活。'
+                  : freeKeyDeviceSlots >= unactivatedSelectedNodes.length
+                  ? `配额充足：将为 ${unactivatedSelectedNodes.length} 台未激活节点自动均衡分配 Key 并在运行时就绪后自动在线激活。`
+                  : `配额预警：可用 Key 剩余设备槽位仅 ${freeKeyDeviceSlots} 个，少于待激活节点数（${unactivatedSelectedNodes.length} 台），超出部分将跳过激活，请先在 Key 管理器补充新 Key。`}
+              </p>
+            )}
           </div>
       </form>
     </Modal>

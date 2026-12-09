@@ -53,6 +53,7 @@ enum GlobalStreamEvent {
     case usage(UsageInfo)
     case accounts(AccountsListResponse)
     case taskPool(TaskPoolSnapshot)
+    case jasnaKeys(JasnaKeysSnapshot)
     case logsSnapshot(ActivityLogsResponse)
     case logEntry(ActivityLogEntry)
     case logsCleared(latestSeq: Int64?, lastReadSeq: Int64?, readSeqs: [Int64]?)
@@ -309,6 +310,10 @@ enum SSEClient {
         case "task_pool":
             if let snap = try? decoder.decode(TaskPoolSnapshot.self, from: data) {
                 return .taskPool(snap)
+            }
+        case "jasna_keys":
+            if let snap = try? decoder.decode(JasnaKeysSnapshot.self, from: data) {
+                return .jasnaKeys(snap)
             }
         case "logs_snapshot":
             if let snap = try? decoder.decode(ActivityLogsResponse.self, from: data) {

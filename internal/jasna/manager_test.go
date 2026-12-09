@@ -572,7 +572,7 @@ func TestManagerRejectsMissingSessionAndSanitizesSecrets(t *testing.T) {
 }
 
 func TestEffectiveMaxConcurrent(t *testing.T) {
-	for in, want := range map[int]int{0: 3, 1: 1, 2: 2, 3: 3, 4: 3, 16: 3} {
+	for in, want := range map[int]int{0: 3, 1: 1, 2: 2, 3: 3, 4: 4, 16: 16, 24: 24, 30: 24} {
 		if got := effectiveMaxConcurrent(config.JasnaConfig{MaxConcurrent: in}); got != want {
 			t.Fatalf("effectiveMaxConcurrent(%d) = %d, want %d", in, got, want)
 		}

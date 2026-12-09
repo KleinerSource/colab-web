@@ -49,6 +49,8 @@ type EnvStatus struct {
 	JasnaInstalled             bool     `json:"jasna_installed"`
 	JasnaVersion               string   `json:"jasna_version,omitempty"`
 	Activated                  bool     `json:"activated"`
+	ActivatedKeyIDs            []string `json:"activated_key_ids,omitempty"`
+	LegacyActivated            bool     `json:"legacy_activated,omitempty"`
 	RcloneInstalled            bool     `json:"rclone_installed"`
 	RcloneConfigured           bool     `json:"rclone_configured"`
 	RcloneRemotes              []string `json:"rclone_remotes,omitempty"`
@@ -159,10 +161,12 @@ type TmuxSessionInfo struct {
 }
 
 type envProbeCache struct {
-	FP           json.RawMessage `json:"fp"`
-	TS           float64         `json:"ts"`
-	JasnaVersion string          `json:"jasna_version"`
-	Activated    bool            `json:"activated"`
+	FP              json.RawMessage `json:"fp"`
+	TS              float64         `json:"ts"`
+	JasnaVersion    string          `json:"jasna_version"`
+	Activated       bool            `json:"activated"`
+	ActivatedKeyIDs []string        `json:"activated_key_ids,omitempty"`
+	LegacyActivated bool            `json:"legacy_activated,omitempty"`
 }
 
 func fpRawMatches(raw json.RawMessage, want string) bool {
@@ -190,12 +194,14 @@ type watchState struct {
 	logClues     map[string]*logTailState
 	resumeCache  map[string]bool
 
-	envProbeMu       sync.Mutex
-	envProbeInflight bool
-	lastJasnaVersion string
-	lastActivated    bool
-	lastConfigFP     string
-	hasLastEnv       bool
+	envProbeMu          sync.Mutex
+	envProbeInflight    bool
+	lastJasnaVersion    string
+	lastActivated       bool
+	lastLegacyActivated bool
+	lastActivatedKeyIDs []string
+	lastConfigFP        string
+	hasLastEnv          bool
 
 	staticFetchedAt time.Time
 	osInfo          osReleaseInfo
@@ -559,21 +565,30 @@ func buildSmartTailCached(logPath, tmuxName string, state *watchState) string {
 }
 
 func computeConfigOnlineFingerprint(jasnaRoot string) string {
-	cfgDir := resolveJasnaOnlineConfigDir(jasnaRoot)
 	var items []string
-	if dirExists(cfgDir) {
-		_ = filepath.WalkDir(cfgDir, func(p string, d os.DirEntry, err error) error {
+	walkCfgDir := func(prefix, dir string) {
+		if dir == "" || !dirExists(dir) {
+			return
+		}
+		_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return nil
 			}
-			rel, _ := filepath.Rel(cfgDir, p)
+			rel, _ := filepath.Rel(dir, p)
+			if strings.HasPrefix(filepath.Base(rel), ".tmp_") {
+				return nil
+			}
 			if info, stErr := d.Info(); stErr == nil {
-				items = append(items, fmt.Sprintf("%s:%d:%d", filepath.ToSlash(rel), info.Size(), info.ModTime().Unix()))
+				items = append(items, fmt.Sprintf("%s%s:%d:%d", prefix, filepath.ToSlash(rel), info.Size(), info.ModTime().Unix()))
 			}
 			return nil
 		})
-		sort.Strings(items)
 	}
+	walkCfgDir("", resolveJasnaOnlineConfigDir(jasnaRoot))
+	if keysBase := canonicalJasnaKeysBaseDir(); keysBase != "" {
+		walkCfgDir("keys/", keysBase)
+	}
+	sort.Strings(items)
 	return strings.Join(items, ";")
 }
 
@@ -618,30 +633,41 @@ func extractVersionFromCurrentLink(jasnaRoot string) string {
 }
 
 func seedEnvProbeCache(jasnaRoot, jasnaVersion string, activated bool) {
+	seedEnvProbeCacheFull(jasnaRoot, jasnaVersion, activated, activated, nil)
+}
+
+func seedEnvProbeCacheFull(jasnaRoot, jasnaVersion string, activated, legacyActivated bool, keyIDs []string) {
 	ver := strings.TrimLeft(strings.TrimSpace(jasnaVersion), "vV")
 	if ver == "" {
 		return
 	}
+	var copiedIDs []string
+	if len(keyIDs) > 0 {
+		copiedIDs = append([]string(nil), keyIDs...)
+		sort.Strings(copiedIDs)
+	}
 	fp := computeEnvFingerprint(jasnaRoot)
 	fpJSON, _ := json.Marshal(fp)
 	_ = saveJSONAtomic(envProbeCachePath(), envProbeCache{
-		FP:           fpJSON,
-		TS:           float64(time.Now().UnixNano()) / 1e9,
-		JasnaVersion: ver,
-		Activated:    activated,
+		FP:              fpJSON,
+		TS:              float64(time.Now().UnixNano()) / 1e9,
+		JasnaVersion:    ver,
+		Activated:       activated || legacyActivated || len(copiedIDs) > 0,
+		LegacyActivated: legacyActivated,
+		ActivatedKeyIDs: copiedIDs,
 	})
 }
 
-func (s *watchState) snapshotLastEnv() (ver string, act bool, cfgFP string, ok bool) {
+func (s *watchState) snapshotLastEnv() (ver string, act bool, legacyAct bool, keyIDs []string, cfgFP string, ok bool) {
 	if s == nil {
-		return "", false, "", false
+		return "", false, false, nil, "", false
 	}
 	s.envProbeMu.Lock()
 	defer s.envProbeMu.Unlock()
-	return s.lastJasnaVersion, s.lastActivated, s.lastConfigFP, s.hasLastEnv
+	return s.lastJasnaVersion, s.lastActivated, s.lastLegacyActivated, append([]string(nil), s.lastActivatedKeyIDs...), s.lastConfigFP, s.hasLastEnv
 }
 
-func (s *watchState) updateLastEnv(ver string, act bool, cfgFP string) {
+func (s *watchState) updateLastEnv(ver string, act, legacyAct bool, keyIDs []string, cfgFP string) {
 	if s == nil {
 		return
 	}
@@ -650,22 +676,28 @@ func (s *watchState) updateLastEnv(ver string, act bool, cfgFP string) {
 		s.lastJasnaVersion = ver
 	}
 	s.lastActivated = act
+	s.lastLegacyActivated = legacyAct
+	s.lastActivatedKeyIDs = append([]string(nil), keyIDs...)
 	s.lastConfigFP = cfgFP
 	s.hasLastEnv = true
 	s.envProbeMu.Unlock()
 }
 
-func probeJasnaEnvLive(jasnaRoot, fp, knownVer string, fallbackAct bool) (verStr string, actVal bool, probeOK bool) {
+func probeJasnaEnvLive(jasnaRoot, fp, knownVer string, fallbackAct, fallbackLegacy bool, fallbackKeys []string) (verStr string, actVal bool, legacyVal bool, keyIDs []string, probeOK bool) {
 	verStr = strings.TrimSpace(knownVer)
 	if verStr == "" {
 		verStr = extractVersionFromCurrentLink(jasnaRoot)
 	}
 	actVal = fallbackAct
+	legacyVal = fallbackLegacy
+	keyIDs = append([]string(nil), fallbackKeys...)
 
 	var (
 		wg         sync.WaitGroup
 		probedVer  string
 		probedAct  bool
+		probedLeg  bool
+		probedKeys []string
 		actProbeOK bool
 	)
 
@@ -685,13 +717,54 @@ func probeJasnaEnvLive(jasnaRoot, fp, knownVer string, fallbackAct bool) (verStr
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ctx2, c2 := context.WithTimeout(context.Background(), 25*time.Second)
-		defer c2()
-		actOut, actErrOut, aErr := runJasnaBinarySplit(ctx2, jasnaRoot, "", true, "--activation-status")
-		actProbeOK = ctx2.Err() == nil
-		if actProbeOK {
-			probedAct = isJasnaActivationPositive(actOut, actErrOut, aErr)
+		managedIDs := listLocalJasnaKeyIDs(jasnaRoot)
+		legacyDir := resolveJasnaOnlineConfigDir(jasnaRoot)
+		checkLegacy := len(managedIDs) == 0 || dirHasRegularFiles(legacyDir)
+
+		var (
+			pMu    sync.Mutex
+			pWg    sync.WaitGroup
+			anyCtx bool
+		)
+		if checkLegacy {
+			pWg.Add(1)
+			go func() {
+				defer pWg.Done()
+				ctx2, c2 := context.WithTimeout(context.Background(), 25*time.Second)
+				defer c2()
+				actOut, actErrOut, aErr := runJasnaBinarySplitWithKey(ctx2, jasnaRoot, "", "", true, "--activation-status")
+				if ctx2.Err() == nil {
+					pMu.Lock()
+					anyCtx = true
+					if isJasnaActivationPositive(actOut, actErrOut, aErr) {
+						probedLeg = true
+					}
+					pMu.Unlock()
+				}
+			}()
 		}
+		for _, kid := range managedIDs {
+			kid := kid
+			pWg.Add(1)
+			go func() {
+				defer pWg.Done()
+				ctx2, c2 := context.WithTimeout(context.Background(), 25*time.Second)
+				defer c2()
+				actOut, actErrOut, aErr := runJasnaBinarySplitWithKey(ctx2, jasnaRoot, kid, "", true, "--activation-status")
+				if ctx2.Err() == nil {
+					pMu.Lock()
+					anyCtx = true
+					if isJasnaActivationPositive(actOut, actErrOut, aErr) {
+						probedKeys = append(probedKeys, kid)
+					}
+					pMu.Unlock()
+				}
+			}()
+		}
+		pWg.Wait()
+		sort.Strings(probedKeys)
+		actProbeOK = anyCtx
+		probedAct = probedLeg || len(probedKeys) > 0
 	}()
 
 	wg.Wait()
@@ -703,20 +776,16 @@ func probeJasnaEnvLive(jasnaRoot, fp, knownVer string, fallbackAct bool) (verStr
 	probeOK = actProbeOK
 	if probeOK {
 		actVal = probedAct
+		legacyVal = probedLeg
+		keyIDs = probedKeys
 	}
 	if probeOK && verStr != "" {
-		fpJSON, _ := json.Marshal(fp)
-		_ = saveJSONAtomic(envProbeCachePath(), envProbeCache{
-			FP:           fpJSON,
-			TS:           float64(time.Now().UnixNano()) / 1e9,
-			JasnaVersion: verStr,
-			Activated:    actVal,
-		})
+		seedEnvProbeCacheFull(jasnaRoot, verStr, actVal, legacyVal, keyIDs)
 	}
-	return verStr, actVal, probeOK
+	return verStr, actVal, legacyVal, keyIDs, probeOK
 }
 
-func (s *watchState) triggerEnvProbeAsync(jasnaRoot, fp, cfgFP, knownVer string, fallbackAct bool) {
+func (s *watchState) triggerEnvProbeAsync(jasnaRoot, fp, cfgFP, knownVer string, fallbackAct, fallbackLegacy bool, fallbackKeys []string) {
 	if s == nil {
 		return
 	}
@@ -734,9 +803,9 @@ func (s *watchState) triggerEnvProbeAsync(jasnaRoot, fp, cfgFP, knownVer string,
 			s.envProbeInflight = false
 			s.envProbeMu.Unlock()
 		}()
-		verStr, actVal, probeOK := probeJasnaEnvLive(jasnaRoot, fp, knownVer, fallbackAct)
+		verStr, actVal, legacyVal, keyIDs, probeOK := probeJasnaEnvLive(jasnaRoot, fp, knownVer, fallbackAct, fallbackLegacy, fallbackKeys)
 		if probeOK {
-			s.updateLastEnv(verStr, actVal, cfgFP)
+			s.updateLastEnv(verStr, actVal, legacyVal, keyIDs, cfgFP)
 		} else if verStr != "" {
 			s.envProbeMu.Lock()
 			if s.lastJasnaVersion == "" {
@@ -854,6 +923,11 @@ func cmdOverview(args []string) error {
 }
 
 func resolveJasnaEnvStatus(jasnaRoot string, state *watchState) (string, bool) {
+	ver, act, _, _ := resolveJasnaEnvStatusFull(jasnaRoot, state)
+	return ver, act
+}
+
+func resolveJasnaEnvStatusFull(jasnaRoot string, state *watchState) (verStr string, activated bool, legacyActivated bool, keyIDs []string) {
 	fp := computeEnvFingerprint(jasnaRoot)
 	cfgFP := computeConfigOnlineFingerprint(jasnaRoot)
 	var cache envProbeCache
@@ -863,13 +937,18 @@ func resolveJasnaEnvStatus(jasnaRoot string, state *watchState) (string, bool) {
 	cachedVer := parseJasnaVersionOutput(cache.JasnaVersion, "")
 	cacheFresh := fpMatch && cachedVer != "" && ((cache.Activated && age < 120) || (!cache.Activated && age < 20))
 	if cacheFresh {
-		if state != nil {
-			state.updateLastEnv(cachedVer, cache.Activated, cfgFP)
+		legacy := cache.LegacyActivated
+		keys := append([]string(nil), cache.ActivatedKeyIDs...)
+		if cache.Activated && !legacy && len(keys) == 0 {
+			legacy = true
 		}
-		return cachedVer, cache.Activated
+		if state != nil {
+			state.updateLastEnv(cachedVer, cache.Activated, legacy, keys, cfgFP)
+		}
+		return cachedVer, cache.Activated, legacy, keys
 	}
 
-	lastVer, lastAct, lastCfgFP, hasLast := state.snapshotLastEnv()
+	lastVer, lastAct, lastLegacy, lastKeys, lastCfgFP, hasLast := state.snapshotLastEnv()
 	fallbackVer := ""
 	if fpMatch && cachedVer != "" {
 		fallbackVer = cachedVer
@@ -882,12 +961,23 @@ func resolveJasnaEnvStatus(jasnaRoot string, state *watchState) (string, bool) {
 	}
 
 	fallbackAct := false
+	fallbackLegacy := false
+	var fallbackKeys []string
 	if fpMatch {
 		fallbackAct = cache.Activated
+		fallbackLegacy = cache.LegacyActivated
+		fallbackKeys = append([]string(nil), cache.ActivatedKeyIDs...)
 	} else if cfgFP != "" && extractConfigFPFromEnvFP(cache.FP) == cfgFP {
 		fallbackAct = cache.Activated
+		fallbackLegacy = cache.LegacyActivated
+		fallbackKeys = append([]string(nil), cache.ActivatedKeyIDs...)
 	} else if hasLast && lastCfgFP == cfgFP {
 		fallbackAct = lastAct
+		fallbackLegacy = lastLegacy
+		fallbackKeys = append([]string(nil), lastKeys...)
+	}
+	if fallbackAct && !fallbackLegacy && len(fallbackKeys) == 0 {
+		fallbackLegacy = true
 	}
 
 	knownVer := ""
@@ -896,15 +986,15 @@ func resolveJasnaEnvStatus(jasnaRoot string, state *watchState) (string, bool) {
 	}
 
 	if state != nil {
-		state.triggerEnvProbeAsync(jasnaRoot, fp, cfgFP, knownVer, fallbackAct)
-		return fallbackVer, fallbackAct
+		state.triggerEnvProbeAsync(jasnaRoot, fp, cfgFP, knownVer, fallbackAct, fallbackLegacy, fallbackKeys)
+		return fallbackVer, fallbackAct, fallbackLegacy, fallbackKeys
 	}
 
-	verStr, actVal, _ := probeJasnaEnvLive(jasnaRoot, fp, knownVer, fallbackAct)
+	verStr, actVal, legVal, probedKeys, _ := probeJasnaEnvLive(jasnaRoot, fp, knownVer, fallbackAct, fallbackLegacy, fallbackKeys)
 	if verStr == "" {
 		verStr = fallbackVer
 	}
-	return verStr, actVal
+	return verStr, actVal, legVal, probedKeys
 }
 
 func collectOverview(jasnaRoot string, maxConc int, state *watchState) (overviewPayload, bool) {
@@ -1026,7 +1116,7 @@ func collectOverviewWithWorkDir(jasnaRoot, workDir string, maxConc int, state *w
 	}
 
 	if env.JasnaInstalled {
-		env.JasnaVersion, env.Activated = resolveJasnaEnvStatus(jasnaRoot, state)
+		env.JasnaVersion, env.Activated, env.LegacyActivated, env.ActivatedKeyIDs = resolveJasnaEnvStatusFull(jasnaRoot, state)
 	}
 
 	var deploy *DeployStatus

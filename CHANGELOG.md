@@ -2,6 +2,24 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.35] - 2026-12-09
+
+### 新增特性
+
+- **Jasna Key 池管理器与全局 3 进程 / 3 设备授权配额调度（Worker + 后端 + Web + iOS）**：
+  - **Worker 多 Key 隔离运行与双锁约束（[`cmd/colab-worker`](cmd/colab-worker/main.go)、[`nvidia_jasna.go`](cmd/colab-worker/nvidia_jasna.go)、[`task.go`](cmd/colab-worker/task.go)、[`queue.go`](cmd/colab-worker/queue.go)）**：`colab-worker` 升级至 `2.7.0`；按托管 `key_id` 将授权隔离存放于 `$HOME/.jasna-studio/keys/<key_id>`，同时保留旧版 `config-online` 兼容；新增 `deactivate-key` 子命令并实行节点槽位锁与 Key 槽位锁（`3` 进程上限）双重锁定，将单节点并发手动上限放开至 `24`（配合多卡绑定多 Key）。
+  - **加密隔离 Key 存储与智能配额调度引擎（[`keys_store.go`](internal/jasna/keys_store.go)、[`keys_manager.go`](internal/jasna/keys_manager.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`config.go`](internal/config/config.go)）**：独立以 `0600` 权限持久化于 `jasna_keys.json`，不在 `config.json`、接口、SSE 或事件日志中泄露明文激活码；调度器实时统筹全局各 Key 运行进程数（`<= 3`）、独立绑定设备数（`<= 3`）及 15 分钟设备冷却租约，支持批量激活预演/均衡分配与调度策略 `target_key_id` 定向调度。
+  - **服务端 Key 管理 API、实时 SSE 与批量部署自动激活（[`handlers_jasna_keys.go`](internal/server/handlers_jasna_keys.go)、[`handlers_jasna.go`](internal/server/handlers_jasna.go)、[`handlers_task_pool.go`](internal/server/handlers_task_pool.go)、[`events.go`](internal/server/events.go)）**：新增 Key 增删改查、批量导入、单节点/批量激活、解绑及 `jasna_keys` 全局 SSE 实时推送；批量部署新增 `auto_activate`，在预分配名额并在节点运行时部署就绪后自动完成在线激活。
+  - **Web 控制台与 iOS SwiftUI 客户端适配（[`JasnaKeyManagerModal.tsx`](web/src/components/JasnaKeyManagerModal.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaKeyManagerSheet.swift`](ios/ColabManager/Features/Jasna/JasnaKeyManagerSheet.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)）**：新增「Key 管理」面板与配额看板，支持单个添加、批量导入、预演/一键激活未激活节点、多卡节点追加/解绑 Key，并在批量部署、节点激活、节点配置及任务发布表单中全面接入多 Key 与 1~24 并发配置；同步补充 Worker、服务端、调度器及 iOS 解码单元测试。
+
+## [0.9.34] - 2026-12-09
+
+### 问题修复
+
+- **修复任务日志归档重复保存 `pool_*.log` 与 `node_*.log` 两份相同文件的问题（[`task_log_store.go`](internal/jasna/task_log_store.go)、[`task_logs_sync.go`](internal/jasna/task_logs_sync.go)、[`task_store.go`](internal/jasna/task_store.go)、[`manager.go`](internal/jasna/manager.go)）**：
+  - 将 `TaskLogStore` 统一为单份规范归档：任务池任务仅保存 `pool_<managedTaskID>.log`，节点独立任务/外部任务及旧重试记录仅保存 `node_<sessionHash>_<remoteTaskID>.log`，管理端与节点端日志查询/流式接口均通过任务归属解析统一读取对应归档，避免写入双份完全相同的日志内容；
+  - 在 `Manager` 启动初始化及任务同步阶段增加自动去重迁移逻辑（`deduplicateArchivedTaskLogs` / `PromoteSessionToManaged`），自动清理磁盘上已存在的重复 `node_*` 副本并将孤立的 `node_*` 日志迁移为 `pool_*` 归档，并补充覆盖启动去重、外部任务与跨节点重试场景的单元测试（[`task_log_store_test.go`](internal/jasna/task_log_store_test.go)、[`task_logs_sync_test.go`](internal/jasna/task_logs_sync_test.go)）。
+
 ## [0.9.33] - 2026-12-09
 
 ### 新增特性

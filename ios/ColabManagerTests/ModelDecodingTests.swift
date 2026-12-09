@@ -709,4 +709,95 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(eta?.isWholeRun, true)
         XCTAssertEqual(eta?.primaryLabel, "剩余 3分10秒")
     }
+
+    func testJasnaKeyManagerModelsDecoding() throws {
+        let decoder = JSONDecoder()
+
+        let snapshot = try decoder.decode(JasnaKeysSnapshot.self, from: """
+        {
+          "keys": [
+            {
+              "id": "jkey_1a2b3c4d",
+              "name": "主号 Key-1",
+              "masked_code": "JSN-****-9911",
+              "code_fingerprint": "abcdef1234",
+              "enabled": true,
+              "notes": "3-gpu cluster",
+              "max_slots": 3,
+              "active_processes": 2,
+              "in_flight_slots": 1,
+              "active_devices": 2,
+              "free_process_slots": 0,
+              "free_device_slots": 1,
+              "status": "busy",
+              "nodes": [
+                {
+                  "node_key": "ssh::gpu1",
+                  "node_name": "GPU-1",
+                  "online": true,
+                  "active_processes": 2,
+                  "in_flight_slots": 1,
+                  "activated_at": "2026-12-09T05:00:00Z"
+                }
+              ],
+              "created_at": "2026-12-09T04:00:00Z",
+              "updated_at": "2026-12-09T05:00:00Z"
+            }
+          ],
+          "summary": {
+            "total_keys": 1,
+            "enabled_keys": 1,
+            "total_process_capacity": 3,
+            "active_processes": 2,
+            "free_process_slots": 1,
+            "total_device_capacity": 3,
+            "active_devices": 2,
+            "free_device_slots": 1,
+            "unactivated_online_nodes": 1
+          },
+          "updated_at": "2026-12-09T05:05:00Z"
+        }
+        """.data(using: .utf8)!)
+        XCTAssertEqual(snapshot.keys.count, 1)
+        XCTAssertEqual(snapshot.keys[0].id, "jkey_1a2b3c4d")
+        XCTAssertEqual(snapshot.keys[0].activeProcesses, 2)
+        XCTAssertEqual(snapshot.keys[0].nodes.first?.nodeKey, "ssh::gpu1")
+        XCTAssertEqual(snapshot.summary.totalProcessCapacity, 3)
+        XCTAssertEqual(snapshot.summary.unactivatedOnlineNodes, 1)
+
+        let env = try decoder.decode(JasnaEnvStatus.self, from: """
+        {
+          "jasna_installed": true,
+          "activated": true,
+          "activated_key_ids": ["jkey_1a2b3c4d", "jkey_deadbeef"],
+          "legacy_activated": true,
+          "rclone_installed": true,
+          "rclone_configured": true,
+          "drive_mounted": false,
+          "install_locked": false,
+          "process_locked": false,
+          "disk_free_gb": 120.5,
+          "tmux_ready": true
+        }
+        """.data(using: .utf8)!)
+        XCTAssertEqual(env.activatedKeyIds, ["jkey_1a2b3c4d", "jkey_deadbeef"])
+        XCTAssertEqual(env.legacyActivated, true)
+
+        let candidate = try decoder.decode(NodeScheduleCandidate.self, from: """
+        {
+          "node_key": "ssh::gpu2",
+          "name": "GPU-2",
+          "provider": "ssh",
+          "activated": true,
+          "activated_key_ids": ["jkey_1a2b3c4d"],
+          "activated_key_names": ["主号 Key-1"],
+          "legacy_activated": false,
+          "key_blocked_reason": "该节点绑定的 Key 已达到全局 3 进程上限",
+          "max_concurrent": 6
+        }
+        """.data(using: .utf8)!)
+        XCTAssertEqual(candidate.activatedKeyNames, ["主号 Key-1"])
+        XCTAssertEqual(candidate.keyBlockedReason, "该节点绑定的 Key 已达到全局 3 进程上限")
+        XCTAssertEqual(candidate.maxConcurrent, 6)
+    }
 }

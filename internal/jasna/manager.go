@@ -124,14 +124,16 @@ type SessionActivitySummary struct {
 type Manager struct {
 	runner       colab.Runner
 	store        *config.Store
-	taskStore    *TaskStore
-	poolStore    *TaskPoolStore
-	taskLogStore *TaskLogStore
-	scheduler    *Scheduler
+	taskStore       *TaskStore
+	poolStore       *TaskPoolStore
+	taskLogStore    *TaskLogStore
+	keyStore        *JasnaKeyStore
+	scheduler       *Scheduler
 	notifier        *notify.TelegramNotifier
 	eventHook       func(eventlog.Entry)
 	activityHook    func(session string)
 	rcloneQuotaHook func(session string)
+	keysChangeHook  func(JasnaKeysSnapshot)
 	sshPool         *sshpool.Pool
 	transport    *transport.Executor
 	nodeReg      *nodes.Registry
@@ -169,9 +171,11 @@ type Manager struct {
 	taskLogSyncInflight    map[string]*taskLogSyncCall
 	taskLogSyncRetryAfter  map[string]time.Time
 	taskLogSyncSem         chan struct{}
-	openStreamFn         func(ctx context.Context, session, command string) (*sshpool.CommandStream, error)
-	idleGraceOverride    time.Duration
-	bgCtx             context.Context
+	openStreamFn          func(ctx context.Context, session, command string) (*sshpool.CommandStream, error)
+	idleGraceOverride     time.Duration
+	keyAllocMu            sync.Mutex
+	keyInFlightDevices    map[string]map[string]struct{}
+	bgCtx                 context.Context
 	bgCancel          context.CancelFunc
 	bgWG              sync.WaitGroup
 	stopped           bool
@@ -187,17 +191,20 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 	taskStorePath := ""
 	taskPoolPath := ""
 	taskLogDir := ""
+	keyStorePath := ""
 	if store != nil {
 		if dir := strings.TrimSpace(store.ConfigDir()); dir != "" && dir != "." {
 			taskStorePath = filepath.Join(dir, "jasna-tasks.json")
 			taskPoolPath = filepath.Join(dir, "jasna-task-pool.json")
 			taskLogDir = filepath.Join(dir, "jasna-task-logs")
+			keyStorePath = filepath.Join(dir, "jasna_keys.json")
 		}
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	ts := NewTaskStore(taskStorePath)
 	ps := NewTaskPoolStore(taskPoolPath)
 	tls := NewTaskLogStore(taskLogDir)
+	ks := NewJasnaKeyStore(keyStorePath)
 	ps.SetEvictHook(tls.DeleteManagedBatch)
 	mgr := &Manager{
 		runner:               runner,
@@ -205,6 +212,7 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		taskStore:            ts,
 		poolStore:            ps,
 		taskLogStore:         tls,
+		keyStore:             ks,
 		notifier:             notifier,
 		logger:               logger,
 		watchedSessions:      make(map[string]struct{}),
@@ -236,13 +244,15 @@ func NewManager(runner colab.Runner, store *config.Store, notifier *notify.Teleg
 		streamHubs:             make(map[string]*sessionStreamHub),
 		sshWatchPaused:         make(map[string]bool),
 		taskLogSyncInflight:    make(map[string]*taskLogSyncCall),
-		taskLogSyncRetryAfter:  make(map[string]time.Time),
-		taskLogSyncSem:         make(chan struct{}, 4),
-		bgCtx:                  bgCtx,
+		taskLogSyncRetryAfter: make(map[string]time.Time),
+		taskLogSyncSem:        make(chan struct{}, 4),
+		keyInFlightDevices:    make(map[string]map[string]struct{}),
+		bgCtx:                 bgCtx,
 		bgCancel:               bgCancel,
 		stopCh:                 make(chan struct{}),
 	}
 	mgr.scheduler = NewScheduler(mgr, ps)
+	mgr.deduplicateArchivedTaskLogs()
 	return mgr
 }
 
@@ -1722,47 +1732,16 @@ func (m *Manager) Deploy(ctx context.Context, session string, req DeployRequest)
 
 // ActivateOnline activates Jasna online on the remote VM directly via colab-worker without writing activation secrets to disk.
 func (m *Manager) ActivateOnline(ctx context.Context, session, overrideCode string) (string, error) {
-	if err := m.requireOnlineSession(session); err != nil {
+	res, err := m.ActivateOnlineWithOptions(ctx, session, ActivateNodeRequest{
+		LicenseCode: overrideCode,
+	})
+	if err != nil {
+		if res != nil && res.Output != "" {
+			return res.Output, err
+		}
 		return "", err
 	}
-	cfg := m.sessionJasnaConfig(session)
-	code := strings.TrimSpace(overrideCode)
-	if code == "" {
-		return "", errors.New("请输入 Jasna 在线激活码")
-	}
-
-	payload := map[string]string{
-		"jasna_root":   cfg.JasnaRoot,
-		"license_code": code,
-	}
-	res, err := m.execWorker(ctx, session, []string{"activate"}, payload, 120)
-	out := strings.TrimSpace(res.Stdout)
-	if err != nil {
-		cleanErr := strings.TrimSpace(err.Error())
-		if out != "" {
-			if isDeadlineExceededError(err) {
-				cleanErr = "在线激活超时（远端 Jasna 未在规定时间内返回结果）：\n" + out
-			} else {
-				cleanErr = out
-			}
-		} else if isDeadlineExceededError(err) {
-			cleanErr = "在线激活超时（远端 Jasna 未在规定时间内返回结果），请检查设备 SSH 连接与远端网络后重试"
-		}
-		if cleanErr == "" {
-			cleanErr = "在线激活失败，请检查激活码是否有效或网络连接是否正常"
-		}
-		return cleanErr, errors.New(cleanErr)
-	}
-	m.mu.Lock()
-	delete(m.envCompatCache, session)
-	m.mu.Unlock()
-	m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
-		env.Activated = true
-	})
-	if m.scheduler != nil {
-		m.scheduler.Nudge()
-	}
-	return out, nil
+	return res.Output, nil
 }
 
 // TestUploadRequest specifies optional overrides when testing upload/archive readiness.
@@ -2951,6 +2930,17 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		cleanupStaged = *req.CleanupStagedInput
 	}
 
+	assignedKeyID := strings.TrimSpace(req.KeyID)
+	assignedKeyName := strings.TrimSpace(req.KeyName)
+	if req.Mode != "trial" {
+		resolvedKeyID, resolvedKeyName, keyErr := m.resolveKeyForDirectSubmit(session, assignedKeyID, assignedKeyName)
+		if keyErr != nil {
+			return nil, keyErr
+		}
+		assignedKeyID = resolvedKeyID
+		assignedKeyName = resolvedKeyName
+	}
+
 	nowISO := time.Now().UTC().Format(time.RFC3339)
 	status := TaskStatus{
 		ID:              taskID,
@@ -2963,6 +2953,8 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		ModelLabel:      ModelDisplayName(req.Model),
 		Upscale:         upscale,
 		GPUIndex:        gpuIndex,
+		KeyID:           assignedKeyID,
+		KeyName:         assignedKeyName,
 		InputSource:     req.InputSource,
 		VideoURL:        req.VideoURL,
 		InputRclonePath: req.InputRclonePath,
@@ -2996,6 +2988,8 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		"upscale_height":       upscaleH,
 		"encoder_settings":     encSettings,
 		"gpu_index":            gpuIndex,
+		"key_id":               assignedKeyID,
+		"key_name":             assignedKeyName,
 		"auto_upload":          autoUpload,
 		"upload_mode":          uploadMode,
 		"upload_suffix":        uploadSuffix,
@@ -3811,7 +3805,7 @@ func (m *Manager) hydrateRawOverview(ctx context.Context, session string, raw ra
 		if t.LocalOnly || !isTerminalStage(t.Stage) || t.ID == "" {
 			continue
 		}
-		if !m.HasSyncedSessionTaskLog(session, t.ID) || (t.PoolTaskID != "" && !m.HasSyncedManagedTaskLog(t.PoolTaskID)) {
+		if !m.hasSyncedCanonicalTaskLog(t.PoolTaskID, session, t.ID) {
 			m.SyncTaskLogAsync(t.PoolTaskID, session, t.ID)
 		}
 	}
@@ -3930,8 +3924,8 @@ func effectiveMaxConcurrent(cfg config.JasnaConfig) int {
 	if cfg.MaxConcurrent <= 0 {
 		return 3
 	}
-	if cfg.MaxConcurrent > 3 {
-		return 3
+	if cfg.MaxConcurrent > config.MaxNodeConcurrent {
+		return config.MaxNodeConcurrent
 	}
 	return cfg.MaxConcurrent
 }
@@ -4227,7 +4221,11 @@ func (m *Manager) StartTask(ctx context.Context, session, taskID string) (*TaskS
 	if m.taskStore != nil {
 		m.taskStore.Upsert(updated)
 	}
-	m.ClearSyncedTaskLog(updated.PoolTaskID, session, taskID)
+	poolID := updated.PoolTaskID
+	if poolID == "" {
+		poolID = m.resolveOwnerPoolTaskID("", session, taskID)
+	}
+	m.ClearSyncedTaskLog(poolID, session, taskID)
 	m.watchSession(session)
 	m.markOverviewStaleAndRefresh(session, &updated)
 	return &updated, nil
@@ -4561,7 +4559,11 @@ func (m *Manager) ResumeTask(ctx context.Context, session, taskID string) (*Task
 	if m.taskStore != nil {
 		m.taskStore.Upsert(updated)
 	}
-	m.ClearSyncedTaskLog(updated.PoolTaskID, session, taskID)
+	poolID := updated.PoolTaskID
+	if poolID == "" {
+		poolID = m.resolveOwnerPoolTaskID("", session, taskID)
+	}
+	m.ClearSyncedTaskLog(poolID, session, taskID)
 	m.watchSession(session)
 	m.markOverviewStaleAndRefresh(session, &updated)
 	return &updated, nil

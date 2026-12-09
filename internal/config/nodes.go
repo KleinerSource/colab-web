@@ -296,8 +296,8 @@ func normalizeLocalNodeConfig(cfg *LocalNodeConfig) {
 	cfg.NoProxy = strings.TrimSpace(cfg.NoProxy)
 	if cfg.MaxConcurrent < 0 {
 		cfg.MaxConcurrent = 0
-	} else if cfg.MaxConcurrent > 3 {
-		cfg.MaxConcurrent = 3
+	} else if cfg.MaxConcurrent > MaxNodeConcurrent {
+		cfg.MaxConcurrent = MaxNodeConcurrent
 	}
 	if normGPU, err := NormalizeGPUIndex(cfg.GPUIndex); err == nil {
 		cfg.GPUIndex = normGPU
@@ -367,8 +367,8 @@ func normalizeSSHNodeConfig(node SSHNodeConfig, idx int) (SSHNodeConfig, bool) {
 	node.Notes = strings.TrimSpace(node.Notes)
 	if node.MaxConcurrent < 0 {
 		node.MaxConcurrent = 0
-	} else if node.MaxConcurrent > 3 {
-		node.MaxConcurrent = 3
+	} else if node.MaxConcurrent > MaxNodeConcurrent {
+		node.MaxConcurrent = MaxNodeConcurrent
 	}
 	if normGPU, err := NormalizeGPUIndex(node.GPUIndex); err == nil {
 		node.GPUIndex = normGPU

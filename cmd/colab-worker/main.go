@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	workerVersion = "2.6.11"
+	workerVersion       = "2.7.0"
+	maxWorkerConcurrent = 24
 
 	overviewSentinel             = "__COLAB_WEB_JASNA_OVERVIEW__"
 	logsSentinel                 = "__COLAB_WEB_JASNA_LOGS__"
@@ -82,6 +83,8 @@ func main() {
 		err = cmdDeployCancel(args)
 	case "activate":
 		err = cmdActivate()
+	case "deactivate-key":
+		err = cmdDeactivateKey()
 	case "test-upload":
 		err = cmdTestUpload()
 	case "sync-rclone":
@@ -181,8 +184,11 @@ func utcNow() string {
 }
 
 func clampMaxConc(v int) int {
-	if v <= 0 || v > 3 {
+	if v <= 0 {
 		return 3
+	}
+	if v > maxWorkerConcurrent {
+		return maxWorkerConcurrent
 	}
 	return v
 }

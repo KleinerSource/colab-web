@@ -236,7 +236,7 @@ func countHeldProcessSlots(jasnaRoot string) int {
 	}
 	locksDir := filepath.Join(jasnaRoot, "locks")
 	held := 0
-	for i := 1; i <= 3; i++ {
+	for i := 1; i <= maxWorkerConcurrent; i++ {
 		slotPath := filepath.Join(locksDir, fmt.Sprintf("slot-%d.lock", i))
 		f, err := os.OpenFile(slotPath, os.O_RDWR, 0)
 		if err != nil {
@@ -249,6 +249,27 @@ func countHeldProcessSlots(jasnaRoot string) int {
 		_ = f.Close()
 	}
 	return held
+}
+
+func isKeySlotLockHeld(jasnaRoot, keyID string) bool {
+	if jasnaRoot == "" {
+		return false
+	}
+	locksDir := filepath.Join(jasnaRoot, "locks")
+	prefix := sanitizeKeySlotLockPrefix(keyID)
+	for i := 1; i <= 3; i++ {
+		slotPath := filepath.Join(locksDir, fmt.Sprintf("%s-slot-%d.lock", prefix, i))
+		f, err := os.OpenFile(slotPath, os.O_RDWR, 0)
+		if err != nil {
+			continue
+		}
+		lockErr := flockFile(f, true, true)
+		_ = f.Close()
+		if lockErr == syscall.EWOULDBLOCK || lockErr == syscall.EAGAIN {
+			return true
+		}
+	}
+	return false
 }
 
 func isInstallLockHeld(jasnaRoot string) bool {

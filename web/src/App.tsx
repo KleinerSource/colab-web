@@ -19,7 +19,7 @@ import { Packages } from './pages/Packages';
 import { SettingsPage } from './pages/Settings';
 import { TerminalPage, type TerminalAttachRequest } from './pages/Terminal';
 import { Workbench } from './pages/Workbench';
-import type { AccountSummary, ActivityLogEntry, HealthInfo, Job, RuntimeAlertEvent, SessionInfo, TaskPoolSnapshot, UsageInfo, WizardSource } from './types';
+import type { AccountSummary, ActivityLogEntry, HealthInfo, JasnaKeysSnapshot, Job, RuntimeAlertEvent, SessionInfo, TaskPoolSnapshot, UsageInfo, WizardSource } from './types';
 import {
   COLAB_RUNTIME_HOURS_PRO_PLUS,
   COLAB_RUNTIME_HOURS_STANDARD,
@@ -81,6 +81,7 @@ const AppInner: React.FC = () => {
   const [attachTabReq, setAttachTabReq] = useState<TerminalAttachRequest | null>(null);
   const [recentLogs, setRecentLogs] = useState<ActivityLogEntry[]>([]);
   const [taskPool, setTaskPool] = useState<TaskPoolSnapshot | null>(null);
+  const [jasnaKeys, setJasnaKeys] = useState<JasnaKeysSnapshot | null>(null);
   const [latestLogSeq, setLatestLogSeq] = useState(0);
   const [lastReadLogSeq, setLastReadLogSeq] = useState<number>(() => {
     const raw = Number(localStorage.getItem('colab_logs_last_read_seq') || '0');
@@ -367,6 +368,7 @@ const AppInner: React.FC = () => {
             syncLastReadLogSeq(l.last_read_seq, l.read_seqs);
           }),
           api.listManagedTasks().then((tp) => setTaskPool(tp)),
+          api.listJasnaKeys().then((jk) => setJasnaKeys(jk)),
         ]);
       } finally {
         setRefreshing(false);
@@ -497,6 +499,9 @@ const AppInner: React.FC = () => {
       },
       onTaskPool: (snap) => {
         setTaskPool(snap);
+      },
+      onJasnaKeys: (snap) => {
+        setJasnaKeys(snap);
       },
       onStateChange: (connected) => {
         setGlobalStreamConnected(connected);
@@ -770,8 +775,10 @@ const AppInner: React.FC = () => {
             runtimeAlertIntervalHours={runtimeAlertIntervalHours}
             colabRuntimeLimits={colabRuntimeLimits}
             taskPool={taskPool}
+            jasnaKeys={jasnaKeys}
             globalStreamConnected={globalStreamConnected}
             onTaskPoolChange={setTaskPool}
+            onJasnaKeysChange={setJasnaKeys}
             onSelectSession={(sess) => setTargetSession(sess || undefined)}
             onOpenWizard={openWizard}
             onOpenCreateColab={() => openCreateColab()}

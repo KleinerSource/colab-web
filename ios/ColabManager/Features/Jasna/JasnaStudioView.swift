@@ -57,8 +57,13 @@ struct JasnaStudioView: View {
     @State private var rcloneQuota: RcloneQuota? = nil
     @State private var showBatchDeploySheet = false
     @State private var showPreflightSheet = false
+    @State private var showKeyManagerSheet = false
     @State private var showActivateSheet = false
+    @State private var activateUseManager = true
+    @State private var selectedActivateKeyId = "auto"
     @State private var inlineLicenseCode = ""
+    @State private var saveManualToManager = true
+    @State private var manualKeyName = ""
     @State private var deploying = false
     @State private var cancellingDeploy = false
 
@@ -382,6 +387,12 @@ struct JasnaStudioView: View {
                 if embeddedInNavigationStack && workspaceMode == 1 {
                     devicePickerMenu
                 }
+                Button {
+                    showKeyManagerSheet = true
+                } label: {
+                    Image(systemName: "key.fill")
+                }
+                .accessibilityLabel("Jasna Key 管理")
                 if workspaceMode == 0 {
                     Button {
                         publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: nil)
@@ -601,6 +612,10 @@ struct JasnaStudioView: View {
                     }
                 )
                 .environmentObject(store)
+            }
+            .sheet(isPresented: $showKeyManagerSheet) {
+                JasnaKeyManagerSheet()
+                    .environmentObject(store)
             }
             .sheet(isPresented: $showActivateSheet) {
                 activateLicenseSheet
@@ -935,7 +950,12 @@ struct JasnaStudioView: View {
                 onDeploy: { Task { await deploy(update: false) } },
                 onUpdate: { confirmUpdate = true },
                 onActivate: {
+                    let hasManagerKey = (store.jasnaKeys?.keys ?? []).contains { $0.enabled && $0.freeDeviceSlots > 0 }
+                    activateUseManager = hasManagerKey
+                    selectedActivateKeyId = "auto"
                     inlineLicenseCode = ""
+                    saveManualToManager = true
+                    manualKeyName = ""
                     showActivateSheet = true
                 },
                 onOpenDeployLogs: { deploy in
@@ -958,6 +978,19 @@ struct JasnaStudioView: View {
                 sessionMaxRuntimeHours: resolvedSessionMaxRuntimeHours,
                 rcloneQuota: (rcloneQuota?.hasQuota == true ? rcloneQuota : nil) ?? overview?.env.rcloneQuota,
                 onOpenCloudFiles: { store.openFileManager(session: selectedSession, source: .rclone) },
+                managedKeys: store.jasnaKeys?.keys ?? [],
+                onDeactivateKey: { keyId in
+                    Task {
+                        do {
+                            let res = try await store.api.deactivateNodeJasnaKey(session: selectedSession, keyId: keyId)
+                            if let snap = res.snapshot { store.jasnaKeys = snap }
+                            await loadOverview(silent: true)
+                            store.showToast(.info, title: "已解绑节点 Key")
+                        } catch {
+                            store.showToast(.error, title: "解绑失败", detail: error.localizedDescription)
+                        }
+                    }
+                },
                 onOpenDiskFiles: { target in
                     diskFileModalTarget = target
                 },
@@ -1377,16 +1410,58 @@ struct JasnaStudioView: View {
     }
 
     private var activateLicenseSheet: some View {
-        NavigationStack {
+        let enabledKeys = (store.jasnaKeys?.keys ?? []).filter(\.enabled)
+        return NavigationStack {
             Form {
                 Section {
-                    SecureField("输入 Jasna 激活码 (--online)", text: $inlineLicenseCode)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } header: {
-                    Text("在线激活")
-                } footer: {
-                    Text("激活码仅用于本次远端 --online 校验，提交后会立即关闭弹窗并在后台完成激活，本 App 与后端均不保存激活码。")
+                    Picker("激活方式", selection: $activateUseManager) {
+                        Text("从 Key 管理器选择").tag(true)
+                        Text("手动输入激活码").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                if activateUseManager {
+                    Section {
+                        if enabledKeys.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Key 管理器中暂无可用 Key")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                Button("打开 Key 管理器添加") {
+                                    showActivateSheet = false
+                                    showKeyManagerSheet = true
+                                }
+                            }
+                        } else {
+                            Picker("选择 Key", selection: $selectedActivateKeyId) {
+                                Text("智能自动分配最优 Key (auto)").tag("auto")
+                                ForEach(enabledKeys) { key in
+                                    let maxSlots = max(1, key.maxSlots)
+                                    Text("\(key.name) (\(key.maskedCode) · 进程 \(key.activeProcesses)/\(maxSlots) · 设备 \(key.activeDevices)/\(maxSlots))")
+                                        .tag(key.id)
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("托管 Key 池")
+                    } footer: {
+                        Text("每个 Key 最多同时绑定 3 台独立设备或运行 3 个进程。")
+                    }
+                } else {
+                    Section {
+                        SecureField("输入 Jasna 激活码 (--online)", text: $inlineLicenseCode)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Toggle("同时保存到 Key 管理器", isOn: $saveManualToManager)
+                        if saveManualToManager {
+                            TextField("Key 别名（可选）", text: $manualKeyName)
+                        }
+                    } header: {
+                        Text("在线激活")
+                    } footer: {
+                        Text("若不保存到 Key 管理器，激活码仅用于本次远端 --online 校验，提交后立即清除。")
+                    }
                 }
             }
             .navigationTitle("在线激活 Jasna")
@@ -1395,28 +1470,58 @@ struct JasnaStudioView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {
                         inlineLicenseCode = ""
+                        manualKeyName = ""
                         showActivateSheet = false
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("激活") {
-                        let code = inlineLicenseCode.trimmingCharacters(in: .whitespacesAndNewlines)
                         let targetSession = selectedSession
                         let targetName = selectedSessionObj?.name ?? selectedSession
-                        guard sessionExists, !code.isEmpty else { return }
-                        inlineLicenseCode = ""
-                        showActivateSheet = false
-                        store.startJasnaOnlineActivation(
-                            session: targetSession,
-                            sessionName: targetName,
-                            licenseCode: code
-                        )
+                        guard sessionExists else { return }
+                        if activateUseManager {
+                            let kid = selectedActivateKeyId.trimmingCharacters(in: .whitespacesAndNewlines)
+                            showActivateSheet = false
+                            store.startJasnaOnlineActivation(
+                                session: targetSession,
+                                sessionName: targetName,
+                                request: JasnaActivateRequest(
+                                    keyId: kid.isEmpty ? "auto" : kid,
+                                    licenseCode: nil,
+                                    saveToManager: nil,
+                                    keyName: nil
+                                )
+                            )
+                        } else {
+                            let code = inlineLicenseCode.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let keyName = manualKeyName.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let save = saveManualToManager
+                            guard !code.isEmpty else { return }
+                            inlineLicenseCode = ""
+                            manualKeyName = ""
+                            showActivateSheet = false
+                            store.startJasnaOnlineActivation(
+                                session: targetSession,
+                                sessionName: targetName,
+                                request: JasnaActivateRequest(
+                                    keyId: nil,
+                                    licenseCode: code,
+                                    saveToManager: save,
+                                    keyName: (save && !keyName.isEmpty) ? keyName : nil
+                                )
+                            )
+                        }
                     }
-                    .disabled(inlineLicenseCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isActivatingCurrentNode)
+                    .disabled(
+                        isActivatingCurrentNode ||
+                        (activateUseManager
+                            ? enabledKeys.isEmpty
+                            : inlineLicenseCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    )
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 
     private func colorForStage(_ stage: String) -> Color {

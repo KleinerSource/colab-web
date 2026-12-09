@@ -372,13 +372,15 @@ type batchDeployNodesRequest struct {
 	OutputDir         string   `json:"output_dir,omitempty"`
 	UploadMode        string   `json:"upload_mode,omitempty"`
 	LocalCopyDir      string   `json:"local_copy_dir,omitempty"`
-	ReleaseVersion    string   `json:"release_version,omitempty"`
-	MaxConcurrent     int      `json:"max_concurrent,omitempty"`
+	ReleaseVersion       string   `json:"release_version,omitempty"`
+	MaxConcurrent        int      `json:"max_concurrent,omitempty"`
 	AutoUpgradeWorker    *bool    `json:"auto_upgrade_worker,omitempty"`
 	DownloadWeights      *bool    `json:"download_weights,omitempty"`
 	WeightDownloadMethod string   `json:"weight_download_method,omitempty"`
 	SyncRcloneConfig     bool     `json:"sync_rclone_config,omitempty"`
-	RcloneConfig      string   `json:"rclone_config,omitempty"`
+	RcloneConfig         string   `json:"rclone_config,omitempty"`
+	AutoActivate         bool     `json:"auto_activate,omitempty"`
+	PreferredKeyIDs      []string `json:"preferred_key_ids,omitempty"`
 }
 
 type batchDeployNodeResult struct {
@@ -392,12 +394,13 @@ type batchDeployNodeResult struct {
 }
 
 type batchDeployNodesResponse struct {
-	Total     int                     `json:"total"`
-	Started   int                     `json:"started"`
-	Succeeded int                     `json:"succeeded"`
-	Failed    int                     `json:"failed"`
-	Queued    bool                    `json:"queued,omitempty"`
-	Results   []batchDeployNodeResult `json:"results"`
+	Total             int                           `json:"total"`
+	Started           int                           `json:"started"`
+	Succeeded         int                           `json:"succeeded"`
+	Failed            int                           `json:"failed"`
+	Queued            bool                          `json:"queued,omitempty"`
+	Results           []batchDeployNodeResult       `json:"results"`
+	KeyAllocationPlan []jasna.KeyAllocationPlanItem `json:"key_allocation_plan,omitempty"`
 }
 
 func validateBatchUnixDir(raw, label string) (string, error) {
@@ -493,8 +496,8 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 
 	releaseVersion := strings.TrimSpace(req.ReleaseVersion)
 	maxConc := req.MaxConcurrent
-	if maxConc > 3 {
-		maxConc = 3
+	if maxConc > config.MaxNodeConcurrent {
+		maxConc = config.MaxNodeConcurrent
 	} else if maxConc < 0 {
 		maxConc = 0
 	}
@@ -711,6 +714,15 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 	)
 	s.jasna.EmitTaskPoolSnapshot()
 
+	var keyPlan []jasna.KeyAllocationPlanItem
+	planByNode := make(map[string]jasna.KeyAllocationPlanItem)
+	if req.AutoActivate && s.jasna != nil {
+		keyPlan = s.jasna.AllocateKeysForNodes(selectedKeys, req.PreferredKeyIDs, false)
+		for _, item := range keyPlan {
+			planByNode[item.NodeKey] = item
+		}
+	}
+
 	applyConfig := req.ApplyConfig
 	doUpdate := req.Update
 	downloadWeights := req.DownloadWeights
@@ -766,7 +778,13 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 					)
 					return
 				}
-				if st != nil && st.Stage == "succeeded" {
+				alreadySucceeded := st != nil && st.Stage == "succeeded"
+				if planItem, ok := planByNode[key]; ok && planItem.Action == "activate" && planItem.KeyID != "" {
+					s.jasna.GoBackground(func(watchCtx context.Context) {
+						s.autoActivateNodeAfterDeploy(watchCtx, key, nameByKey[key], planItem, alreadySucceeded)
+					})
+				}
+				if alreadySucceeded {
 					mu.Lock()
 					succeeded++
 					mu.Unlock()
@@ -802,10 +820,120 @@ func (s *Server) handleBatchDeployNodes(w http.ResponseWriter, r *http.Request) 
 	})
 
 	resp := batchDeployNodesResponse{
-		Total:   len(results),
-		Started: len(results),
-		Queued:  true,
-		Results: results,
+		Total:             len(results),
+		Started:           len(results),
+		Queued:            true,
+		Results:           results,
+		KeyAllocationPlan: keyPlan,
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func isDeployRuntimeReady(ov *jasna.DeviceOverview) bool {
+	if ov == nil || !ov.Env.JasnaInstalled {
+		return false
+	}
+	if ov.Deploy == nil || ov.Deploy.Stage == "succeeded" || ov.Deploy.Stage == "idle" {
+		return true
+	}
+	for _, st := range ov.Deploy.Stages {
+		if st.Key == "runtime" && st.Status == "done" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) autoActivateNodeAfterDeploy(bgCtx context.Context, nodeKey, nodeName string, plan jasna.KeyAllocationPlanItem, alreadySucceeded bool) {
+	if s.jasna == nil || plan.KeyID == "" {
+		return
+	}
+	label := strings.TrimSpace(nodeName)
+	if label == "" {
+		label = nodeKey
+	}
+	if !alreadySucceeded {
+		waitCtx, cancel := context.WithTimeout(bgCtx, 20*time.Minute)
+		defer cancel()
+		ticker := time.NewTicker(8 * time.Second)
+		defer ticker.Stop()
+
+		ready := false
+		for !ready {
+			pollCtx, pollCancel := context.WithTimeout(waitCtx, 25*time.Second)
+			ov, err := s.jasna.GetOverview(pollCtx, nodeKey)
+			pollCancel()
+			if err == nil && ov != nil {
+				if ov.Deploy != nil && ov.Deploy.Stage == "failed" {
+					s.recordEvent(
+						eventlog.LevelWarning,
+						eventlog.CategoryJasna,
+						"jasna.auto_activate_skipped",
+						fmt.Sprintf("节点部署失败，已取消自动激活 (%s)", label),
+						ov.Deploy.Error,
+						nodeKey,
+						"",
+						"jasna",
+					)
+					return
+				}
+				for _, activatedID := range ov.Env.ActivatedKeyIDs {
+					if activatedID == plan.KeyID {
+						return
+					}
+				}
+				if isDeployRuntimeReady(ov) {
+					ready = true
+					break
+				}
+			}
+			select {
+			case <-waitCtx.Done():
+				s.recordEvent(
+					eventlog.LevelWarning,
+					eventlog.CategoryJasna,
+					"jasna.auto_activate_timeout",
+					fmt.Sprintf("等待节点部署就绪超时，未自动激活 (%s)", label),
+					fmt.Sprintf("目标 Key: %s", plan.KeyName),
+					nodeKey,
+					"",
+					"jasna",
+				)
+				return
+			case <-ticker.C:
+			}
+		}
+	}
+
+	actCtx, actCancel := context.WithTimeout(bgCtx, 2*time.Minute)
+	defer actCancel()
+	res, err := s.jasna.ActivateOnlineWithOptions(actCtx, nodeKey, jasna.ActivateNodeRequest{KeyID: plan.KeyID})
+	if err != nil {
+		s.recordEvent(
+			eventlog.LevelWarning,
+			eventlog.CategoryJasna,
+			"jasna.auto_activate_failed",
+			fmt.Sprintf("部署后自动激活失败 (%s)", label),
+			err.Error(),
+			nodeKey,
+			"",
+			"jasna",
+		)
+		return
+	}
+	detail := ""
+	if res != nil && res.KeyName != "" {
+		detail = fmt.Sprintf("Key: %s (%s)", res.KeyName, res.MaskedCode)
+	}
+	s.jasna.EmitKeysSnapshot()
+	s.recordEvent(
+		eventlog.LevelSuccess,
+		eventlog.CategoryJasna,
+		"jasna.auto_activated",
+		fmt.Sprintf("部署后自动激活成功 (%s)", label),
+		detail,
+		nodeKey,
+		"",
+		"jasna",
+	)
 }

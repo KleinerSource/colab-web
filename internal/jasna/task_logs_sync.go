@@ -35,12 +35,88 @@ func (m *Manager) hasRemoteExecutionChannel() bool {
 	return m.runner != nil || m.sshPool != nil || m.transport != nil
 }
 
+func poolTaskMatchesRemote(mt ManagedTask, session, remoteTaskID string) bool {
+	if strings.TrimSpace(mt.ID) == "" || mt.External {
+		return false
+	}
+	remoteTaskID = strings.TrimSpace(remoteTaskID)
+	session = strings.TrimSpace(session)
+	assigned := strings.TrimSpace(mt.AssignedNode)
+	if remoteTaskID == "" || mt.RemoteTaskID != remoteTaskID || session == "" || assigned == "" {
+		return false
+	}
+	if assigned == session {
+		return true
+	}
+	canon := canonicalSessionKey(session)
+	return canon != "" && canonicalSessionKey(assigned) == canon
+}
+
+func (m *Manager) resolveOwnerPoolTaskID(poolTaskID, session, remoteTaskID string) string {
+	if m == nil {
+		return ""
+	}
+	poolTaskID = strings.TrimSpace(poolTaskID)
+	session = strings.TrimSpace(session)
+	remoteTaskID = strings.TrimSpace(remoteTaskID)
+	if strings.HasPrefix(poolTaskID, "ext_") || strings.HasPrefix(poolTaskID, "node_") {
+		poolTaskID = ""
+	}
+	if poolTaskID != "" {
+		if m.poolStore != nil {
+			if mt, ok := m.poolStore.Get(poolTaskID); ok {
+				if mt.External {
+					return ""
+				}
+				if session != "" && remoteTaskID != "" {
+					if mt.RemoteTaskID != "" && !poolTaskMatchesRemote(mt, session, remoteTaskID) {
+						return ""
+					}
+					if mt.RemoteTaskID == "" && !isManagedTerminalState(mt.State) {
+						return ""
+					}
+				}
+			}
+		}
+		return poolTaskID
+	}
+	if session != "" && remoteTaskID != "" {
+		if m.poolStore != nil {
+			if mt, ok := m.poolStore.FindByRemote(session, remoteTaskID); ok && poolTaskMatchesRemote(mt, session, remoteTaskID) {
+				return mt.ID
+			}
+		}
+		if m.taskStore != nil {
+			if ts, ok := m.taskStore.Get(session, remoteTaskID); ok {
+				pid := strings.TrimSpace(ts.PoolTaskID)
+				if pid != "" && !strings.HasPrefix(pid, "ext_") && !strings.HasPrefix(pid, "node_") {
+					if m.poolStore == nil {
+						return pid
+					}
+					if mt, exists := m.poolStore.Get(pid); exists && poolTaskMatchesRemote(mt, session, remoteTaskID) {
+						return mt.ID
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // HasSyncedManagedTaskLog reports whether a local log archive exists for managedTaskID.
 func (m *Manager) HasSyncedManagedTaskLog(managedTaskID string) bool {
 	if m == nil || m.taskLogStore == nil {
 		return false
 	}
-	return m.taskLogStore.HasManaged(managedTaskID)
+	if m.taskLogStore.HasManaged(managedTaskID) {
+		return true
+	}
+	if m.poolStore != nil {
+		if mt, ok := m.poolStore.Get(managedTaskID); ok && !mt.External && mt.AssignedNode != "" && mt.RemoteTaskID != "" {
+			return m.taskLogStore.HasSessionTask(mt.AssignedNode, mt.RemoteTaskID)
+		}
+	}
+	return false
 }
 
 // HasSyncedSessionTaskLog reports whether a local log archive exists for (session, remoteTaskID).
@@ -48,25 +124,31 @@ func (m *Manager) HasSyncedSessionTaskLog(session, remoteTaskID string) bool {
 	if m == nil || m.taskLogStore == nil {
 		return false
 	}
+	if m.taskLogStore.HasSessionTask(session, remoteTaskID) {
+		return true
+	}
+	if pid := m.resolveOwnerPoolTaskID("", session, remoteTaskID); pid != "" && m.taskLogStore.HasManaged(pid) {
+		return true
+	}
+	return false
+}
+
+func (m *Manager) hasSyncedCanonicalTaskLog(poolTaskID, session, remoteTaskID string) bool {
+	if m == nil || m.taskLogStore == nil {
+		return false
+	}
+	if ownerPoolID := m.resolveOwnerPoolTaskID(poolTaskID, session, remoteTaskID); ownerPoolID != "" {
+		return m.HasSyncedManagedTaskLog(ownerPoolID)
+	}
 	return m.taskLogStore.HasSessionTask(session, remoteTaskID)
 }
 
 func (m *Manager) findPoolTaskIDForRemote(session, remoteTaskID string) string {
-	if m == nil || m.poolStore == nil || session == "" || remoteTaskID == "" {
-		return ""
-	}
-	if mt, ok := m.poolStore.FindByRemote(session, remoteTaskID); ok {
-		return mt.ID
-	}
-	return ""
+	return m.resolveOwnerPoolTaskID("", session, remoteTaskID)
 }
 
-func (m *Manager) persistSyncedTaskLog(poolTaskID, session, remoteTaskID, rawLog string) {
-	if m == nil || m.taskLogStore == nil {
-		return
-	}
-	cleaned, saved := m.taskLogStore.SaveBoth(poolTaskID, session, remoteTaskID, rawLog)
-	if !saved || poolTaskID == "" || m.poolStore == nil {
+func (m *Manager) updateManagedLogExcerpt(poolTaskID, remoteTaskID, cleaned string) {
+	if m == nil || poolTaskID == "" || m.poolStore == nil {
 		return
 	}
 	excerpt := buildManagedLogExcerpt(cleaned)
@@ -86,6 +168,38 @@ func (m *Manager) persistSyncedTaskLog(poolTaskID, session, remoteTaskID, rawLog
 		t.LogExcerpt = excerpt
 		return true
 	})
+}
+
+func (m *Manager) persistSyncedTaskLog(poolTaskID, session, remoteTaskID, rawLog string) {
+	if m == nil || m.taskLogStore == nil {
+		return
+	}
+	ownerPoolID := m.resolveOwnerPoolTaskID(poolTaskID, session, remoteTaskID)
+	cleaned, saved := m.taskLogStore.Save(ownerPoolID, session, remoteTaskID, rawLog)
+	if !saved || ownerPoolID == "" {
+		return
+	}
+	m.updateManagedLogExcerpt(ownerPoolID, remoteTaskID, cleaned)
+}
+
+func (m *Manager) deduplicateArchivedTaskLogs() {
+	if m == nil || m.taskLogStore == nil {
+		return
+	}
+	if m.poolStore != nil {
+		for _, mt := range m.poolStore.List() {
+			if !mt.External && mt.ID != "" && mt.AssignedNode != "" && mt.RemoteTaskID != "" {
+				m.taskLogStore.DeduplicateSessionForManaged(mt.ID, mt.AssignedNode, mt.RemoteTaskID)
+			}
+		}
+	}
+	if m.taskStore != nil {
+		for _, link := range m.taskStore.PoolTaskLinks() {
+			if owner := m.resolveOwnerPoolTaskID(link.PoolTaskID, link.Session, link.TaskID); owner != "" {
+				m.taskLogStore.DeduplicateSessionForManaged(owner, link.Session, link.TaskID)
+			}
+		}
+	}
 }
 
 // ClearSyncedTaskLog removes archived logs and sync backoff state when a task is deleted or retried.
@@ -125,17 +239,21 @@ func (m *Manager) startTaskLogSync(poolTaskID, session, remoteTaskID string, byp
 		return nil
 	}
 
-	// Fast local copy path: reuse existing session archive without touching the remote node.
-	if poolTaskID != "" && !m.taskLogStore.HasManaged(poolTaskID) && m.taskLogStore.HasSessionTask(session, remoteTaskID) {
-		if existing, ok := m.taskLogStore.LoadSessionTask(session, remoteTaskID, LogTailAll); ok {
-			m.persistSyncedTaskLog(poolTaskID, "", remoteTaskID, existing)
+	ownerPoolID := m.resolveOwnerPoolTaskID(poolTaskID, session, remoteTaskID)
+
+	// Fast local path: reuse existing archive (promoting legacy session archive to managed key if applicable).
+	if ownerPoolID != "" {
+		if m.taskLogStore.HasManaged(ownerPoolID) {
+			m.taskLogStore.DeduplicateSessionForManaged(ownerPoolID, session, remoteTaskID)
 			return nil
 		}
-	}
-
-	hasManaged := poolTaskID == "" || m.taskLogStore.HasManaged(poolTaskID)
-	hasSession := m.taskLogStore.HasSessionTask(session, remoteTaskID)
-	if hasManaged && hasSession {
+		if m.taskLogStore.HasSessionTask(session, remoteTaskID) {
+			if existing, ok := m.taskLogStore.PromoteSessionToManaged(ownerPoolID, session, remoteTaskID); ok {
+				m.updateManagedLogExcerpt(ownerPoolID, remoteTaskID, existing)
+				return nil
+			}
+		}
+	} else if m.taskLogStore.HasSessionTask(session, remoteTaskID) {
 		return nil
 	}
 
@@ -158,11 +276,11 @@ func (m *Manager) startTaskLogSync(poolTaskID, session, remoteTaskID string, byp
 		m.taskLogSyncRetryAfter = make(map[string]time.Time)
 	}
 	if existing, ok := m.taskLogSyncInflight[dedupKey]; ok {
-		if poolTaskID != "" {
+		if ownerPoolID != "" {
 			if existing.poolTaskIDs == nil {
 				existing.poolTaskIDs = make(map[string]struct{})
 			}
-			existing.poolTaskIDs[poolTaskID] = struct{}{}
+			existing.poolTaskIDs[ownerPoolID] = struct{}{}
 		}
 		m.mu.Unlock()
 		return existing
@@ -177,8 +295,8 @@ func (m *Manager) startTaskLogSync(poolTaskID, session, remoteTaskID string, byp
 		done:        make(chan struct{}),
 		poolTaskIDs: make(map[string]struct{}),
 	}
-	if poolTaskID != "" {
-		call.poolTaskIDs[poolTaskID] = struct{}{}
+	if ownerPoolID != "" {
+		call.poolTaskIDs[ownerPoolID] = struct{}{}
 	}
 	m.taskLogSyncInflight[dedupKey] = call
 	m.mu.Unlock()
@@ -237,7 +355,7 @@ func (m *Manager) startTaskLogSync(poolTaskID, session, remoteTaskID string, byp
 		m.mu.Unlock()
 
 		if len(poolIDs) == 0 {
-			if pid := m.findPoolTaskIDForRemote(session, remoteTaskID); pid != "" {
+			if pid := m.resolveOwnerPoolTaskID("", session, remoteTaskID); pid != "" {
 				poolIDs = append(poolIDs, pid)
 			}
 		}
@@ -245,12 +363,8 @@ func (m *Manager) startTaskLogSync(poolTaskID, session, remoteTaskID string, byp
 			m.persistSyncedTaskLog("", session, remoteTaskID, res.LogText)
 			return
 		}
-		for idx, pid := range poolIDs {
-			sess := ""
-			if idx == 0 {
-				sess = session
-			}
-			m.persistSyncedTaskLog(pid, sess, remoteTaskID, res.LogText)
+		for _, pid := range poolIDs {
+			m.persistSyncedTaskLog(pid, session, remoteTaskID, res.LogText)
 		}
 	})
 	if !launched {
@@ -299,7 +413,8 @@ func (m *Manager) SyncTerminalTaskLogsForNode(ctx context.Context, session strin
 			if !isManagedTerminalState(mt.State) || mt.RemoteTaskID == "" || !matchesNode(mt.AssignedNode) {
 				continue
 			}
-			if m.taskLogStore.HasManaged(mt.ID) && m.taskLogStore.HasSessionTask(session, mt.RemoteTaskID) {
+			if m.taskLogStore.HasManaged(mt.ID) {
+				m.taskLogStore.DeduplicateSessionForManaged(mt.ID, session, mt.RemoteTaskID)
 				seenRemote[mt.RemoteTaskID] = struct{}{}
 				continue
 			}
@@ -316,11 +431,14 @@ func (m *Manager) SyncTerminalTaskLogsForNode(ctx context.Context, session strin
 			if _, ok := seenRemote[rt.ID]; ok {
 				continue
 			}
-			if m.taskLogStore.HasSessionTask(session, rt.ID) && (rt.PoolTaskID == "" || m.taskLogStore.HasManaged(rt.PoolTaskID)) {
+			if m.hasSyncedCanonicalTaskLog(rt.PoolTaskID, session, rt.ID) {
 				continue
 			}
 			seenRemote[rt.ID] = struct{}{}
-			targets = append(targets, terminalLogTarget{poolTaskID: rt.PoolTaskID, remoteTaskID: rt.ID})
+			targets = append(targets, terminalLogTarget{
+				poolTaskID:   m.resolveOwnerPoolTaskID(rt.PoolTaskID, session, rt.ID),
+				remoteTaskID: rt.ID,
+			})
 		}
 	}
 
@@ -375,7 +493,7 @@ func (m *Manager) SyncTerminalTaskLogsForAllNodes(ctx context.Context) {
 			if !isManagedTerminalState(mt.State) || mt.AssignedNode == "" || mt.RemoteTaskID == "" {
 				continue
 			}
-			if m.taskLogStore.HasManaged(mt.ID) && m.taskLogStore.HasSessionTask(mt.AssignedNode, mt.RemoteTaskID) {
+			if m.HasSyncedManagedTaskLog(mt.ID) {
 				continue
 			}
 			addSess(mt.AssignedNode)
@@ -391,7 +509,7 @@ func (m *Manager) SyncTerminalTaskLogsForAllNodes(ctx context.Context) {
 			if rt.LocalOnly || !isTerminalStage(rt.Stage) || rt.ID == "" {
 				continue
 			}
-			if !m.taskLogStore.HasSessionTask(sess, rt.ID) || (rt.PoolTaskID != "" && !m.taskLogStore.HasManaged(rt.PoolTaskID)) {
+			if !m.hasSyncedCanonicalTaskLog(rt.PoolTaskID, sess, rt.ID) {
 				addSess(sess)
 				break
 			}
@@ -448,16 +566,38 @@ func (m *Manager) loadLocalSessionTaskLogs(session, taskID string, tailLines int
 	}
 	tailLines = NormalizeLogTailLines(tailLines)
 
-	logText, ok := m.taskLogStore.LoadSessionTask(session, taskID, tailLines)
-	var matchedMT *ManagedTask
+	var (
+		logText   string
+		ok        bool
+		matchedMT *ManagedTask
+	)
+	ownerPoolID := m.resolveOwnerPoolTaskID("", session, taskID)
+	if ownerPoolID != "" {
+		if m.poolStore != nil {
+			if mt, found := m.poolStore.Get(ownerPoolID); found {
+				matchedMT = &mt
+			}
+		}
+		logText, ok = m.taskLogStore.LoadManaged(ownerPoolID, tailLines)
+	}
+	if !ok {
+		logText, ok = m.taskLogStore.LoadSessionTask(session, taskID, tailLines)
+	}
 	if !ok && m.poolStore != nil {
-		if mt, found := m.poolStore.FindByRemote(session, taskID); found {
-			matchedMT = &mt
-			if mtLog, mtOK := m.taskLogStore.LoadManaged(mt.ID, tailLines); mtOK {
-				logText = mtLog
-				ok = true
-			} else if strings.TrimSpace(mt.LogExcerpt) != "" {
-				logText = ClampTailLogText(mt.LogExcerpt, tailLines)
+		if matchedMT == nil {
+			if mt, found := m.poolStore.FindByRemote(session, taskID); found {
+				matchedMT = &mt
+			}
+		}
+		if matchedMT != nil {
+			if poolTaskMatchesRemote(*matchedMT, session, taskID) {
+				if mtLog, mtOK := m.taskLogStore.LoadManaged(matchedMT.ID, tailLines); mtOK {
+					logText = mtLog
+					ok = true
+				}
+			}
+			if !ok && strings.TrimSpace(matchedMT.LogExcerpt) != "" {
+				logText = ClampTailLogText(matchedMT.LogExcerpt, tailLines)
 				ok = strings.TrimSpace(logText) != ""
 			}
 		}
@@ -585,16 +725,25 @@ func (m *Manager) GetManagedTaskLogs(ctx context.Context, id string, tailLines i
 		return nil, fmt.Errorf("未找到任务 %q", id)
 	}
 
+	poolTaskID := ""
+	if !t.External {
+		poolTaskID = t.ID
+	}
+
 	if isManagedTerminalState(t.State) {
 		if m.taskLogStore != nil {
-			if archived, ok := m.taskLogStore.LoadManaged(t.ID, tailLines); ok {
-				return buildManagedFallbackLogsResponse(t, archived), nil
-			}
-			if t.AssignedNode != "" && t.RemoteTaskID != "" {
-				if archived, ok := m.taskLogStore.LoadSessionTask(t.AssignedNode, t.RemoteTaskID, tailLines); ok {
-					if full, fullOK := m.taskLogStore.LoadSessionTask(t.AssignedNode, t.RemoteTaskID, LogTailAll); fullOK {
-						m.persistSyncedTaskLog(t.ID, "", t.RemoteTaskID, full)
+			if poolTaskID != "" {
+				if archived, ok := m.taskLogStore.LoadManaged(poolTaskID, tailLines); ok {
+					return buildManagedFallbackLogsResponse(t, archived), nil
+				}
+				if t.AssignedNode != "" && t.RemoteTaskID != "" && m.taskLogStore.HasSessionTask(t.AssignedNode, t.RemoteTaskID) {
+					if full, ok := m.taskLogStore.PromoteSessionToManaged(poolTaskID, t.AssignedNode, t.RemoteTaskID); ok {
+						m.updateManagedLogExcerpt(poolTaskID, t.RemoteTaskID, full)
+						return buildManagedFallbackLogsResponse(t, ClampTailLogText(full, tailLines)), nil
 					}
+				}
+			} else if t.AssignedNode != "" && t.RemoteTaskID != "" {
+				if archived, ok := m.taskLogStore.LoadSessionTask(t.AssignedNode, t.RemoteTaskID, tailLines); ok {
 					return buildManagedFallbackLogsResponse(t, archived), nil
 				}
 			}
@@ -604,9 +753,9 @@ func (m *Manager) GetManagedTaskLogs(ctx context.Context, id string, tailLines i
 			if err == nil && res != nil && strings.TrimSpace(res.LogText) != "" {
 				if !res.TmuxAlive && isTerminalTaskStage(res.Stage) {
 					if tailLines == LogTailAll {
-						m.persistSyncedTaskLog(t.ID, t.AssignedNode, t.RemoteTaskID, res.LogText)
+						m.persistSyncedTaskLog(poolTaskID, t.AssignedNode, t.RemoteTaskID, res.LogText)
 					} else {
-						m.SyncTaskLogAsync(t.ID, t.AssignedNode, t.RemoteTaskID)
+						m.SyncTaskLogAsync(poolTaskID, t.AssignedNode, t.RemoteTaskID)
 					}
 				}
 				return res, nil
@@ -631,8 +780,14 @@ func (m *Manager) GetManagedTaskLogs(ctx context.Context, id string, tailLines i
 
 	var logText string
 	if m.taskLogStore != nil {
-		if archived, ok := m.taskLogStore.LoadManaged(t.ID, tailLines); ok {
-			logText = archived
+		if poolTaskID != "" {
+			if archived, ok := m.taskLogStore.LoadManaged(poolTaskID, tailLines); ok {
+				logText = archived
+			}
+		} else if t.AssignedNode != "" && t.RemoteTaskID != "" {
+			if archived, ok := m.taskLogStore.LoadSessionTask(t.AssignedNode, t.RemoteTaskID, tailLines); ok {
+				logText = archived
+			}
 		}
 	}
 	if strings.TrimSpace(logText) == "" {

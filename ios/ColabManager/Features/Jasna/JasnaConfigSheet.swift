@@ -468,9 +468,9 @@ struct JasnaConfigSheet: View {
                         )
                         Picker("手动并行上限", selection: $maxConcurrent) {
                             Text("跟随默认 (当前 \(eff.maxConcurrent))").tag(0)
-                            Text("1 个并发槽位").tag(1)
-                            Text("2 个并发槽位").tag(2)
-                            Text("3 个并发槽位").tag(3)
+                            ForEach([1, 2, 3, 4, 6, 8, 9, 12, 16, 24], id: \.self) { count in
+                                Text("\(count) 个并发槽位").tag(count)
+                            }
                         }
                         if effectiveSupportsGPUIndex {
                             JasnaLabeledField(

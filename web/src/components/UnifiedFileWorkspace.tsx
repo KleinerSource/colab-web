@@ -16,6 +16,7 @@ import type {
   SharedFileClipboard,
 } from '../types';
 import { FileManagerPanel } from './FileManagerPanel';
+import type { JasnaPrefillFilesInput } from './JasnaCreateTaskModal';
 import { RcloneFilesPanel } from './RcloneFilesPanel';
 import { RcloneRemoteManagerModal } from './RcloneRemoteManagerModal';
 import { TransferQueuePanel } from './TransferQueuePanel';
@@ -38,6 +39,7 @@ export interface UnifiedFileWorkspaceProps {
   onRcloneConfiguredChange?: (configured: boolean) => void;
   onNavigateJasna?: () => void;
   onUploadCountChange?: (activeCount: number) => void;
+  onCreateJasnaTask?: (req: JasnaPrefillFilesInput) => void;
 }
 
 type WorkspaceLayoutMode = 'local' | 'split' | 'rclone';
@@ -61,6 +63,7 @@ export const UnifiedFileWorkspace: React.FC<UnifiedFileWorkspaceProps> = ({
   onRcloneConfiguredChange,
   onNavigateJasna,
   onUploadCountChange,
+  onCreateJasnaTask,
 }) => {
   const { pushToast } = useToast();
 
@@ -578,6 +581,9 @@ export const UnifiedFileWorkspace: React.FC<UnifiedFileWorkspaceProps> = ({
             rcloneTargetDir={rcloneConfigured ? rcloneCwd || undefined : undefined}
             onUploadCountChange={onUploadCountChange}
             onRequestTransferToRclone={rcloneConfigured ? handleRequestTransferToRclone : undefined}
+            onCreateJasnaTask={
+              onCreateJasnaTask ? (paths) => onCreateJasnaTask({ source: 'node', session, paths }) : undefined
+            }
             sharedClipboard={rcloneConfigured ? sharedClipboard : null}
             onSetSharedClipboard={rcloneConfigured ? setSharedClipboard : undefined}
             onPasteFromRclone={
@@ -647,6 +653,9 @@ export const UnifiedFileWorkspace: React.FC<UnifiedFileWorkspaceProps> = ({
             }}
             onNavigateJasna={onNavigateJasna}
             onRequestTransferToLocal={handleRequestTransferToLocal}
+            onCreateJasnaTask={
+              onCreateJasnaTask ? (paths) => onCreateJasnaTask({ source: 'rclone', session, paths }) : undefined
+            }
             sharedClipboard={sharedClipboard}
             onSetSharedClipboard={setSharedClipboard}
             onPasteFromLocal={(destRcloneDir) => {

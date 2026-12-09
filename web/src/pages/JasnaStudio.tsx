@@ -102,7 +102,7 @@ import {
   VideoDownloadPanel,
 } from '../components/VideoDownloadPanel';
 import { JasnaTaskDetailModal } from '../components/JasnaTaskDetailModal';
-import { JasnaCreateTaskModal } from '../components/JasnaCreateTaskModal';
+import { JasnaCreateTaskModal, type JasnaPrefillFilesInput } from '../components/JasnaCreateTaskModal';
 import { JasnaTaskCenterPanel } from '../components/JasnaTaskCenterPanel';
 import { JasnaBatchDeployModal } from '../components/JasnaBatchDeployModal';
 import { JasnaKeyManagerModal } from '../components/JasnaKeyManagerModal';
@@ -150,6 +150,7 @@ interface JasnaStudioProps {
   onNavigate: (tab: NavTab) => void;
   onOpenRcloneFiles?: (session: string) => void;
   onOpenTerminal: (session: string, tabId: string, title: string) => void;
+  onCreateJasnaTask?: (req: JasnaPrefillFilesInput) => void;
 }
 
 function getProgressBarColor(stage: string): string {
@@ -206,6 +207,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   onNavigate,
   onOpenRcloneFiles,
   onOpenTerminal,
+  onCreateJasnaTask,
 }) => {
   const { pushToast } = useToast();
   const confirm = useConfirm();
@@ -5148,6 +5150,15 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               visible
               initialPath={diskFileModal.path}
               modalZIndexClass="z-[60]"
+              onCreateJasnaTask={
+                onCreateJasnaTask
+                  ? (paths) => {
+                      const targetSess = diskFileModal.session;
+                      setDiskFileModal(null);
+                      onCreateJasnaTask({ source: 'rclone', session: targetSess, paths });
+                    }
+                  : undefined
+              }
             />
           ) : (
             <FileManagerPanel
@@ -5159,6 +5170,15 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               defaultPath={diskFileModal.path}
               compact
               modalZIndexClass="z-[60]"
+              onCreateJasnaTask={
+                onCreateJasnaTask
+                  ? (paths) => {
+                      const targetSess = diskFileModal.session;
+                      setDiskFileModal(null);
+                      onCreateJasnaTask({ source: 'node', session: targetSess, paths });
+                    }
+                  : undefined
+              }
             />
           ))}
       </Modal>

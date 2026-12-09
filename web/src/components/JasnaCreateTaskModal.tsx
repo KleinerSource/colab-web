@@ -68,6 +68,12 @@ import {
   validateUploadSuffix,
 } from '../constants/jasna';
 
+export interface JasnaPrefillFilesInput {
+  source: 'node' | 'rclone';
+  session: string;
+  paths: string[];
+}
+
 interface JasnaCreateTaskModalProps {
   open: boolean;
   session: string;
@@ -81,6 +87,7 @@ interface JasnaCreateTaskModalProps {
   initialPresetId?: string | null;
   initialGpuIndex?: string;
   initialCloneTask?: ManagedTask | null;
+  initialFiles?: JasnaPrefillFilesInput | null;
   editTask?: ManagedTask | null;
   lockedToNode?: boolean;
   activeTasks?: JasnaTaskStatus[];
@@ -117,6 +124,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   initialPresetId,
   initialGpuIndex,
   initialCloneTask,
+  initialFiles,
   editTask,
   lockedToNode = false,
   activeTasks = [],
@@ -585,7 +593,9 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
   useEffect(() => {
     const editingPinnedTarget =
       isEditing && editTask?.dispatch.mode === 'pinned' && targetNode === editTask.dispatch.target_node;
-    if (!open || editingNodeLocal || isLockedToNode || editingPinnedTarget || nodeCandidates.length === 0) return;
+    const prefillPinnedTarget =
+      initialFiles?.source === 'node' && Boolean(initialFiles.session) && targetNode === initialFiles.session;
+    if (!open || editingNodeLocal || isLockedToNode || editingPinnedTarget || prefillPinnedTarget || nodeCandidates.length === 0) return;
     setCandidateNodes((prev) => {
       const next = prev.filter((k) => installedNodeKeySet.has(k));
       return next.length === prev.length ? prev : next;
@@ -596,7 +606,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         setTargetNode(installedNodeCandidates[0]?.node_key || '');
       }
     }
-  }, [open, editingNodeLocal, nodeCandidates, installedNodeCandidates, installedNodeKeySet, targetNode]);
+  }, [open, editingNodeLocal, isLockedToNode, isEditing, editTask, initialFiles, nodeCandidates, installedNodeCandidates, installedNodeKeySet, targetNode]);
 
   // Enforce pinned-only inputs when switching away from pinned
   useEffect(() => {
@@ -645,10 +655,31 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
     if (supportsMultiGPU && presetGpu) {
       setGpuIndex(presetGpu);
     }
+    if (initialFiles && initialFiles.paths.length > 0) {
+      const limited = initialFiles.paths.slice(0, 50);
+      if (initialFiles.source === 'rclone') {
+        setInputSource('rclone');
+        setRcloneLinesText(limited.join('\n'));
+      } else {
+        setDispatchMode('pinned');
+        if (initialFiles.session) {
+          setTargetNode(initialFiles.session);
+        }
+        if (limited.length === 1) {
+          setInputSource('remote');
+          setInputPath(limited[0]);
+        } else {
+          setMode('run');
+          setInputSource('batch');
+          setBatchPaths(limited);
+        }
+      }
+    }
   }, [
     open,
     editTask,
     initialCloneTask,
+    initialFiles,
     initialPresetId,
     initialGpuIndex,
     supportsMultiGPU,

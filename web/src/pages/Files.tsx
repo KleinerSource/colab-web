@@ -4,6 +4,7 @@ import type { AccountSummary, HealthInfo, NavTab, SessionInfo, WizardSource } fr
 import { AccountBadge, getSessionKey, isAccountReadyForColab, isColabSession, ProviderBadge } from '../components/AccountBadge';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { NodeSelect } from '../components/NodeSelect';
+import type { JasnaPrefillFilesInput } from '../components/JasnaCreateTaskModal';
 import {
   UnifiedFileWorkspace,
   type WorkspaceFocusPaneRequest,
@@ -33,6 +34,7 @@ interface FilesProps {
   onOpenTerminal?: (session: string, tabId: string, title: string) => void;
   onOpenTerminalSplit?: (session: string) => void;
   onUploadCountChange?: (activeCount: number) => void;
+  onCreateJasnaTask?: (req: JasnaPrefillFilesInput) => void;
 }
 
 export const Files: React.FC<FilesProps> = ({
@@ -51,6 +53,7 @@ export const Files: React.FC<FilesProps> = ({
   onOpenTerminal,
   onOpenTerminalSplit,
   onUploadCountChange,
+  onCreateJasnaTask,
 }) => {
   const activeSessions = useMemo(() => sessions.filter((s) => !s.is_orphan), [sessions]);
   const totalActiveNodeCount = (allSessions ?? sessions).filter((s) => !s.is_orphan).length;
@@ -291,6 +294,7 @@ export const Files: React.FC<FilesProps> = ({
           onRcloneConfiguredChange={setRcloneConfigured}
           onNavigateJasna={() => onNavigate('jasna')}
           onUploadCountChange={onUploadCountChange}
+          onCreateJasnaTask={onCreateJasnaTask}
         />
       ) : (
         <VideoDownloadPanel

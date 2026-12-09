@@ -26,6 +26,7 @@ import {
   ProviderBadge,
 } from '../components/AccountBadge';
 import { FileManagerPanel } from '../components/FileManagerPanel';
+import type { JasnaPrefillFilesInput } from '../components/JasnaCreateTaskModal';
 import { NodeSelect } from '../components/NodeSelect';
 import { NodeRequiredEmptyState } from '../components/NodeRequiredEmptyState';
 import { SSHConfigModal } from '../components/SSHConfigModal';
@@ -57,6 +58,7 @@ interface TerminalPageProps {
   onNavigate: (tab: NavTab) => void;
   onConnectionChange?: (connected: boolean, session: string, connectedCount: number) => void;
   onUploadCountChange?: (activeCount: number) => void;
+  onCreateJasnaTask?: (req: JasnaPrefillFilesInput) => void;
 }
 
 interface TerminalTab {
@@ -156,6 +158,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   onNavigate,
   onConnectionChange,
   onUploadCountChange,
+  onCreateJasnaTask,
 }) => {
   const { pushToast } = useToast();
   const confirm = useConfirm();
@@ -947,6 +950,11 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                 compact
                 onSendToTerminal={sendToTerminal}
                 onUploadCountChange={onUploadCountChange}
+                onCreateJasnaTask={
+                  onCreateJasnaTask && filesSession
+                    ? (paths) => onCreateJasnaTask({ source: 'node', session: filesSession, paths })
+                    : undefined
+                }
               />
             </div>
           </>

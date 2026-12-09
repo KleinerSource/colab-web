@@ -73,6 +73,7 @@ export interface FileManagerPanelProps {
   onSetSharedClipboard?: (clip: SharedFileClipboard | null) => void;
   onPasteFromRclone?: (destLocalDir: string) => void;
   onDropFromRclone?: (items: { path: string; name: string; is_dir: boolean }[], destLocalDir: string) => void;
+  onCreateJasnaTask?: (paths: string[]) => void;
 }
 
 interface UploadTask {
@@ -232,6 +233,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   onSetSharedClipboard,
   onPasteFromRclone,
   onDropFromRclone,
+  onCreateJasnaTask,
 }) => {
   const { pushToast } = useToast();
   const confirm = useConfirm();
@@ -731,6 +733,26 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     [entries, selectedPaths]
   );
 
+  const selectedVideoPaths = useMemo(() => {
+    if (selectedPaths.length === 0) return [];
+    const selectedSet = new Set(selectedPaths);
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    for (const e of filteredEntries) {
+      if (!e.is_dir && isVideoName(e.name) && selectedSet.has(e.path) && !seen.has(e.path)) {
+        seen.add(e.path);
+        ordered.push(e.path);
+      }
+    }
+    for (const e of entries) {
+      if (!e.is_dir && isVideoName(e.name) && selectedSet.has(e.path) && !seen.has(e.path)) {
+        seen.add(e.path);
+        ordered.push(e.path);
+      }
+    }
+    return ordered;
+  }, [filteredEntries, entries, selectedPaths]);
+
   const setLocalClipboardItems = (op: 'copy' | 'cut', items: FileEntry[]) => {
     const paths = items.map((e) => e.path);
     setClipboard({ op, paths });
@@ -1046,6 +1068,16 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
         <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
           <span className="text-sky-600 dark:text-sky-300 font-medium">已选 {selectedPaths.length} 项</span>
           <div className="flex flex-wrap items-center gap-1.5">
+            {onCreateJasnaTask && selectedVideoPaths.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onCreateJasnaTask(selectedVideoPaths)}
+                title="使用已选视频文件创建 Jasna 修复任务"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer"
+              >
+                <Film className="w-3 h-3" /> 创建任务 ({selectedVideoPaths.length})
+              </button>
+            )}
             {onRequestTransferToRclone && (
               <>
                 <button
@@ -1282,6 +1314,16 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                     )}
 
                     <div className="flex items-center gap-0.5">
+                      {onCreateJasnaTask && isVideo && (
+                        <button
+                          type="button"
+                          onClick={() => onCreateJasnaTask([item.path])}
+                          title="使用此视频创建 Jasna 任务"
+                          className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-amber-500/15 text-amber-500 cursor-pointer"
+                        >
+                          <Film className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       {onRequestTransferToRclone && (
                         <button
                           type="button"

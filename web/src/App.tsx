@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Lock } from 'lucide-react';
 import { api, saveToken, subscribeGlobalEvents } from './api/client';
-import { isAccountReadyForColab } from './components/AccountBadge';
+import { getSessionKey, isAccountReadyForColab } from './components/AccountBadge';
 import { CreateDeviceModal } from './components/CreateDeviceModal';
+import { JasnaCreateTaskModal, type JasnaPrefillFilesInput } from './components/JasnaCreateTaskModal';
 import { Layout, type NavTab } from './components/Layout';
 import { LogCenterDrawer } from './components/LogCenterDrawer';
 import { SetupWizardModal } from './components/SetupWizardModal';
@@ -19,7 +20,7 @@ import { Packages } from './pages/Packages';
 import { SettingsPage } from './pages/Settings';
 import { TerminalPage, type TerminalAttachRequest } from './pages/Terminal';
 import { Workbench } from './pages/Workbench';
-import type { AccountSummary, ActivityLogEntry, HealthInfo, JasnaKeysSnapshot, Job, RuntimeAlertEvent, SessionInfo, TaskPoolSnapshot, UsageInfo, WizardSource } from './types';
+import type { AccountSummary, ActivityLogEntry, HealthInfo, JasnaConfigResponse, JasnaKeysSnapshot, Job, RuntimeAlertEvent, SessionInfo, TaskPoolSnapshot, UsageInfo, WizardSource } from './types';
 import {
   COLAB_RUNTIME_HOURS_PRO_PLUS,
   COLAB_RUNTIME_HOURS_STANDARD,
@@ -80,6 +81,8 @@ const AppInner: React.FC = () => {
   const [filesSubTabReq, setFilesSubTabReq] = useState<FilesSubTabRequest | null>(null);
   const [openSplitSignal, setOpenSplitSignal] = useState(0);
   const [attachTabReq, setAttachTabReq] = useState<TerminalAttachRequest | null>(null);
+  const [quickCreateTaskReq, setQuickCreateTaskReq] = useState<JasnaPrefillFilesInput | null>(null);
+  const [quickJasnaCfgMeta, setQuickJasnaCfgMeta] = useState<JasnaConfigResponse | null>(null);
   const [recentLogs, setRecentLogs] = useState<ActivityLogEntry[]>([]);
   const [taskPool, setTaskPool] = useState<TaskPoolSnapshot | null>(null);
   const [jasnaKeys, setJasnaKeys] = useState<JasnaKeysSnapshot | null>(null);
@@ -619,6 +622,41 @@ const AppInner: React.FC = () => {
     pushRoute('files', sess);
   }, []);
 
+  const openCreateJasnaTaskFromFiles = useCallback(
+    (req: JasnaPrefillFilesInput) => {
+      const cleaned: string[] = [];
+      const seen = new Set<string>();
+      for (const raw of req.paths) {
+        const p = raw.trim();
+        if (p && !seen.has(p)) {
+          seen.add(p);
+          cleaned.push(p);
+        }
+      }
+      if (cleaned.length === 0) return;
+      if (cleaned.length > 50) {
+        pushToast({ type: 'warning', title: '单批最多支持 50 个视频，已自动选取前 50 个' });
+      }
+      setQuickCreateTaskReq({ ...req, paths: cleaned.slice(0, 50) });
+      if (!quickJasnaCfgMeta) {
+        void api
+          .getJasnaConfig()
+          .then(setQuickJasnaCfgMeta)
+          .catch((err) => {
+            pushToast({
+              type: 'error',
+              title: '加载 Jasna 配置失败',
+              detail: err instanceof Error ? err.message : String(err),
+            });
+          });
+      }
+      if (!taskPool) {
+        void api.listManagedTasks().then(setTaskPool).catch(() => {});
+      }
+    },
+    [quickJasnaCfgMeta, taskPool, pushToast]
+  );
+
   const scopedSessions = React.useMemo(() => {
     if (accountScope === 'all') return sessions;
     if (accountScope === 'provider:local') return sessions.filter((s) => s.provider === 'local');
@@ -795,6 +833,7 @@ const AppInner: React.FC = () => {
             onOpenCreateColab={() => openCreateColab()}
             onNavigate={navigate}
             onOpenRcloneFiles={openRcloneFiles}
+            onCreateJasnaTask={openCreateJasnaTaskFromFiles}
             onOpenTerminal={(sess, tabId, title) => {
               setAttachTabReq({ seq: Date.now(), session: sess, tabId, title });
               navigate('terminal', sess);
@@ -832,6 +871,7 @@ const AppInner: React.FC = () => {
               onOpenWizard={openWizard}
               onNavigate={navigate}
               onUploadCountChange={setFilesUploads}
+              onCreateJasnaTask={openCreateJasnaTaskFromFiles}
               onOpenTerminal={(sess, tabId, title) => {
                 setAttachTabReq({ seq: Date.now(), session: sess, tabId, title });
                 navigate('terminal', sess);
@@ -861,6 +901,7 @@ const AppInner: React.FC = () => {
               onNavigate={navigate}
               onConnectionChange={handleTerminalConnChange}
               onUploadCountChange={setTerminalUploads}
+              onCreateJasnaTask={openCreateJasnaTaskFromFiles}
             />
           </div>
         )}
@@ -977,6 +1018,27 @@ const AppInner: React.FC = () => {
         onMarkAllRead={markAllLogsRead}
         onOpenFullCenter={() => navigate('logs')}
         onNavigate={navigate}
+      />
+
+      <JasnaCreateTaskModal
+        open={quickCreateTaskReq !== null}
+        session={quickCreateTaskReq?.session || ''}
+        sessionExists={Boolean(
+          quickCreateTaskReq && sessions.some((s) => getSessionKey(s) === quickCreateTaskReq.session)
+        )}
+        selectedNode={
+          sessions.find((s) => getSessionKey(s) === quickCreateTaskReq?.session) || null
+        }
+        allSessions={sessions}
+        nodeCandidates={taskPool?.nodes || []}
+        jasnaKeys={jasnaKeys}
+        cfgMeta={quickJasnaCfgMeta}
+        initialFiles={quickCreateTaskReq}
+        onClose={() => setQuickCreateTaskReq(null)}
+        onPublished={() => {
+          void api.listManagedTasks().then(setTaskPool).catch(() => {});
+        }}
+        onConfigUpdated={(updated) => setQuickJasnaCfgMeta(updated)}
       />
     </>
   );

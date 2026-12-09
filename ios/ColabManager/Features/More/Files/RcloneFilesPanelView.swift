@@ -36,6 +36,7 @@ struct RcloneFilesPanelView: View {
     var onConfigChanged: ((Bool, [String]) -> Void)? = nil
     var onRequestTransferToLocal: (([RcloneTransferSourceInput], String, String) -> Void)? = nil
     var onOpenJasnaConfig: (() -> Void)? = nil
+    var onCreateJasnaTask: (([String]) -> Void)? = nil
 
     @State private var loadedSession = ""
     @State private var currentPath = ""
@@ -667,6 +668,18 @@ struct RcloneFilesPanelView: View {
 
             if !selectionMode {
                 HStack(spacing: 2) {
+                    if isVideoEntry(entry), let onCreateJasnaTask {
+                        Button {
+                            onCreateJasnaTask([entry.path])
+                        } label: {
+                            Image(systemName: "film.stack")
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                                .padding(6)
+                        }
+                        .accessibilityLabel("创建 Jasna 任务")
+                        .buttonStyle(.plain)
+                    }
                     if let onRequestTransferToLocal {
                         Button {
                             onRequestTransferToLocal(
@@ -706,6 +719,14 @@ struct RcloneFilesPanelView: View {
         }
         .background(isSelected && selectionMode ? Color.accentColor.opacity(0.08) : Color.clear)
         .contextMenu {
+            if isVideoEntry(entry), let onCreateJasnaTask {
+                Button {
+                    onCreateJasnaTask([entry.path])
+                } label: {
+                    Label("创建 Jasna 任务", systemImage: "film.stack")
+                }
+                Divider()
+            }
             if let onRequestTransferToLocal {
                 Button {
                     onRequestTransferToLocal(
@@ -749,9 +770,17 @@ struct RcloneFilesPanelView: View {
     }
 
     private var batchActionBar: some View {
-        HStack(spacing: 12) {
+        let videoPaths = selectedEntries.filter { isVideoEntry($0) }.map(\.path)
+        return HStack(spacing: 12) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
+                    if !videoPaths.isEmpty, let onCreateJasnaTask {
+                        Button("创建任务 (\(videoPaths.count))") {
+                            onCreateJasnaTask(videoPaths)
+                        }
+                        .foregroundColor(.orange)
+                        .fontWeight(.semibold)
+                    }
                     Button("复制路径") {
                         copySelectedPaths()
                     }
@@ -783,15 +812,29 @@ struct RcloneFilesPanelView: View {
         .background(.ultraThinMaterial)
     }
 
+    private func isVideoEntry(_ entry: RcloneEntry) -> Bool {
+        if entry.isDir { return false }
+        let lower = entry.name.lowercased()
+        let mime = (entry.mimeType ?? "").lowercased()
+        return lower.hasSuffix(".mp4")
+            || lower.hasSuffix(".mkv")
+            || lower.hasSuffix(".mov")
+            || lower.hasSuffix(".webm")
+            || lower.hasSuffix(".avi")
+            || lower.hasSuffix(".ts")
+            || lower.hasSuffix(".flv")
+            || lower.hasSuffix(".m4v")
+            || lower.hasSuffix(".wmv")
+            || mime.hasPrefix("video/")
+    }
+
     @ViewBuilder
     private func entryIcon(_ entry: RcloneEntry) -> some View {
         if entry.isDir {
             Image(systemName: "folder.fill")
                 .foregroundColor(.orange)
         } else {
-            let lower = entry.name.lowercased()
-            let mime = (entry.mimeType ?? "").lowercased()
-            if lower.hasSuffix(".mp4") || lower.hasSuffix(".mkv") || lower.hasSuffix(".mov") || lower.hasSuffix(".webm") || lower.hasSuffix(".avi") || mime.hasPrefix("video/") {
+            if isVideoEntry(entry) {
                 Image(systemName: "film")
                     .foregroundColor(.green)
             } else if lower.hasSuffix(".zip") || lower.hasSuffix(".tar") || lower.hasSuffix(".gz") || lower.hasSuffix(".7z") || lower.hasSuffix(".rar") {

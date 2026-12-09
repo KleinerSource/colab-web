@@ -75,6 +75,8 @@ struct FileManagerView: View {
     @State private var prevTransferStages: [String: String] = [:]
     @State private var pendingTransferDraft: PendingRcloneTransferDraft?
     @State private var showTransferQueueSheet = false
+    @State private var jasnaPrefillTarget: JasnaPrefillFilesInput?
+    @State private var jasnaCfgMeta: JasnaConfigResponse?
 
     private var activeSessions: [SessionInfo] {
         store.filteredActiveSessions
@@ -233,6 +235,18 @@ struct FileManagerView: View {
                 )
                 .environmentObject(store)
             }
+            .sheet(item: $jasnaPrefillTarget) { target in
+                JasnaPublishTaskSheet(
+                    cfgMeta: $jasnaCfgMeta,
+                    initialSession: target.session,
+                    initialFiles: target,
+                    onPublished: { _ in
+                        editMode = .inactive
+                        selection.removeAll()
+                    }
+                )
+                .environmentObject(store)
+            }
             .task(id: selectedSession) {
                 transfers = []
                 prevTransferStages = [:]
@@ -322,6 +336,9 @@ struct FileManagerView: View {
                             },
                             onRequestTransferToLocal: { sources, op, sourceDir in
                                 openTransferToLocalDraft(sources: sources, op: op, sourceDir: sourceDir)
+                            },
+                            onCreateJasnaTask: { paths in
+                                openCreateJasnaTask(source: .rclone, paths: paths)
                             }
                         )
                     } else {
@@ -816,16 +833,29 @@ struct FileManagerView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 } else if editMode != .active {
-                    Button {
-                        Task { await downloadAndShare(entry) }
-                    } label: {
-                        Image(systemName: "arrow.down.circle")
-                            .font(.body)
-                            .foregroundColor(.accentColor)
+                    HStack(spacing: 10) {
+                        if entry.isVideo {
+                            Button {
+                                openCreateJasnaTask(source: .node, paths: [entry.path])
+                            } label: {
+                                Image(systemName: "film.stack")
+                                    .font(.body)
+                                    .foregroundColor(.orange)
+                            }
+                            .accessibilityLabel("创建 Jasna 任务")
+                            .buttonStyle(.borderless)
+                        }
+                        Button {
+                            Task { await downloadAndShare(entry) }
+                        } label: {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.body)
+                                .foregroundColor(.accentColor)
+                        }
+                        .accessibilityLabel("下载")
+                        .buttonStyle(.borderless)
+                        .disabled(downloadingPath != nil)
                     }
-                    .accessibilityLabel("下载")
-                    .buttonStyle(.borderless)
-                    .disabled(downloadingPath != nil)
                 }
             }
         }
@@ -834,6 +864,14 @@ struct FileManagerView: View {
 
     @ViewBuilder
     private func fileContextMenu(_ entry: FileEntry) -> some View {
+        if !entry.isDir && entry.isVideo {
+            Button {
+                openCreateJasnaTask(source: .node, paths: [entry.path])
+            } label: {
+                Label("创建 Jasna 任务", systemImage: "film.stack")
+            }
+            Divider()
+        }
         if entry.isDir {
             Button {
                 Task { await downloadAndShare(entry) }
@@ -976,10 +1014,67 @@ struct FileManagerView: View {
         }
     }
 
+    private var selectedVideoPaths: [String] {
+        var ordered: [String] = []
+        var seen = Set<String>()
+        for entry in filteredEntries where !entry.isDir && entry.isVideo && selection.contains(entry.path) {
+            if seen.insert(entry.path).inserted {
+                ordered.append(entry.path)
+            }
+        }
+        for entry in entries where !entry.isDir && entry.isVideo && selection.contains(entry.path) {
+            if seen.insert(entry.path).inserted {
+                ordered.append(entry.path)
+            }
+        }
+        return ordered
+    }
+
+    private func openCreateJasnaTask(source: JasnaPrefillFilesInput.Source, paths: [String]) {
+        var cleaned: [String] = []
+        var seen = Set<String>()
+        for raw in paths {
+            let p = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !p.isEmpty && seen.insert(p).inserted {
+                cleaned.append(p)
+            }
+        }
+        guard !cleaned.isEmpty, !selectedSession.isEmpty else { return }
+        if cleaned.count > 50 {
+            store.showToast(.warning, title: "单批最多支持 50 个视频，已自动选取前 50 个")
+            cleaned = Array(cleaned.prefix(50))
+        }
+        let targetSess = selectedSession
+        let pickedPaths = cleaned
+        Task {
+            if jasnaCfgMeta == nil {
+                jasnaCfgMeta = try? await store.api.getJasnaConfig()
+            }
+            if store.taskPool == nil {
+                await store.refreshTaskPool()
+            }
+            await MainActor.run {
+                jasnaPrefillTarget = JasnaPrefillFilesInput(
+                    source: source,
+                    session: targetSess,
+                    paths: pickedPaths
+                )
+            }
+        }
+    }
+
     private var batchActionToolbar: some View {
-        HStack(spacing: 12) {
+        let videoPaths = selectedVideoPaths
+        return HStack(spacing: 12) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
+                    if !videoPaths.isEmpty {
+                        Button("创建任务 (\(videoPaths.count))") {
+                            openCreateJasnaTask(source: .node, paths: videoPaths)
+                        }
+                        .foregroundColor(.orange)
+                        .fontWeight(.semibold)
+                    }
                     Button("复制路径") {
                         copySelectedPaths()
                     }

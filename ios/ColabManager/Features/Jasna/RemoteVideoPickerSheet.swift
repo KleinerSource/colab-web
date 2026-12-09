@@ -420,8 +420,11 @@ struct RemoteVideoPickerSheet: View {
                                                 .font(.caption)
                                                 .foregroundStyle(.tertiary)
                                         }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
+                                    .contentShape(Rectangle())
 
                                     if mode == .directory {
                                         Button("选定") {
@@ -459,8 +462,11 @@ struct RemoteVideoPickerSheet: View {
                                         }
                                         Spacer()
                                     }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .contentShape(Rectangle())
                                 .disabled(mode == .directory)
                             }
                         }

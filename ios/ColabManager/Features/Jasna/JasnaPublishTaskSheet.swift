@@ -1,5 +1,17 @@
 import SwiftUI
 
+struct JasnaPrefillFilesInput: Identifiable, Equatable {
+    enum Source: Equatable {
+        case node
+        case rclone
+    }
+
+    let id = UUID()
+    let source: Source
+    let session: String
+    let paths: [String]
+}
+
 struct JasnaPublishTaskSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
@@ -9,6 +21,7 @@ struct JasnaPublishTaskSheet: View {
     var initialDispatchMode: DispatchMode? = nil
     var lockedToNode: Bool = false
     var initialCloneTask: ManagedTask? = nil
+    var initialFiles: JasnaPrefillFilesInput? = nil
     var editTask: ManagedTask? = nil
     var onPublished: (([ManagedTask]) -> Void)? = nil
 
@@ -732,82 +745,188 @@ struct JasnaPublishTaskSheet: View {
                         .foregroundColor(.orange)
                 }
             } else if inputSource == "remote" {
-                HStack {
-                    TextField("节点文件路径", text: $remoteFilePath)
+                HStack(spacing: 8) {
+                    TextField("输入或浏览节点文件路径", text: $remoteFilePath)
                         .font(.caption.monospaced())
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    Button("浏览") { showVideoPicker = true }
-                        .disabled(targetNode.isEmpty)
+                    Button {
+                        showVideoPicker = true
+                    } label: {
+                        Label("浏览", systemImage: "folder")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.accentColor.opacity(0.15))
+                            .foregroundColor(.accentColor)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(targetNode.isEmpty)
+                    .opacity(targetNode.isEmpty ? 0.45 : 1.0)
                 }
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             } else if inputSource == "batch" {
-                HStack {
+                let trimmedManual = manualBatchPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                HStack(spacing: 8) {
                     TextField("输入节点文件路径后添加", text: $manualBatchPath)
                         .font(.caption.monospaced())
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    Button("添加") {
-                        let p = manualBatchPath.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if batchPaths.count >= maxBatchItems {
-                            store.showToast(.warning, title: "最多支持 \(maxBatchItems) 个批量文件")
-                            return
+                        .submitLabel(.done)
+                        .onSubmit {
+                            addManualBatchPath()
                         }
-                        if !p.isEmpty && !batchPaths.contains(p) {
-                            batchPaths.append(p)
-                            manualBatchPath = ""
-                        }
+                    Button {
+                        addManualBatchPath()
+                    } label: {
+                        Text("添加")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(trimmedManual.isEmpty ? Color.secondary.opacity(0.14) : Color.accentColor.opacity(0.16))
+                            .foregroundColor(trimmedManual.isEmpty ? .secondary : .accentColor)
+                            .clipShape(Capsule())
                     }
-                    Button("浏览多选") { showMultiVideoPicker = true }
-                        .disabled(targetNode.isEmpty)
+                    .buttonStyle(.borderless)
+                    .disabled(trimmedManual.isEmpty)
                 }
-                if !batchPaths.isEmpty {
-                    Text("已添加 \(batchPaths.count) / \(maxBatchItems) 个文件（按顺序执行）")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                    ForEach(Array(batchPaths.enumerated()), id: \.offset) { idx, path in
-                        HStack(spacing: 6) {
-                            Text("\(idx + 1).")
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+
+                Button {
+                    showMultiVideoPicker = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Label("从节点浏览并多选视频", systemImage: "folder.badge.plus")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(targetNode.isEmpty ? .secondary : .accentColor)
+                        Spacer()
+                        if !batchPaths.isEmpty {
+                            Text("已选 \(batchPaths.count)")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundColor(.secondary)
-                            Text(path)
-                                .font(.caption2.monospaced())
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer()
-                            if idx > 0 {
-                                Button {
-                                    batchPaths.swapAt(idx, idx - 1)
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(targetNode.isEmpty)
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+
+                if !batchPaths.isEmpty {
+                    HStack {
+                        Text("已添加 \(batchPaths.count) / \(maxBatchItems) 个文件（按顺序执行）")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Button(role: .destructive) {
+                            batchPaths.removeAll()
+                        } label: {
+                            Text("清空")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.red)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+
+                    ForEach(Array(batchPaths.enumerated()), id: \.offset) { idx, path in
+                        let nsPath = path as NSString
+                        let fileName = nsPath.lastPathComponent
+                        let parentDir = nsPath.deletingLastPathComponent
+                        HStack(spacing: 8) {
+                            Text("\(idx + 1)")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundColor(.secondary)
+                                .frame(minWidth: 20, minHeight: 20)
+                                .padding(.horizontal, 4)
+                                .background(Color.secondary.opacity(0.14))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(fileName.isEmpty ? path : fileName)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                if !parentDir.isEmpty && parentDir != "/" && parentDir != "." {
+                                    Text(parentDir)
+                                        .font(.caption2.monospaced())
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            HStack(spacing: 10) {
+                                if idx > 0 {
+                                    Button {
+                                        batchPaths.swapAt(idx, idx - 1)
+                                    } label: {
+                                        Image(systemName: "chevron.up")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(.secondary)
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                                if idx < batchPaths.count - 1 {
+                                    Button {
+                                        batchPaths.swapAt(idx, idx + 1)
+                                    } label: {
+                                        Image(systemName: "chevron.down")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(.secondary)
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                                Button(role: .destructive) {
+                                    batchPaths.remove(at: idx)
                                 } label: {
-                                    Image(systemName: "arrow.up")
+                                    Image(systemName: "minus.circle.fill")
+                                        .font(.body)
+                                        .foregroundStyle(.red)
                                 }
                                 .buttonStyle(.borderless)
                             }
-                            if idx < batchPaths.count - 1 {
-                                Button {
-                                    batchPaths.swapAt(idx, idx + 1)
-                                } label: {
-                                    Image(systemName: "arrow.down")
-                                }
-                                .buttonStyle(.borderless)
-                            }
+                        }
+                        .padding(.vertical, 2)
+                        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
                                 batchPaths.remove(at: idx)
                             } label: {
-                                Image(systemName: "minus.circle.fill")
+                                Label("移除", systemImage: "trash")
                             }
-                            .buttonStyle(.borderless)
+                            .tint(.red)
                         }
                     }
                 }
             } else if inputSource == "dir" {
-                HStack {
+                HStack(spacing: 8) {
                     TextField("节点输入目录", text: $inputDir)
                         .font(.caption.monospaced())
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    Button("浏览") { showInputDirPicker = true }
-                        .disabled(targetNode.isEmpty)
+                    Button {
+                        showInputDirPicker = true
+                    } label: {
+                        Label("浏览", systemImage: "folder")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.accentColor.opacity(0.15))
+                            .foregroundColor(.accentColor)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(targetNode.isEmpty)
+                    .opacity(targetNode.isEmpty ? 0.45 : 1.0)
                 }
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             }
 
             if multiItemCount > 1 && inputSource != "dir" {
@@ -1352,6 +1471,27 @@ struct JasnaPublishTaskSheet: View {
         } else if let initMode = initialDispatchMode {
             dispatchMode = initMode
         }
+
+        if let prefill = initialFiles, !prefill.paths.isEmpty {
+            let limited = Array(prefill.paths.prefix(maxBatchItems))
+            if prefill.source == .rclone {
+                inputSource = "rclone"
+                rclonePathsText = limited.joined(separator: "\n")
+            } else {
+                dispatchMode = .pinned
+                if !prefill.session.isEmpty {
+                    targetNode = prefill.session
+                }
+                if limited.count == 1 {
+                    inputSource = "remote"
+                    remoteFilePath = limited[0]
+                } else {
+                    mode = "run"
+                    inputSource = "batch"
+                    batchPaths = limited
+                }
+            }
+        }
     }
 
     private func applyConfigDefaults(_ cfg: JasnaConfig) {
@@ -1721,5 +1861,18 @@ struct JasnaPublishTaskSheet: View {
         } catch {
             store.showToast(.error, title: isEditing ? "更新任务失败" : "发布任务失败", detail: error.localizedDescription)
         }
+    }
+
+    private func addManualBatchPath() {
+        let p = manualBatchPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !p.isEmpty else { return }
+        if batchPaths.count >= maxBatchItems {
+            store.showToast(.warning, title: "最多支持 \(maxBatchItems) 个批量文件")
+            return
+        }
+        if !batchPaths.contains(p) {
+            batchPaths.append(p)
+        }
+        manualBatchPath = ""
     }
 }

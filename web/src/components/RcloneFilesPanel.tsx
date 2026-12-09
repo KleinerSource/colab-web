@@ -75,6 +75,15 @@ function formatModTime(raw?: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function isRcloneVideo(entry: RcloneEntry): boolean {
+  if (entry.is_dir) return false;
+  const lowerName = entry.name.toLowerCase();
+  return (
+    /\.(mp4|mkv|mov|avi|webm|ts|flv|m4v|wmv)$/i.test(lowerName) ||
+    (entry.mime_type || '').startsWith('video/')
+  );
+}
+
 type RcloneModalAction =
   | { type: 'mkdir'; name: string }
   | { type: 'rename'; entry: RcloneEntry; draft: string };
@@ -101,6 +110,7 @@ export interface RcloneFilesPanelProps {
   onPasteFromLocal?: (destRcloneDir: string) => void;
   onPasteFromRclone?: (destRcloneDir: string) => void;
   onDropFromLocal?: (items: { path: string; name: string; is_dir: boolean }[], destRcloneDir: string) => void;
+  onCreateJasnaTask?: (paths: string[]) => void;
 }
 
 export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
@@ -122,6 +132,7 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
   onPasteFromLocal,
   onPasteFromRclone,
   onDropFromLocal,
+  onCreateJasnaTask,
 }) => {
   const { pushToast } = useToast();
   const confirm = useConfirm();
@@ -242,6 +253,26 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
     () => selectedEntries.map((e) => ({ path: e.path, name: e.name, is_dir: e.is_dir })),
     [selectedEntries]
   );
+
+  const selectedVideoPaths = useMemo(() => {
+    if (selectedPaths.length === 0) return [];
+    const selectedSet = new Set(selectedPaths);
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    for (const e of filteredEntries) {
+      if (isRcloneVideo(e) && selectedSet.has(e.path) && !seen.has(e.path)) {
+        seen.add(e.path);
+        ordered.push(e.path);
+      }
+    }
+    for (const e of result?.entries || []) {
+      if (isRcloneVideo(e) && selectedSet.has(e.path) && !seen.has(e.path)) {
+        seen.add(e.path);
+        ordered.push(e.path);
+      }
+    }
+    return ordered;
+  }, [filteredEntries, result?.entries, selectedPaths]);
 
   const allVisibleSelected =
     filteredEntries.length > 0 && filteredEntries.every((e) => selectedPaths.includes(e.path));
@@ -818,6 +849,16 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
           <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
             <span className="text-emerald-700 dark:text-emerald-300 font-medium">已选 {selectedPaths.length} 项</span>
             <div className="flex flex-wrap items-center gap-1.5">
+              {onCreateJasnaTask && selectedVideoPaths.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onCreateJasnaTask(selectedVideoPaths)}
+                  title="使用已选云盘视频创建 Jasna 修复任务"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer"
+                >
+                  <Film className="w-3 h-3" /> 创建任务 ({selectedVideoPaths.length})
+                </button>
+              )}
               {onRequestTransferToLocal && (
                 <>
                   <button
@@ -978,7 +1019,7 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
             <div className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
               {filteredEntries.map((entry) => {
                 const lowerName = entry.name.toLowerCase();
-                const isVideo = /\.(mp4|mkv|mov|webm|avi)$/i.test(lowerName) || (entry.mime_type || '').startsWith('video/');
+                const isVideo = isRcloneVideo(entry);
                 const isArchive = /\.(zip|tar|gz|7z|rar)$/i.test(lowerName);
                 const busyDelete = deletingPath === entry.path;
                 const checked = selectedPaths.includes(entry.path);
@@ -1050,6 +1091,16 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
                     )}
 
                     <div className="flex items-center gap-0.5 shrink-0">
+                      {onCreateJasnaTask && isVideo && (
+                        <button
+                          type="button"
+                          title="使用此云盘视频创建 Jasna 任务"
+                          onClick={() => onCreateJasnaTask([entry.path])}
+                          className="inline-flex items-center justify-center p-1 rounded-lg hover:bg-amber-500/15 text-amber-500 cursor-pointer"
+                        >
+                          <Film className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       {onRequestTransferToLocal && (
                         <button
                           type="button"

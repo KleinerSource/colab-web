@@ -6,6 +6,9 @@
 
 ### 新增特性
 
+- **Web 与 iOS 文件管理器支持从视频文件单选/多选快捷创建并发布 Jasna 任务（[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`FileManagerPanel.tsx`](web/src/components/FileManagerPanel.tsx)、[`RcloneFilesPanel.tsx`](web/src/components/RcloneFilesPanel.tsx)、[`UnifiedFileWorkspace.tsx`](web/src/components/UnifiedFileWorkspace.tsx)、[`App.tsx`](web/src/App.tsx)、[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)、[`RcloneFilesPanelView.swift`](ios/ColabManager/Features/More/Files/RcloneFilesPanelView.swift)）**：
+  - 在节点本地文件列表与 rclone 云盘文件列表中均新增视频文件快捷「创建任务」行内按钮（iOS 同步加入长按上下文菜单）及多选工具栏「创建任务 (N)」入口（自动过滤目录与非视频文件并保留列表显示顺序，上限 50 个）；
+  - 点击后直接拉起 Jasna 任务发布弹窗/表单并自动预填对应输入源与路径：节点单文件自动切换为指定节点 + `节点文件 (remote)`、多选自动切换为 `节点多文件 (batch)`、云盘单选/多选自动切换为 `rclone 路径`。
 - **Jasna Key 池管理器与全局 3 进程 / 3 设备授权配额调度（Worker + 后端 + Web + iOS）**：
   - **Worker 多 Key 隔离运行与双锁约束（[`cmd/colab-worker`](cmd/colab-worker/main.go)、[`nvidia_jasna.go`](cmd/colab-worker/nvidia_jasna.go)、[`task.go`](cmd/colab-worker/task.go)、[`queue.go`](cmd/colab-worker/queue.go)）**：`colab-worker` 升级至 `2.7.0`；按托管 `key_id` 将授权隔离存放于 `$HOME/.jasna-studio/keys/<key_id>`，同时保留旧版 `config-online` 兼容；新增 `deactivate-key` 子命令并实行节点槽位锁与 Key 槽位锁（`3` 进程上限）双重锁定，将单节点并发手动上限放开至 `24`（配合多卡绑定多 Key）。
   - **加密隔离 Key 存储与智能配额调度引擎（[`keys_store.go`](internal/jasna/keys_store.go)、[`keys_manager.go`](internal/jasna/keys_manager.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`config.go`](internal/config/config.go)）**：独立以 `0600` 权限持久化于 `jasna_keys.json`，不在 `config.json`、接口、SSE 或事件日志中泄露明文激活码；支持为每个 Key 手动配置**剩余可用次数（`0~3`）**以扣除已在 Jasna Studio 外占用的设备名额，调度器实时统筹全局各 Key 运行进程数（`<= max_slots`）、独立绑定设备数（`<= max_slots`）及 15 分钟设备冷却租约，支持批量激活预演/均衡分配与调度策略 `target_key_id` 定向调度。
@@ -61,6 +64,10 @@
 
 ### 问题修复
 
+- **修复 iOS「新建视频任务」表单「影片输入源」行样式错乱与按钮拥挤的问题（[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)）**：
+  - 将「节点多文件」中原本挤在同一行的手动输入与「添加 / 浏览多选」拆分为规范输入行（胶囊式「添加」按钮 + 回车提交）与全宽「从节点浏览并多选视频」原生入口行，为单文件/目录「浏览」按钮补充胶囊样式与 `.buttonStyle(.borderless)` 防误触，并对齐各行 `.listRowSeparatorLeading` 分隔线；
+  - 为已添加文件列表增加「清空」快捷按钮、文件名与父目录分层展示、序号徽章、`chevron.up/down` 排序与红色移除/左滑删除。
+- **修复 iOS 端「多选 VM 视频 / 选择远程文件」右侧空白区域点击无反应的问题（[`RemoteVideoPickerSheet.swift`](ios/ColabManager/Features/Jasna/RemoteVideoPickerSheet.swift)）**：为目录行与视频行的 `.plain` 按钮标签补充 `.frame(maxWidth: .infinity, alignment: .leading)` 与 `.contentShape(Rectangle())`，确保整行任意横向位置均可正常触发进入目录或勾选切换。
 - **修复 Web 模态框 / 抽屉开启时鼠标滚轮仍滚动主界面滚动条的问题（[`useScrollLock.ts`](web/src/utils/useScrollLock.ts)、[`Modal.tsx`](web/src/components/ui/Modal.tsx)、[`Layout.tsx`](web/src/components/Layout.tsx)、[`TerminalModal.tsx`](web/src/components/TerminalModal.tsx)、[`LogCenterDrawer.tsx`](web/src/components/LogCenterDrawer.tsx)）**：
   - 新增支持嵌套计数的全局滚动锁 Hook `useScrollLock`，在弹窗/抽屉或移动端侧栏开启时锁定 `html`/`body` 与主内容区 `[data-app-scroll-container="true"]` 滚动并自动补偿滚动条宽度，防止页面横向抖动；
   - 将 `Modal`、`TerminalModal` 与 `LogCenterDrawer` 统一通过 `createPortal(..., document.body)` 挂载到顶层 DOM，并为遮罩层与内部滚动区添加 `overscroll-none` / `overscroll-contain`，彻底阻断滚轮与触摸滚动事件穿透到主界面。

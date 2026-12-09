@@ -878,34 +878,59 @@ struct FileManagerView: View {
         }
     }
 
+    private func copySelectedPaths() {
+        var ordered = filteredEntries.filter { selection.contains($0.path) }.map(\.path)
+        var seen = Set(ordered)
+        for entry in entries where selection.contains(entry.path) && seen.insert(entry.path).inserted {
+            ordered.append(entry.path)
+        }
+        for path in selection.sorted() where seen.insert(path).inserted {
+            ordered.append(path)
+        }
+        guard !ordered.isEmpty else { return }
+        UIPasteboard.general.string = ordered.joined(separator: "\n")
+        if ordered.count == 1 {
+            store.showToast(.success, title: "已复制路径", detail: ordered[0])
+        } else {
+            store.showToast(.success, title: "已复制 \(ordered.count) 条路径", detail: "\(ordered[0]) 等 \(ordered.count) 项")
+        }
+    }
+
     private var batchActionToolbar: some View {
-        HStack(spacing: 14) {
-            if !embedded && rcloneConfigured {
-                Button("传云盘") {
-                    let picked = entries.filter { selection.contains($0.path) }
-                    openTransferToRcloneDraft(entries: picked, op: "copy")
+        HStack(spacing: 12) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    Button("复制路径") {
+                        copySelectedPaths()
+                    }
+                    if !embedded && rcloneConfigured {
+                        Button("传云盘") {
+                            let picked = entries.filter { selection.contains($0.path) }
+                            openTransferToRcloneDraft(entries: picked, op: "copy")
+                        }
+                    }
+                    Button("移动") {
+                        batchTargetPaths = Array(selection)
+                        batchDestInput = currentPath
+                        batchMoveMode = "move"
+                    }
+                    Button("复制") {
+                        batchTargetPaths = Array(selection)
+                        batchDestInput = currentPath
+                        batchMoveMode = "copy"
+                    }
+                    Button("压缩") {
+                        batchTargetPaths = Array(selection)
+                        batchDestInput = (currentPath as NSString).appendingPathComponent("archive.zip")
+                        batchMoveMode = "compress"
+                    }
                 }
             }
-            Button("移动") {
-                batchTargetPaths = Array(selection)
-                batchDestInput = currentPath
-                batchMoveMode = "move"
-            }
-            Button("复制") {
-                batchTargetPaths = Array(selection)
-                batchDestInput = currentPath
-                batchMoveMode = "copy"
-            }
-            Button("压缩") {
-                batchTargetPaths = Array(selection)
-                batchDestInput = (currentPath as NSString).appendingPathComponent("archive.zip")
-                batchMoveMode = "compress"
-            }
-            Spacer()
             Button("删除 (\(selection.count))", role: .destructive) {
                 confirmDeletePaths = Array(selection)
                 showDeleteConfirm = true
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
         .font(.subheadline.weight(.medium))
         .padding(.horizontal, 16)

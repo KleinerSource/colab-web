@@ -14,6 +14,8 @@
 
 ### 功能与体验优化
 
+- **文件管理器新增选择文件批量「复制路径」功能（Web + iOS，[`FileManagerPanel.tsx`](web/src/components/FileManagerPanel.tsx)、[`RcloneFilesPanel.tsx`](web/src/components/RcloneFilesPanel.tsx)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)、[`RcloneFilesPanelView.swift`](ios/ColabManager/Features/More/Files/RcloneFilesPanelView.swift)）**：
+  - Web 与 iOS 端的节点文件管理器和 Rclone 云盘文件管理器在多选工具栏均新增「复制路径」按钮：按当前列表显示顺序提取已选条目完整路径，多选时以换行符分隔批量写入系统剪贴板（Web 同步补充非 HTTPS 局域网剪贴板兜底与桌面端行内快捷复制按钮；iOS 为批量工具栏补充横向平滑滚动避免小屏按钮换行），方便直接粘贴到 Jasna 批量任务输入或终端中使用。
 - **重构 Web「批量部署 Jasna」弹窗部署选项卡片排版（[`JasnaBatchDeployModal.tsx`](web/src/components/JasnaBatchDeployModal.tsx)）**：
   - 将原双栏并排导致高度不齐且文字折行的「预下载 LTX 模型权重」与「同步检查升级」选项调整为单列统一分组卡片，拆分主标题与说明副标题，将「下载引擎」下拉选择器对齐至右侧同行，并增加图标、选中高亮底色与 `update` 状态徽章。
 

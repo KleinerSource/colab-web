@@ -5,6 +5,7 @@ import {
   ArrowUp,
   CheckCircle2,
   ChevronRight,
+  ClipboardCopy,
   ClipboardPaste,
   CloudUpload,
   Copy,
@@ -412,12 +413,66 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     }
   };
 
-  const handleCopyPath = async (p: string) => {
+  const copyTextToClipboard = async (text: string): Promise<boolean> => {
     try {
-      await navigator.clipboard.writeText(p);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fallback below for non-HTTPS origins.
+    }
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', 'true');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return copied;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCopyPath = async (p: string) => {
+    const ok = await copyTextToClipboard(p);
+    if (ok) {
       rememberWorkingDir(cwd);
       pushToast({ type: 'success', title: '已复制远端路径', detail: p });
-    } catch {
+    } else {
+      pushToast({ type: 'error', title: '复制失败' });
+    }
+  };
+
+  const handleCopySelectedPaths = async () => {
+    if (selectedPaths.length === 0) return;
+    const selectedSet = new Set(selectedPaths);
+    const orderedPaths = filteredEntries.filter((e) => selectedSet.has(e.path)).map((e) => e.path);
+    const seen = new Set(orderedPaths);
+    for (const p of selectedPaths) {
+      if (!seen.has(p)) {
+        seen.add(p);
+        orderedPaths.push(p);
+      }
+    }
+    if (orderedPaths.length === 0) return;
+    const ok = await copyTextToClipboard(orderedPaths.join('\n'));
+    if (ok) {
+      rememberWorkingDir(cwd);
+      if (orderedPaths.length === 1) {
+        pushToast({ type: 'success', title: '已复制远端路径', detail: orderedPaths[0] });
+      } else {
+        pushToast({
+          type: 'success',
+          title: `已复制 ${orderedPaths.length} 条远端路径`,
+          detail: `${orderedPaths[0]} 等 ${orderedPaths.length} 项（换行分隔）`,
+        });
+      }
+    } else {
       pushToast({ type: 'error', title: '复制失败' });
     }
   };
@@ -911,6 +966,14 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
               </>
             )}
             <button
+              type="button"
+              onClick={() => void handleCopySelectedPaths()}
+              title="复制已选路径（多选换行分隔）"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 hover:bg-sky-500/25 cursor-pointer"
+            >
+              <ClipboardCopy className="w-3 h-3" /> 复制路径
+            </button>
+            <button
               onClick={() => {
                 const picked = entries.filter((e) => selectedPaths.includes(e.path));
                 setLocalClipboardItems('copy', picked);
@@ -1127,6 +1190,14 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
 
                       {!compact && !splitMode && (
                         <div className="hidden md:flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyPath(item.path)}
+                            title="复制路径"
+                            className="p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                          >
+                            <ClipboardCopy className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => setModal({ type: 'rename', entry: item, draft: item.name, overwrite: false })}

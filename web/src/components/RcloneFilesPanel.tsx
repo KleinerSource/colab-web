@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ChevronRight,
+  ClipboardCopy,
   ClipboardPaste,
   Cloud,
   Copy,
@@ -285,12 +286,65 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
     }
   };
 
-  const handleCopyPath = async (entryPath: string) => {
+  const copyTextToClipboard = async (text: string): Promise<boolean> => {
     try {
-      await navigator.clipboard.writeText(entryPath);
-      pushToast({ type: 'success', title: '已复制 rclone 路径', detail: entryPath });
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
     } catch {
+      // Fallback below for non-HTTPS origins.
+    }
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', 'true');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return copied;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCopyPath = async (entryPath: string) => {
+    const ok = await copyTextToClipboard(entryPath);
+    if (ok) {
+      pushToast({ type: 'success', title: '已复制 rclone 路径', detail: entryPath });
+    } else {
       pushToast({ type: 'info', title: '路径如下（请手动复制）', detail: entryPath });
+    }
+  };
+
+  const handleCopySelectedPaths = async () => {
+    if (selectedPaths.length === 0) return;
+    const selectedSet = new Set(selectedPaths);
+    const orderedPaths = filteredEntries.filter((e) => selectedSet.has(e.path)).map((e) => e.path);
+    const seen = new Set(orderedPaths);
+    for (const p of selectedPaths) {
+      if (!seen.has(p)) {
+        seen.add(p);
+        orderedPaths.push(p);
+      }
+    }
+    if (orderedPaths.length === 0) return;
+    const ok = await copyTextToClipboard(orderedPaths.join('\n'));
+    if (ok) {
+      if (orderedPaths.length === 1) {
+        pushToast({ type: 'success', title: '已复制 rclone 路径', detail: orderedPaths[0] });
+      } else {
+        pushToast({
+          type: 'success',
+          title: `已复制 ${orderedPaths.length} 条 rclone 路径`,
+          detail: `${orderedPaths[0]} 等 ${orderedPaths.length} 项（换行分隔）`,
+        });
+      }
+    } else {
+      pushToast({ type: 'error', title: '复制失败' });
     }
   };
 
@@ -793,6 +847,14 @@ export const RcloneFilesPanel: React.FC<RcloneFilesPanelProps> = ({
                   </button>
                 </>
               )}
+              <button
+                type="button"
+                onClick={() => void handleCopySelectedPaths()}
+                title="复制已选 rclone 路径（多选换行分隔）"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 cursor-pointer"
+              >
+                <ClipboardCopy className="w-3 h-3" /> 复制路径
+              </button>
               <button
                 type="button"
                 onClick={() => setRcloneClipboard('copy', selectedEntries)}

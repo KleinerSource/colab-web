@@ -34,8 +34,7 @@ struct MoreHubView: View {
                                         .foregroundColor(.secondary)
                                         .lineLimit(1)
                                 }
-                                Spacer(minLength: 6)
-                                StatusBadge(text: "巨魔安装", color: .blue, compact: true, dot: true)
+                                Spacer(minLength: 0)
                             }
                             .padding(.vertical, 2)
                         }

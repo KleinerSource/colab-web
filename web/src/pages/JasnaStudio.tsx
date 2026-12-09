@@ -2338,12 +2338,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             <button
               type="button"
               onClick={() => setKeyManagerOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-semibold cursor-pointer transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 h-[34px] px-3 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs leading-none font-semibold cursor-pointer transition-colors"
             >
-              <KeyRound className="w-3.5 h-3.5 text-amber-500" />
-              <span>Key 管理</span>
+              <KeyRound className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span className="leading-none">Key 管理</span>
               {jasnaKeys && (
-                <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 font-mono text-[10px] tabular-nums">
+                <span className="inline-flex items-center justify-center h-[18px] px-1.5 rounded-md bg-amber-500/20 font-mono text-[10px] leading-none tabular-nums">
                   {jasnaKeys.summary.enabled_keys} Key · {jasnaKeys.summary.active_processes}/
                   {jasnaKeys.summary.total_process_capacity}
                 </span>

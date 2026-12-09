@@ -980,19 +980,6 @@ struct JasnaStudioView: View {
                 sessionMaxRuntimeHours: resolvedSessionMaxRuntimeHours,
                 rcloneQuota: (rcloneQuota?.hasQuota == true ? rcloneQuota : nil) ?? overview?.env.rcloneQuota,
                 onOpenCloudFiles: { store.openFileManager(session: selectedSession, source: .rclone) },
-                managedKeys: store.jasnaKeys?.keys ?? [],
-                onDeactivateKey: { keyId in
-                    Task {
-                        do {
-                            let res = try await store.api.deactivateNodeJasnaKey(session: selectedSession, keyId: keyId)
-                            if let snap = res.snapshot { store.jasnaKeys = snap }
-                            await loadOverview(silent: true)
-                            store.showToast(.info, title: "已解绑节点 Key")
-                        } catch {
-                            store.showToast(.error, title: "解绑失败", detail: error.localizedDescription)
-                        }
-                    }
-                },
                 onOpenDiskFiles: { target in
                     diskFileModalTarget = target
                 },
@@ -1007,6 +994,19 @@ struct JasnaStudioView: View {
                 cancellingDeploy: cancellingDeploy,
                 onCancelDeploy: {
                     Task { await cancelDeploy() }
+                },
+                managedKeys: store.jasnaKeys?.keys ?? [],
+                onDeactivateKey: { keyId in
+                    Task {
+                        do {
+                            let res = try await store.api.deactivateNodeJasnaKey(session: selectedSession, keyId: keyId)
+                            if let snap = res.snapshot { store.jasnaKeys = snap }
+                            await loadOverview(silent: true)
+                            store.showToast(.info, title: "已解绑节点 Key")
+                        } catch {
+                            store.showToast(.error, title: "解绑失败", detail: error.localizedDescription)
+                        }
+                    }
                 }
             )
         } else if loading {

@@ -750,25 +750,32 @@ struct RcloneFilesPanelView: View {
 
     private var batchActionBar: some View {
         HStack(spacing: 12) {
-            if let onRequestTransferToLocal {
-                Button("复制到本地") {
-                    let sources = selectedEntries.map {
-                        RcloneTransferSourceInput(path: $0.path, isDir: $0.isDir, name: $0.name)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    Button("复制路径") {
+                        copySelectedPaths()
                     }
-                    onRequestTransferToLocal(sources, "copy", activeDirPath)
-                }
-                Button("移动到本地") {
-                    let sources = selectedEntries.map {
-                        RcloneTransferSourceInput(path: $0.path, isDir: $0.isDir, name: $0.name)
+                    if let onRequestTransferToLocal {
+                        Button("复制到本地") {
+                            let sources = selectedEntries.map {
+                                RcloneTransferSourceInput(path: $0.path, isDir: $0.isDir, name: $0.name)
+                            }
+                            onRequestTransferToLocal(sources, "copy", activeDirPath)
+                        }
+                        Button("移动到本地") {
+                            let sources = selectedEntries.map {
+                                RcloneTransferSourceInput(path: $0.path, isDir: $0.isDir, name: $0.name)
+                            }
+                            onRequestTransferToLocal(sources, "move", activeDirPath)
+                        }
                     }
-                    onRequestTransferToLocal(sources, "move", activeDirPath)
                 }
             }
-            Spacer()
             Button("删除 (\(selectedEntries.count))", role: .destructive) {
                 pendingDeleteItems = selectedEntries.map { RcloneDeleteItem(path: $0.path, isDir: $0.isDir) }
                 showBatchDeleteConfirm = true
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
         .font(.subheadline.weight(.medium))
         .padding(.horizontal, 16)
@@ -1012,6 +1019,24 @@ struct RcloneFilesPanelView: View {
     private func copyPath(_ value: String) {
         UIPasteboard.general.string = value
         store.showToast(.success, title: "已复制 rclone 路径", detail: value)
+    }
+
+    private func copySelectedPaths() {
+        var ordered = filteredEntries.filter { selectedPaths.contains($0.path) }.map(\.path)
+        var seen = Set(ordered)
+        for entry in selectedEntries where seen.insert(entry.path).inserted {
+            ordered.append(entry.path)
+        }
+        for path in selectedPaths.sorted() where seen.insert(path).inserted {
+            ordered.append(path)
+        }
+        guard !ordered.isEmpty else { return }
+        UIPasteboard.general.string = ordered.joined(separator: "\n")
+        if ordered.count == 1 {
+            store.showToast(.success, title: "已复制 rclone 路径", detail: ordered[0])
+        } else {
+            store.showToast(.success, title: "已复制 \(ordered.count) 条 rclone 路径", detail: "\(ordered[0]) 等 \(ordered.count) 项")
+        }
     }
 
     private static func splitBreadcrumbs(_ fullPath: String) -> (remote: String, segments: [(label: String, path: String)]) {

@@ -483,3 +483,123 @@ func TestAllocateKeysForNodesBalancedAndQuotaCap(t *testing.T) {
 		t.Fatalf("expected dryResp Activated=6 Skipped=1, got %+v", dryResp)
 	}
 }
+
+func TestManualKeyRemainingQuotaEnforcementAndScheduler(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	for i := 1; i <= 2; i++ {
+		if _, err := store.AddSSHNode(config.SSHNodeConfig{
+			ID:      fmt.Sprintf("node%d", i),
+			Name:    fmt.Sprintf("Node-%d", i),
+			Host:    fmt.Sprintf("10.0.4.%d", i),
+			User:    "root",
+			Enabled: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg := nodes.NewRegistry(store, nil)
+	nowSec := time.Now().Unix()
+	for _, nk := range []string{"ssh::node1", "ssh::node2"} {
+		reg.UpdateProbeCache(nk, nodes.ProbeSummary{Online: true, GPUNames: []string{"L4"}, GPUCount: 1, ProbedAtSec: nowSec})
+	}
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	ks := mgr.GetKeyStore()
+	// Out-of-range max_slots must fail
+	badNeg := -1
+	badHigh := 4
+	if _, err := ks.Add(CreateJasnaKeyInput{Name: "BadNeg", LicenseCode: "BAD-NEG-1", MaxSlots: &badNeg}); err == nil {
+		t.Fatalf("expected error for max_slots=-1")
+	}
+	if _, err := ks.Add(CreateJasnaKeyInput{Name: "BadHigh", LicenseCode: "BAD-HIGH-1", MaxSlots: &badHigh}); err == nil {
+		t.Fatalf("expected error for max_slots=4")
+	}
+
+	// Create key with 1 remaining slot (2 external devices already activated)
+	oneSlot := 1
+	k1, err := ks.Add(CreateJasnaKeyInput{
+		Name:        "ExternalUsed-Key",
+		LicenseCode: "EXT-USED-1111",
+		MaxSlots:    &oneSlot,
+	})
+	if err != nil {
+		t.Fatalf("Add key failed: %v", err)
+	}
+	if k1.EffectiveMaxSlots() != 1 || k1.ExternalUsedSlots != 2 {
+		t.Fatalf("expected EffectiveMaxSlots=1 ExternalUsedSlots=2, got %d / %d", k1.EffectiveMaxSlots(), k1.ExternalUsedSlots)
+	}
+
+	snap := mgr.GetKeyPoolSnapshot()
+	if snap.Summary.TotalProcessCapacity != 1 || snap.Summary.FreeProcessSlots != 1 || snap.Summary.TotalDeviceCapacity != 1 {
+		t.Fatalf("unexpected capacity summary for 1-slot key: %+v", snap.Summary)
+	}
+	if snap.Keys[0].MaxSlots != 1 || snap.Keys[0].ExternalUsedSlots != 2 {
+		t.Fatalf("unexpected key status slots: %+v", snap.Keys[0])
+	}
+
+	// AllocateKeysForNodes must activate at most 1 node and skip the 2nd
+	plan := mgr.AllocateKeysForNodes([]string{"ssh::node1", "ssh::node2"}, nil, false)
+	if len(plan) != 2 || plan[0].Action != "activate" || plan[1].Action != "skip_quota_exceeded" {
+		t.Fatalf("expected 1 activate + 1 skip_quota_exceeded for 1-slot key, got %+v", plan)
+	}
+
+	// Bind k1 to ssh::node1 with 1 running task -> blocks 2nd task on same node because MaxSlots=1
+	ks.RecordActivation(k1.ID, "ssh::node1", "Node-1", time.Now())
+	ov1 := &DeviceOverview{
+		Session: "ssh::node1",
+		GPU:     &GPUStatus{Name: "L4"},
+		Env: EnvStatus{
+			JasnaInstalled:  true,
+			Activated:       true,
+			ActivatedKeyIDs: []string{k1.ID},
+			DiskFreeGB:      100,
+			TmuxReady:       true,
+		},
+		MaxConcurrent: 3,
+		Tasks: []TaskStatus{
+			{ID: "jasna_10000001", Stage: "encoding", Mode: "run", KeyID: k1.ID, KeyName: k1.Name},
+		},
+	}
+	mgr.SeedOverviewForTest("ssh::node1", ov1)
+
+	ev := mgr.scheduler.EvaluateNodes(context.Background())
+	var cand1 *NodeScheduleCandidate
+	for i := range ev {
+		if ev[i].NodeKey == "ssh::node1" {
+			cand1 = &ev[i]
+			break
+		}
+	}
+	if cand1 == nil || cand1.FreeSlots != 0 || !strings.Contains(cand1.KeyBlockedReason, "1/1") {
+		t.Fatalf("expected ssh::node1 blocked at 1/1 for 1-slot key, got %+v", cand1)
+	}
+
+	// Update key to 0 slots -> status becomes full and node with 0 active tasks is blocked too
+	ov1.Tasks = nil
+	mgr.SeedOverviewForTest("ssh::node1", ov1)
+	zeroSlot := 0
+	if _, err := ks.Update(k1.ID, UpdateJasnaKeyInput{MaxSlots: &zeroSlot}); err != nil {
+		t.Fatalf("Update max_slots=0 failed: %v", err)
+	}
+	snapAfterZero := mgr.GetKeyPoolSnapshot()
+	if snapAfterZero.Keys[0].Status != "full" || snapAfterZero.Keys[0].MaxSlots != 0 || snapAfterZero.Keys[0].ExternalUsedSlots != 3 {
+		t.Fatalf("expected full 0-slot key status, got %+v", snapAfterZero.Keys[0])
+	}
+	evZero := mgr.scheduler.EvaluateNodes(context.Background())
+	for _, c := range evZero {
+		if c.NodeKey == "ssh::node1" {
+			if c.FreeSlots != 0 || !strings.Contains(c.KeyBlockedReason, "剩余可用次数为 0") {
+				t.Fatalf("expected 0-slot block reason, got %+v", c)
+			}
+		}
+	}
+}

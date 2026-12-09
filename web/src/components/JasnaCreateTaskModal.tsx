@@ -1713,8 +1713,8 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                     .filter((k) => k.enabled)
                     .map((k) => (
                       <option key={k.id} value={k.id}>
-                        {k.name} ({k.masked_code} · 进程 {k.active_processes}/{k.max_slots || 3} · 设备{' '}
-                        {k.active_devices}/{k.max_slots || 3})
+                        {k.name} ({k.masked_code} · 进程 {k.active_processes}/{k.max_slots ?? 3} · 设备{' '}
+                        {k.active_devices}/{k.max_slots ?? 3})
                       </option>
                     ))}
                 </select>

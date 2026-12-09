@@ -39,6 +39,7 @@ func (s *Server) handleCreateJasnaKey(w http.ResponseWriter, r *http.Request) {
 		Name        string                      `json:"name"`
 		LicenseCode string                      `json:"license_code"`
 		Enabled     *bool                       `json:"enabled"`
+		MaxSlots    *int                        `json:"max_slots"`
 		Notes       string                      `json:"notes"`
 		Items       []jasna.CreateJasnaKeyInput `json:"items"`
 	}
@@ -66,6 +67,7 @@ func (s *Server) handleCreateJasnaKey(w http.ResponseWriter, r *http.Request) {
 		}
 		if created > 0 {
 			s.jasna.EmitKeysSnapshot()
+			s.jasna.EmitTaskPoolSnapshot()
 			s.recordAccountEvent(
 				eventlog.LevelSuccess,
 				eventlog.CategoryJasna,
@@ -96,6 +98,7 @@ func (s *Server) handleCreateJasnaKey(w http.ResponseWriter, r *http.Request) {
 		Name:        body.Name,
 		LicenseCode: body.LicenseCode,
 		Enabled:     body.Enabled,
+		MaxSlots:    body.MaxSlots,
 		Notes:       body.Notes,
 	})
 	if err != nil {
@@ -108,6 +111,7 @@ func (s *Server) handleCreateJasnaKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.jasna.EmitKeysSnapshot()
+	s.jasna.EmitTaskPoolSnapshot()
 	masked := jasna.MaskLicenseCode(rec.LicenseCode)
 	s.recordAccountEvent(
 		eventlog.LevelSuccess,
@@ -158,12 +162,13 @@ func (s *Server) handleUpdateJasnaKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.jasna.EmitKeysSnapshot()
+	s.jasna.EmitTaskPoolSnapshot()
 	s.recordAccountEvent(
 		eventlog.LevelInfo,
 		eventlog.CategoryJasna,
 		"jasna.key_updated",
 		fmt.Sprintf("更新 Jasna Key: %s", rec.Name),
-		fmt.Sprintf("启用状态: %v (%s)", rec.Enabled, jasna.MaskLicenseCode(rec.LicenseCode)),
+		fmt.Sprintf("启用状态: %v，可用配额: %d/3 (%s)", rec.Enabled, rec.EffectiveMaxSlots(), jasna.MaskLicenseCode(rec.LicenseCode)),
 		"",
 		"",
 		"jasna",
@@ -206,6 +211,7 @@ func (s *Server) handleDeleteJasnaKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.jasna.EmitKeysSnapshot()
+	s.jasna.EmitTaskPoolSnapshot()
 	s.recordAccountEvent(
 		eventlog.LevelWarning,
 		eventlog.CategoryJasna,

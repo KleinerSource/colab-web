@@ -852,6 +852,10 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」已停用", kst.Name))
 				continue
 			}
+			if kst.MaxSlots <= 0 {
+				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」剩余可用次数为 0（已在外部设备占满）", kst.Name))
+				continue
+			}
 			procsHere := kst.ProcsByNode[nkKey]
 			if cdUntil, cooling := kst.CoolingUntilByNode[nkKey]; cooling && cdUntil.After(now) && procsHere == 0 {
 				hasManagedCooldown = true
@@ -861,13 +865,13 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 				continue
 			}
 			_, alreadyActiveDev := kst.ActiveDevices[nkKey]
-			if !alreadyActiveDev && len(kst.ActiveDevices) >= maxKeyConcurrent {
-				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」已达 %d 台独立设备上限", kst.Name, maxKeyConcurrent))
+			if !alreadyActiveDev && len(kst.ActiveDevices) >= kst.MaxSlots {
+				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」已达 %d 台独立设备上限", kst.Name, kst.MaxSlots))
 				continue
 			}
-			freeKeyProcs := max(0, maxKeyConcurrent-kst.ActiveProcs)
+			freeKeyProcs := max(0, kst.MaxSlots-kst.ActiveProcs)
 			if freeKeyProcs == 0 {
-				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」已达全局上限 (%d/%d 进程)", kst.Name, kst.ActiveProcs, maxKeyConcurrent))
+				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」已达全局上限 (%d/%d 进程)", kst.Name, kst.ActiveProcs, kst.MaxSlots))
 				continue
 			}
 			managedPermittedSlots += freeKeyProcs
@@ -1703,17 +1707,17 @@ func (s *Scheduler) runDispatchCycle() {
 						nk := inFlightKey(nodesSnapshot[i].NodeKey)
 						for _, kid := range nodesSnapshot[i].ActivatedKeyIDs {
 							kst := cycleKeyUsage[kid]
-							if kst == nil || !kst.Enabled {
+							if kst == nil || !kst.Enabled || kst.MaxSlots <= 0 {
 								continue
 							}
 							procsHere := kst.ProcsByNode[nk]
 							if cdUntil, cooling := kst.CoolingUntilByNode[nk]; cooling && cdUntil.After(now) && procsHere == 0 {
 								continue
 							}
-							if _, activeDev := kst.ActiveDevices[nk]; !activeDev && len(kst.ActiveDevices) >= maxKeyConcurrent {
+							if _, activeDev := kst.ActiveDevices[nk]; !activeDev && len(kst.ActiveDevices) >= kst.MaxSlots {
 								continue
 							}
-							remKeySlots += max(0, maxKeyConcurrent-kst.ActiveProcs)
+							remKeySlots += max(0, kst.MaxSlots-kst.ActiveProcs)
 						}
 						if remKeySlots == 0 {
 							nodesSnapshot[i].FreeSlots = 0
@@ -3174,6 +3178,7 @@ type globalKeyRuntimeState struct {
 	ID                 string
 	Name               string
 	Enabled            bool
+	MaxSlots           int
 	ActiveProcs        int
 	ProcsByNode        map[string]int
 	ActiveDevices      map[string]struct{}
@@ -3299,6 +3304,7 @@ func (s *Scheduler) buildGlobalKeyRuntimeUsage(
 			ID:                 rec.ID,
 			Name:               rec.Name,
 			Enabled:            rec.Enabled,
+			MaxSlots:           rec.EffectiveMaxSlots(),
 			ProcsByNode:        make(map[string]int),
 			ActiveDevices:      make(map[string]struct{}),
 			CoolingUntilByNode: make(map[string]time.Time),
@@ -3473,17 +3479,20 @@ func (s *Scheduler) pickBestKeyForNode(cand NodeScheduleCandidate, task ManagedT
 		if !kst.Enabled {
 			return kst.Name, 0, 0, 0, false, fmt.Sprintf("绑定 Key「%s」已停用", kst.Name)
 		}
+		if kst.MaxSlots <= 0 {
+			return kst.Name, 0, 0, 0, false, fmt.Sprintf("绑定 Key「%s」剩余可用次数为 0（已在外部设备占满）", kst.Name)
+		}
 		procsHere = kst.ProcsByNode[nk]
 		if cdUntil, cooling := kst.CoolingUntilByNode[nk]; cooling && cdUntil.After(now) && procsHere == 0 {
 			return kst.Name, 0, 0, 0, false, fmt.Sprintf("Key「%s」在当前节点冷却中", kst.Name)
 		}
 		activeDevs = len(kst.ActiveDevices)
-		if _, already := kst.ActiveDevices[nk]; !already && activeDevs >= maxKeyConcurrent {
-			return kst.Name, 0, 0, activeDevs, false, fmt.Sprintf("Key「%s」已达 %d 台独立设备上限", kst.Name, maxKeyConcurrent)
+		if _, alreadyActiveDev := kst.ActiveDevices[nk]; !alreadyActiveDev && activeDevs >= kst.MaxSlots {
+			return kst.Name, 0, 0, activeDevs, false, fmt.Sprintf("Key「%s」已达 %d 台独立设备上限", kst.Name, kst.MaxSlots)
 		}
-		freeProcs = max(0, maxKeyConcurrent-kst.ActiveProcs)
+		freeProcs = max(0, kst.MaxSlots-kst.ActiveProcs)
 		if freeProcs == 0 {
-			return kst.Name, 0, procsHere, activeDevs, false, fmt.Sprintf("Key「%s」已达全局上限 (%d/%d 进程)", kst.Name, kst.ActiveProcs, maxKeyConcurrent)
+			return kst.Name, 0, procsHere, activeDevs, false, fmt.Sprintf("Key「%s」已达全局上限 (%d/%d 进程)", kst.Name, kst.ActiveProcs, kst.MaxSlots)
 		}
 		return kst.Name, freeProcs, procsHere, activeDevs, true, ""
 	}

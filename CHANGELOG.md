@@ -8,9 +8,14 @@
 
 - **Jasna Key 池管理器与全局 3 进程 / 3 设备授权配额调度（Worker + 后端 + Web + iOS）**：
   - **Worker 多 Key 隔离运行与双锁约束（[`cmd/colab-worker`](cmd/colab-worker/main.go)、[`nvidia_jasna.go`](cmd/colab-worker/nvidia_jasna.go)、[`task.go`](cmd/colab-worker/task.go)、[`queue.go`](cmd/colab-worker/queue.go)）**：`colab-worker` 升级至 `2.7.0`；按托管 `key_id` 将授权隔离存放于 `$HOME/.jasna-studio/keys/<key_id>`，同时保留旧版 `config-online` 兼容；新增 `deactivate-key` 子命令并实行节点槽位锁与 Key 槽位锁（`3` 进程上限）双重锁定，将单节点并发手动上限放开至 `24`（配合多卡绑定多 Key）。
-  - **加密隔离 Key 存储与智能配额调度引擎（[`keys_store.go`](internal/jasna/keys_store.go)、[`keys_manager.go`](internal/jasna/keys_manager.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`config.go`](internal/config/config.go)）**：独立以 `0600` 权限持久化于 `jasna_keys.json`，不在 `config.json`、接口、SSE 或事件日志中泄露明文激活码；调度器实时统筹全局各 Key 运行进程数（`<= 3`）、独立绑定设备数（`<= 3`）及 15 分钟设备冷却租约，支持批量激活预演/均衡分配与调度策略 `target_key_id` 定向调度。
+  - **加密隔离 Key 存储与智能配额调度引擎（[`keys_store.go`](internal/jasna/keys_store.go)、[`keys_manager.go`](internal/jasna/keys_manager.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`config.go`](internal/config/config.go)）**：独立以 `0600` 权限持久化于 `jasna_keys.json`，不在 `config.json`、接口、SSE 或事件日志中泄露明文激活码；支持为每个 Key 手动配置**剩余可用次数（`0~3`）**以扣除已在 Jasna Studio 外占用的设备名额，调度器实时统筹全局各 Key 运行进程数（`<= max_slots`）、独立绑定设备数（`<= max_slots`）及 15 分钟设备冷却租约，支持批量激活预演/均衡分配与调度策略 `target_key_id` 定向调度。
   - **服务端 Key 管理 API、实时 SSE 与批量部署自动激活（[`handlers_jasna_keys.go`](internal/server/handlers_jasna_keys.go)、[`handlers_jasna.go`](internal/server/handlers_jasna.go)、[`handlers_task_pool.go`](internal/server/handlers_task_pool.go)、[`events.go`](internal/server/events.go)）**：新增 Key 增删改查、批量导入、单节点/批量激活、解绑及 `jasna_keys` 全局 SSE 实时推送；批量部署新增 `auto_activate`，在预分配名额并在节点运行时部署就绪后自动完成在线激活。
-  - **Web 控制台与 iOS SwiftUI 客户端适配（[`JasnaKeyManagerModal.tsx`](web/src/components/JasnaKeyManagerModal.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaKeyManagerSheet.swift`](ios/ColabManager/Features/Jasna/JasnaKeyManagerSheet.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)）**：新增「Key 管理」面板与配额看板，支持单个添加、批量导入、预演/一键激活未激活节点、多卡节点追加/解绑 Key，并在批量部署、节点激活、节点配置及任务发布表单中全面接入多 Key 与 1~24 并发配置；同步补充 Worker、服务端、调度器及 iOS 解码单元测试。
+  - **Web 控制台与 iOS SwiftUI 客户端适配（[`JasnaKeyManagerModal.tsx`](web/src/components/JasnaKeyManagerModal.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaKeyManagerSheet.swift`](ios/ColabManager/Features/Jasna/JasnaKeyManagerSheet.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)）**：新增「Key 管理」面板与配额看板，支持单个添加（含剩余可用次数 `0~3` 选择）、批量导入（支持 `名称,激活码,次数`）、卡片内快捷调整可用额度、预演/一键激活未激活节点、多卡节点追加/解绑 Key，并在批量部署、节点激活、节点配置及任务发布表单中全面接入多 Key 与 1~24 并发配置；同步补充 Worker、服务端、调度器及 iOS 解码单元测试。
+
+### 功能与体验优化
+
+- **重构 Web「批量部署 Jasna」弹窗部署选项卡片排版（[`JasnaBatchDeployModal.tsx`](web/src/components/JasnaBatchDeployModal.tsx)）**：
+  - 将原双栏并排导致高度不齐且文字折行的「预下载 LTX 模型权重」与「同步检查升级」选项调整为单列统一分组卡片，拆分主标题与说明副标题，将「下载引擎」下拉选择器对齐至右侧同行，并增加图标、选中高亮底色与 `update` 状态徽章。
 
 ## [0.9.34] - 2026-12-09
 

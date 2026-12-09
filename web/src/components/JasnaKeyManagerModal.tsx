@@ -7,12 +7,13 @@ import {
   EyeOff,
   KeyRound,
   Layers,
+  Link2,
   Loader2,
   Plus,
   Power,
   RefreshCw,
   Trash2,
-  Unlink,
+  X,
   Zap,
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -24,6 +25,7 @@ import type {
   NodeScheduleCandidate,
 } from '../types';
 import { useToast } from './Toast';
+import { useConfirm } from './ui/ConfirmDialog';
 import { Modal } from './ui/Modal';
 
 interface JasnaKeyManagerModalProps {
@@ -72,16 +74,28 @@ function parseBatchKeyLines(raw: string): CreateJasnaKeyInput[] {
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith('#'));
 
+  const parseSlotToken = (tok: string): number | undefined => {
+    if (/^[0-3]$/.test(tok.trim())) {
+      return Number(tok.trim());
+    }
+    return undefined;
+  };
+
   return lines.map((line) => {
-    const commaIdx = line.indexOf(',');
-    const tabIdx = line.indexOf('\t');
-    const sepIdx =
-      commaIdx >= 0 && tabIdx >= 0 ? Math.min(commaIdx, tabIdx) : Math.max(commaIdx, tabIdx);
-    if (sepIdx > 0) {
-      const left = line.slice(0, sepIdx).trim();
-      const right = line.slice(sepIdx + 1).trim();
-      if (right) {
-        return { name: left, license_code: right };
+    const parts = line.split(/[,\t]/).map((p) => p.trim());
+    if (parts.length >= 3) {
+      const slot = parseSlotToken(parts[parts.length - 1]);
+      if (slot !== undefined && parts[1]) {
+        return { name: parts[0], license_code: parts[1], max_slots: slot };
+      }
+    }
+    if (parts.length === 2) {
+      const slot = parseSlotToken(parts[1]);
+      if (slot !== undefined && parts[0]) {
+        return { license_code: parts[0], max_slots: slot };
+      }
+      if (parts[1]) {
+        return { name: parts[0], license_code: parts[1] };
       }
     }
     return { license_code: line };
@@ -105,6 +119,7 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
   onRefreshNodes,
 }) => {
   const { pushToast } = useToast();
+  const confirm = useConfirm();
 
   const [loading, setLoading] = useState(false);
   const [addTab, setAddTab] = useState<'none' | 'single' | 'batch'>('none');
@@ -113,6 +128,7 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
   const [newName, setNewName] = useState('');
   const [newCode, setNewCode] = useState('');
   const [newNotes, setNewNotes] = useState('');
+  const [newMaxSlots, setNewMaxSlots] = useState<number>(3);
   const [showNewCode, setShowNewCode] = useState(false);
   const [savingSingle, setSavingSingle] = useState(false);
 
@@ -130,9 +146,11 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
   const [editName, setEditName] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [editCode, setEditCode] = useState('');
+  const [editMaxSlots, setEditMaxSlots] = useState<number>(3);
   const [savingEditId, setSavingEditId] = useState<string | null>(null);
 
   // Per-key quick bind & busy states
+  const [bindExpandKeyId, setBindExpandKeyId] = useState<string | null>(null);
   const [bindTargetByKey, setBindTargetByKey] = useState<Record<string, string>>({});
   const [bindingKeyId, setBindingKeyId] = useState<string | null>(null);
   const [busyKeyActionId, setBusyKeyActionId] = useState<string | null>(null);
@@ -163,6 +181,7 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
     if (!open) {
       setBatchPreview(null);
       setEditingKeyId(null);
+      setBindExpandKeyId(null);
       return;
     }
     void refreshKeys();
@@ -198,6 +217,7 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
       const res = await api.createJasnaKey({
         name: newName.trim() || undefined,
         license_code: code,
+        max_slots: newMaxSlots,
         notes: newNotes.trim() || undefined,
       });
       if (res.snapshot) {
@@ -206,6 +226,7 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
       setNewName('');
       setNewCode('');
       setNewNotes('');
+      setNewMaxSlots(3);
       setAddTab('none');
       pushToast({
         type: 'success',
@@ -284,6 +305,7 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
     setEditName(k.name);
     setEditNotes(k.notes || '');
     setEditCode('');
+    setEditMaxSlots(k.max_slots ?? 3);
   };
 
   const handleSaveEdit = async (k: JasnaKeyStatus) => {
@@ -297,6 +319,7 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
       const res = await api.updateJasnaKey(k.id, {
         name: trimmedName,
         notes: editNotes.trim(),
+        max_slots: editMaxSlots,
         ...(editCode.trim() ? { license_code: editCode.trim() } : {}),
       });
       if (res.snapshot) onKeysChange?.(res.snapshot);
@@ -314,6 +337,26 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
     }
   };
 
+  const handleQuickMaxSlotsChange = async (k: JasnaKeyStatus, nextMaxSlots: number) => {
+    setBusyKeyActionId(k.id);
+    try {
+      const res = await api.updateJasnaKey(k.id, { max_slots: nextMaxSlots });
+      if (res.snapshot) onKeysChange?.(res.snapshot);
+      pushToast({
+        type: 'info',
+        title: `Key「${k.name}」可用配额已设为 ${nextMaxSlots}/3`,
+      });
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: '更新可用次数失败',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyKeyActionId(null);
+    }
+  };
+
   const handleDeleteKey = async (k: JasnaKeyStatus) => {
     if (k.active_processes > 0 || k.in_flight_slots > 0) {
       pushToast({
@@ -323,6 +366,16 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
       });
       return;
     }
+    const ok = await confirm({
+      title: `确认删除 Key「${k.name}」？`,
+      description: `将从 Key 管理器移除 ${k.masked_code}${
+        k.nodes.length > 0 ? `（当前关联 ${k.nodes.length} 台节点记录）` : ''
+      }，删除后需重新添加才可再次分配。`,
+      confirmLabel: '确认删除',
+      cancelLabel: '取消',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setBusyKeyActionId(k.id);
     try {
       const res = await api.deleteJasnaKey(k.id);
@@ -370,6 +423,7 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
       onKeysChange?.(snap);
       onRefreshNodes?.();
       setBindTargetByKey((prev) => ({ ...prev, [k.id]: '' }));
+      setBindExpandKeyId(null);
       pushToast({
         type: 'success',
         title: `Key「${k.name}」已激活绑定到节点`,
@@ -454,10 +508,10 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
     <Modal
       open={open}
       onClose={onClose}
-      maxWidth="5xl"
-      icon={<KeyRound className="w-5 h-5 text-amber-500" />}
+      maxWidth="4xl"
+      icon={<KeyRound className="w-4 h-4 text-amber-500" />}
       title="Jasna Key 池管理中心"
-      subtitle="每个 Key 同时最多运行 3 个 Jasna 进程或绑定 3 台独立设备（支持单节点多卡绑定多个 Key）。"
+      subtitle="每个 Key 上限 3 进程 / 3 独立设备，可按外部占用单独调整剩余可用次数。"
       headerExtra={
         <button
           type="button"
@@ -469,164 +523,150 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
           刷新
         </button>
       }
-      bodyClassName="p-4 sm:p-5 space-y-4"
+      bodyClassName="p-3 sm:p-4 space-y-2.5"
       footer={
-        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <span>所有激活码仅保存于本机 0600 隔离存储中，接口与日志仅展示脱敏片段。</span>
+        <div className="flex justify-end">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold cursor-pointer"
+            className="px-4 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold cursor-pointer"
           >
             完成
           </button>
         </div>
       }
     >
-      {/* KPI Summary Bar */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3">
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">已启用 Key</div>
-          <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-            {summary.enabled_keys}
-            <span className="text-xs font-normal text-slate-400"> / {summary.total_keys}</span>
-          </div>
+      {/* Compact Summary + Action Toolbar */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] font-mono tabular-nums">
+          <span className="text-slate-600 dark:text-slate-300">
+            <span className="font-sans text-slate-400 mr-1">启用</span>
+            <strong className="text-slate-900 dark:text-slate-100">{summary.enabled_keys}</strong>/{summary.total_keys}
+          </span>
+          <span className="text-slate-600 dark:text-slate-300">
+            <span className="font-sans text-slate-400 mr-1">进程</span>
+            <strong className="text-emerald-600 dark:text-emerald-400">{summary.active_processes}</strong>/{summary.total_process_capacity}
+            <span className="text-slate-400 ml-0.5">(余{summary.free_process_slots})</span>
+          </span>
+          <span className="text-slate-600 dark:text-slate-300">
+            <span className="font-sans text-slate-400 mr-1">设备</span>
+            <strong className="text-sky-600 dark:text-sky-400">{summary.active_devices}</strong>/{summary.total_device_capacity}
+            <span className="text-slate-400 ml-0.5">(余{summary.free_device_slots})</span>
+          </span>
+          <span className="text-slate-600 dark:text-slate-300">
+            <span className="font-sans text-slate-400 mr-1">未激活在线</span>
+            <strong className={summary.unactivated_online_nodes > 0 ? 'text-amber-500' : 'text-slate-400'}>
+              {summary.unactivated_online_nodes}
+            </strong>
+          </span>
         </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3">
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">全局并发进程</div>
-          <div className="mt-1 text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-            {summary.active_processes}
-            <span className="text-xs font-normal text-slate-400">
-              {' '}
-              / {summary.total_process_capacity}（余 {summary.free_process_slots}）
-            </span>
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3">
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">独立设备占用</div>
-          <div className="mt-1 text-lg font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
-            {summary.active_devices}
-            <span className="text-xs font-normal text-slate-400">
-              {' '}
-              / {summary.total_device_capacity}（余 {summary.free_device_slots}）
-            </span>
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3">
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">未激活在线节点</div>
-          <div className="mt-1 text-lg font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
-            {summary.unactivated_online_nodes}
-            <span className="text-xs font-normal text-slate-400"> 台</span>
-          </div>
-        </div>
-      </div>
 
-      {/* Action Toolbar */}
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <button
-          type="button"
-          onClick={() => setAddTab((t) => (t === 'single' ? 'none' : 'single'))}
-          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl font-semibold cursor-pointer transition-colors ${
-            addTab === 'single'
-              ? 'bg-emerald-600 text-white'
-              : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25'
-          }`}
-        >
-          <Plus className="w-3.5 h-3.5" />
-          添加单个 Key
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+          <button
+            type="button"
+            onClick={() => setAddTab((t) => (t === 'single' ? 'none' : 'single'))}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold cursor-pointer transition-colors ${
+              addTab === 'single'
+                ? 'bg-emerald-600 text-white'
+                : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25'
+            }`}
+          >
+            <Plus className="w-3 h-3" />
+            添加
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            setBatchSummary(null);
-            setAddTab((t) => (t === 'batch' ? 'none' : 'batch'));
-          }}
-          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl font-semibold cursor-pointer transition-colors ${
-            addTab === 'batch'
-              ? 'bg-sky-600 text-white'
-              : 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30 hover:bg-sky-500/25'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          批量导入 Key
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              setBatchSummary(null);
+              setAddTab((t) => (t === 'batch' ? 'none' : 'batch'));
+            }}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold cursor-pointer transition-colors ${
+              addTab === 'batch'
+                ? 'bg-sky-600 text-white'
+                : 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30 hover:bg-sky-500/25'
+            }`}
+          >
+            <Layers className="w-3 h-3" />
+            批量导入
+          </button>
 
-        <button
-          type="button"
-          disabled={previewingBatchActivate || unactivatedInstalledNodes.length === 0}
-          onClick={() => void handlePreviewBatchActivate()}
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl font-semibold border border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ml-auto"
-        >
-          {previewingBatchActivate ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : (
-            <Zap className="w-3.5 h-3.5" />
-          )}
-          一键分配激活未激活节点 ({unactivatedInstalledNodes.length})
-        </button>
+          <button
+            type="button"
+            disabled={previewingBatchActivate || unactivatedInstalledNodes.length === 0}
+            onClick={() => void handlePreviewBatchActivate()}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold border border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {previewingBatchActivate ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Zap className="w-3 h-3" />
+            )}
+            一键激活 ({unactivatedInstalledNodes.length})
+          </button>
+        </div>
       </div>
 
       {/* Single Add Panel */}
       {addTab === 'single' && (
         <form
           onSubmit={handleAddSingle}
-          className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 space-y-3 text-xs"
+          className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-2.5 space-y-2 text-xs"
         >
-          <div className="font-semibold text-emerald-700 dark:text-emerald-300">添加新的 Jasna Key</div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div>
-              <label className="block text-[11px] text-slate-500 mb-1">Key 名称 (可选)</label>
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Key 名称 (可选)"
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+            />
+            <div className="relative">
               <input
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="例如：主号 Key-1"
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+                type={showNewCode ? 'text' : 'password'}
+                value={newCode}
+                onChange={(e) => setNewCode(e.target.value)}
+                placeholder="Jasna 激活码 *"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 pr-8 font-mono"
               />
+              <button
+                type="button"
+                onClick={() => setShowNewCode((v) => !v)}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                {showNewCode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
             </div>
-            <div>
-              <label className="block text-[11px] text-slate-500 mb-1">Jasna 激活码 *</label>
-              <div className="relative">
-                <input
-                  type={showNewCode ? 'text' : 'password'}
-                  value={newCode}
-                  onChange={(e) => setNewCode(e.target.value)}
-                  placeholder="输入激活码"
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 pr-8 font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowNewCode((v) => !v)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                >
-                  {showNewCode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-500 mb-1">备注 (可选)</label>
-              <input
-                value={newNotes}
-                onChange={(e) => setNewNotes(e.target.value)}
-                placeholder="用途说明"
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
-              />
-            </div>
+            <select
+              value={newMaxSlots}
+              onChange={(e) => setNewMaxSlots(Number(e.target.value))}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 font-mono"
+            >
+              <option value={3}>可用 3/3 次 (全新)</option>
+              <option value={2}>可用 2/3 次 (外部占 1)</option>
+              <option value={1}>可用 1/3 次 (外部占 2)</option>
+              <option value={0}>可用 0/3 次 (外部已满)</option>
+            </select>
+            <input
+              value={newNotes}
+              onChange={(e) => setNewNotes(e.target.value)}
+              placeholder="备注 (可选)"
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+            />
           </div>
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-1.5">
             <button
               type="button"
               onClick={() => setAddTab('none')}
-              className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+              className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
             >
               取消
             </button>
             <button
               type="submit"
               disabled={savingSingle || !newCode.trim()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer disabled:opacity-40"
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer disabled:opacity-40"
             >
-              {savingSingle && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {savingSingle && <Loader2 className="w-3 h-3 animate-spin" />}
               保存 Key
             </button>
           </div>
@@ -637,11 +677,11 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
       {addTab === 'batch' && (
         <form
           onSubmit={handleBatchImport}
-          className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3.5 space-y-3 text-xs"
+          className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-2.5 space-y-2 text-xs"
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="font-semibold text-sky-700 dark:text-sky-300">
-              批量导入 Jasna Keys（支持每行一个激活码，或 <code className="font-mono">名称,激活码</code>）
+            <div className="font-semibold text-sky-700 dark:text-sky-300 text-[11px]">
+              批量导入（支持 <code className="font-mono">激活码</code>、<code className="font-mono">名称,激活码</code> 或 <code className="font-mono">名称,激活码,2</code>）
             </div>
             {batchSummary && (
               <span className="text-[11px] font-mono text-sky-600 dark:text-sky-300">
@@ -650,27 +690,27 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
             )}
           </div>
           <textarea
-            rows={4}
+            rows={3}
             value={batchText}
             onChange={(e) => setBatchText(e.target.value)}
-            placeholder={'主卡A,JASNA-XXXX-1111\nJASNA-YYYY-2222'}
+            placeholder={'主卡A,JASNA-XXXX-1111,2\nJASNA-YYYY-2222'}
             spellCheck={false}
-            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 font-mono text-xs"
+            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-2 font-mono text-xs"
           />
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-1.5">
             <button
               type="button"
               onClick={() => setAddTab('none')}
-              className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+              className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
             >
               关闭
             </button>
             <button
               type="submit"
               disabled={importingBatch || !batchText.trim()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer disabled:opacity-40"
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer disabled:opacity-40"
             >
-              {importingBatch && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {importingBatch && <Loader2 className="w-3 h-3 animate-spin" />}
               执行批量导入
             </button>
           </div>
@@ -679,18 +719,18 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
 
       {/* Dry-run Batch Activation Preview */}
       {batchPreview && (
-        <div className="rounded-xl border border-amber-500/35 bg-amber-500/5 p-3.5 space-y-2.5 text-xs">
+        <div className="rounded-xl border border-amber-500/35 bg-amber-500/5 p-2.5 space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              批量激活预演方案（{batchPreview.plan?.filter((p) => p.action === 'activate').length || 0}/
-              {batchPreview.plan?.length || 0} 台节点可分配 Key）
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              批量激活预演（{batchPreview.plan?.filter((p) => p.action === 'activate').length || 0}/
+              {batchPreview.plan?.length || 0} 台可分配）
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setBatchPreview(null)}
-                className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
               >
                 取消
               </button>
@@ -701,18 +741,18 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
                   !(batchPreview.plan || []).some((p) => p.action === 'activate')
                 }
                 onClick={() => void handleExecuteBatchActivate()}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-40"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer disabled:opacity-40"
               >
-                {runningBatchActivate && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {runningBatchActivate && <Loader2 className="w-3 h-3 animate-spin" />}
                 确认批量激活
               </button>
             </div>
           </div>
-          <div className="max-h-40 overflow-y-auto divide-y divide-amber-500/15 rounded-lg border border-amber-500/20 bg-white/60 dark:bg-slate-950/60">
+          <div className="max-h-36 overflow-y-auto divide-y divide-amber-500/15 rounded-lg border border-amber-500/20 bg-white/60 dark:bg-slate-950/60">
             {(batchPreview.plan || []).map((item) => (
               <div
                 key={item.node_key}
-                className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                className="px-2.5 py-1 flex items-center justify-between gap-2 text-[11px]"
               >
                 <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
                   {item.node_name || item.node_key}
@@ -733,75 +773,171 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
         </div>
       )}
 
-      {/* Key Cards */}
+      {/* Compact Key List */}
       {keys.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center text-xs text-slate-500 dark:text-slate-400 space-y-2">
-          <KeyRound className="w-8 h-8 mx-auto text-slate-400 opacity-70" />
-          <div className="font-semibold text-slate-700 dark:text-slate-200">暂未添加任何托管 Jasna Key</div>
-          <p>
-            添加多个 Key 后，调度器与一键激活将自动严格遵守「每个 Key 最多同时 3 个 Jasna 进程 / 3 台独立设备」规则，并在超出上限时智能错峰调度。
-          </p>
+        <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 py-6 px-4 text-center text-xs text-slate-500 dark:text-slate-400 space-y-1">
+          <div className="font-semibold text-slate-700 dark:text-slate-200">暂无托管 Jasna Key</div>
+          <p className="text-[11px]">点击上方「添加」或「批量导入」，支持按外部占用设置每个 Key 的剩余可用次数。</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 divide-y divide-slate-200/80 dark:divide-slate-800/80">
           {keys.map((k) => {
             const stMeta = getKeyStatusMeta(k.status, k.enabled);
-            const maxSlots = k.max_slots || 3;
-            const procPct = Math.min(100, Math.round((k.active_processes / maxSlots) * 100));
-            const devPct = Math.min(100, Math.round((k.active_devices / maxSlots) * 100));
+            const maxSlots = k.max_slots ?? 3;
+            const externalUsed = k.external_used_slots ?? Math.max(0, 3 - maxSlots);
+            const procPct =
+              maxSlots > 0
+                ? Math.min(100, Math.round((k.active_processes / maxSlots) * 100))
+                : 100;
+            const devPct =
+              maxSlots > 0
+                ? Math.min(100, Math.round((k.active_devices / maxSlots) * 100))
+                : 100;
             const isEditing = editingKeyId === k.id;
+            const isBindExpanded = bindExpandKeyId === k.id;
             const deleteBlocked = k.active_processes > 0 || k.in_flight_slots > 0;
             const boundSet = new Set(k.nodes.map((u) => u.node_key));
             const candidateBindNodes = nodes.filter(
               (n) => n.online && n.jasna_installed && !boundSet.has(n.node_key)
             );
+            const canQuickBind = k.enabled && k.free_device_slots > 0 && candidateBindNodes.length > 0;
             const selectedBindTarget = bindTargetByKey[k.id] || '';
+            const statusDotClass = !k.enabled
+              ? 'bg-slate-400'
+              : k.status === 'full'
+              ? 'bg-rose-500'
+              : k.status === 'cooldown'
+              ? 'bg-amber-500'
+              : k.status === 'busy'
+              ? 'bg-sky-500'
+              : 'bg-emerald-500';
 
             return (
-              <div
-                key={k.id}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 p-3.5 space-y-3 text-xs flex flex-col"
-              >
-                {/* Header */}
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
-                        {k.name}
-                      </span>
+              <div key={k.id} className="px-3 py-2 space-y-1.5 text-xs">
+                {/* Compact Primary Line */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span
+                      title={stMeta.label}
+                      className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`}
+                    />
+                    <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {k.name}
+                    </span>
+                    {(!k.enabled || k.status !== 'full') && (
                       <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-semibold shrink-0 ${stMeta.badgeClass}`}
+                        className={`inline-flex items-center px-1.5 py-0.2 rounded-full border text-[10px] font-medium shrink-0 ${stMeta.badgeClass}`}
                       >
                         {stMeta.label}
                       </span>
-                    </div>
-                    <div className="flex items-center gap-2 text-[11px] font-mono text-slate-500">
-                      <span>{k.masked_code}</span>
-                      {k.notes && <span className="font-sans truncate text-slate-400">· {k.notes}</span>}
-                    </div>
+                    )}
+                    <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                      {k.masked_code}
+                    </span>
+                    {externalUsed > 0 && (
+                      <span className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/30 text-amber-600 dark:text-amber-300 text-[10px] shrink-0">
+                        外占{externalUsed}
+                      </span>
+                    )}
+                    {k.notes && (
+                      <span className="text-[11px] text-slate-400 truncate hidden sm:inline">
+                        · {k.notes}
+                      </span>
+                    )}
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
+
+                  {/* Inline Metrics + Controls */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
+                    <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      <span className="inline-flex items-center gap-1" title="全局并发进程占用">
+                        <span className="text-[10px] font-sans text-slate-400">进程</span>
+                        <span>
+                          {k.active_processes}/{maxSlots}
+                          {k.in_flight_slots > 0 && (
+                            <span className="text-amber-500">+{k.in_flight_slots}</span>
+                          )}
+                        </span>
+                        <span className="w-7 h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden inline-block">
+                          <span
+                            className={`block h-full ${
+                              k.active_processes >= maxSlots ? 'bg-rose-500' : 'bg-emerald-500'
+                            }`}
+                            style={{ width: `${procPct}%` }}
+                          />
+                        </span>
+                      </span>
+                      <span className="inline-flex items-center gap-1" title="独立绑定设备占用">
+                        <span className="text-[10px] font-sans text-slate-400">设备</span>
+                        <span>
+                          {k.active_devices}/{maxSlots}
+                        </span>
+                        <span className="w-7 h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden inline-block">
+                          <span
+                            className={`block h-full ${
+                              k.active_devices >= maxSlots ? 'bg-amber-500' : 'bg-sky-500'
+                            }`}
+                            style={{ width: `${devPct}%` }}
+                          />
+                        </span>
+                      </span>
+                    </div>
+
+                    <select
+                      value={maxSlots}
+                      disabled={busyKeyActionId === k.id}
+                      onChange={(e) => void handleQuickMaxSlotsChange(k, Number(e.target.value))}
+                      title="设置该 Key 剩余可用次数（扣除已在 Jasna Studio 外激活的设备数）"
+                      className="h-6 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 text-[11px] font-mono text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-40"
+                    >
+                      <option value={3}>额度 3/3</option>
+                      <option value={2}>额度 2/3</option>
+                      <option value={1}>额度 1/3</option>
+                      <option value={0}>额度 0/3</option>
+                    </select>
+
+                    {canQuickBind && (
+                      <button
+                        type="button"
+                        onClick={() => setBindExpandKeyId((cur) => (cur === k.id ? null : k.id))}
+                        title="绑定到未绑定节点"
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11px] cursor-pointer transition-colors ${
+                          isBindExpanded
+                            ? 'border-amber-500 bg-amber-500/20 text-amber-600 dark:text-amber-300'
+                            : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-amber-500/50 hover:text-amber-500'
+                        }`}
+                      >
+                        <Link2 className="w-3 h-3" />
+                        绑定
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       disabled={busyKeyActionId === k.id}
                       onClick={() => void handleToggleEnabled(k)}
                       title={k.enabled ? '禁用该 Key' : '启用该 Key'}
-                      className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
+                      className={`p-1 rounded-md border cursor-pointer transition-colors ${
                         k.enabled
                           ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20'
                           : 'border-slate-300 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
                       }`}
                     >
-                      <Power className="w-3.5 h-3.5" />
+                      <Power className="w-3 h-3" />
                     </button>
+
                     <button
                       type="button"
                       onClick={() => (isEditing ? setEditingKeyId(null) : startEditKey(k))}
                       title="编辑 Key 信息"
-                      className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                      className={`p-1 rounded-md border cursor-pointer ${
+                        isEditing
+                          ? 'border-sky-500 bg-sky-500/15 text-sky-500'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                      }`}
                     >
-                      <Edit3 className="w-3.5 h-3.5" />
+                      <Edit3 className="w-3 h-3" />
                     </button>
+
                     <button
                       type="button"
                       disabled={deleteBlocked || busyKeyActionId === k.id}
@@ -811,165 +947,72 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
                           ? '仍有运行中进程或调度中的任务，暂不可删除'
                           : '删除该 Key'
                       }
-                      className="p-1.5 rounded-lg border border-rose-500/30 text-rose-500 hover:bg-rose-500/10 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                      className="p-1 rounded-md border border-rose-500/30 text-rose-500 hover:bg-rose-500/10 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-3 h-3" />
                     </button>
                   </div>
                 </div>
 
-                {/* Inline Edit Form */}
-                {isEditing && (
-                  <div className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 space-y-2">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <input
-                        value={editName}
-                        onChange={(e) => setEditName(e.target.value)}
-                        placeholder="Key 名称"
-                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1 text-xs"
-                      />
-                      <input
-                        value={editNotes}
-                        onChange={(e) => setEditNotes(e.target.value)}
-                        placeholder="备注"
-                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1 text-xs"
-                      />
-                    </div>
-                    <input
-                      type="password"
-                      value={editCode}
-                      onChange={(e) => setEditCode(e.target.value)}
-                      placeholder="更换新激活码（留空则保持不变）"
-                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1 text-xs font-mono"
-                    />
-                    <div className="flex justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setEditingKeyId(null)}
-                        className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] cursor-pointer"
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingEditId === k.id}
-                        onClick={() => void handleSaveEdit(k)}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-40"
-                      >
-                        保存修改
-                      </button>
-                    </div>
+                {/* Bound Node Chips (rendered only when nodes exist) */}
+                {k.nodes.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pl-4">
+                    {k.nodes.map((u) => {
+                      const pair = `${k.id}::${u.node_key}`;
+                      const cdText = formatCooldownShort(u.cooldown_until);
+                      return (
+                        <span
+                          key={u.node_key}
+                          className="inline-flex items-center gap-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-2 py-0.5 text-[11px]"
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              u.online ? 'bg-emerald-500' : 'bg-slate-400'
+                            }`}
+                          />
+                          <span className="font-medium text-slate-700 dark:text-slate-200 max-w-[140px] truncate">
+                            {u.node_name || u.node_key}
+                          </span>
+                          {u.active_processes > 0 && (
+                            <span className="text-emerald-600 dark:text-emerald-400 font-mono text-[10px]">
+                              {u.active_processes}进程
+                            </span>
+                          )}
+                          {cdText && (
+                            <span className="text-amber-600 dark:text-amber-400 text-[10px]">
+                              {cdText}
+                            </span>
+                          )}
+                          {u.activated_at && (
+                            <button
+                              type="button"
+                              disabled={
+                                unbindingPair === pair ||
+                                u.active_processes > 0 ||
+                                u.in_flight_slots > 0
+                              }
+                              onClick={() =>
+                                void handleUnbindNode(k.id, u.node_key, u.node_name || u.node_key)
+                              }
+                              title={
+                                u.active_processes > 0 || u.in_flight_slots > 0
+                                  ? '该节点仍有使用此 Key 的运行中任务'
+                                  : '从该节点解绑该 Key'
+                              }
+                              className="text-slate-400 hover:text-rose-500 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ml-0.5"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </span>
+                      );
+                    })}
                   </div>
                 )}
 
-                {/* Dual Quota Progress Bars */}
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-500 dark:text-slate-400">并发进程</span>
-                      <span className="font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">
-                        {k.active_processes}/{maxSlots}
-                        {k.in_flight_slots > 0 && (
-                          <span className="text-amber-500"> (+{k.in_flight_slots})</span>
-                        )}
-                      </span>
-                    </div>
-                    <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all ${
-                          k.active_processes >= maxSlots ? 'bg-rose-500' : 'bg-emerald-500'
-                        }`}
-                        style={{ width: `${procPct}%` }}
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-500 dark:text-slate-400">独立设备</span>
-                      <span className="font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">
-                        {k.active_devices}/{maxSlots}
-                      </span>
-                    </div>
-                    <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all ${
-                          k.active_devices >= maxSlots ? 'bg-amber-500' : 'bg-sky-500'
-                        }`}
-                        style={{ width: `${devPct}%` }}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Bound Nodes / Cooldown Leases */}
-                <div className="space-y-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-800/70">
-                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    绑定节点与设备占用 ({k.nodes.length})
-                  </div>
-                  {k.nodes.length === 0 ? (
-                    <div className="text-[11px] text-slate-400">尚未绑定到任何算力节点</div>
-                  ) : (
-                    <div className="space-y-1 max-h-32 overflow-y-auto">
-                      {k.nodes.map((u) => {
-                        const pair = `${k.id}::${u.node_key}`;
-                        const cdText = formatCooldownShort(u.cooldown_until);
-                        return (
-                          <div
-                            key={u.node_key}
-                            className="flex items-center justify-between gap-2 rounded-lg bg-white/70 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 px-2.5 py-1 text-[11px]"
-                          >
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                  u.online ? 'bg-emerald-500' : 'bg-slate-400'
-                                }`}
-                              />
-                              <span className="truncate font-medium text-slate-700 dark:text-slate-200">
-                                {u.node_name || u.node_key}
-                              </span>
-                              {u.active_processes > 0 && (
-                                <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-mono text-[10px]">
-                                  {u.active_processes} 进程
-                                </span>
-                              )}
-                              {cdText && (
-                                <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px]">
-                                  {cdText}
-                                </span>
-                              )}
-                            </div>
-                            {u.activated_at && (
-                              <button
-                                type="button"
-                                disabled={
-                                  unbindingPair === pair ||
-                                  u.active_processes > 0 ||
-                                  u.in_flight_slots > 0
-                                }
-                                onClick={() =>
-                                  void handleUnbindNode(k.id, u.node_key, u.node_name || u.node_key)
-                                }
-                                title={
-                                  u.active_processes > 0 || u.in_flight_slots > 0
-                                    ? '该节点仍有使用此 Key 的运行中任务'
-                                    : '从该节点解绑该 Key'
-                                }
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[10px] text-slate-500 hover:text-rose-500 hover:border-rose-500/40 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0"
-                              >
-                                <Unlink className="w-2.5 h-2.5" />
-                                解绑
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* Quick Bind Selector */}
-                {k.enabled && k.free_device_slots > 0 && candidateBindNodes.length > 0 && (
-                  <div className="flex items-center gap-1.5 pt-1 mt-auto">
+                {/* Collapsible Quick Bind Strip */}
+                {canQuickBind && isBindExpanded && (
+                  <div className="flex items-center gap-1.5 pl-4 pt-0.5">
                     <select
                       value={selectedBindTarget}
                       onChange={(e) =>
@@ -991,8 +1034,69 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-[11px] cursor-pointer disabled:opacity-40 shrink-0"
                     >
                       {bindingKeyId === k.id && <Loader2 className="w-3 h-3 animate-spin" />}
-                      激活绑定
+                      确认激活
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setBindExpandKeyId(null)}
+                      className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] text-slate-500 cursor-pointer shrink-0"
+                    >
+                      取消
+                    </button>
+                  </div>
+                )}
+
+                {/* Collapsible Inline Edit Form */}
+                {isEditing && (
+                  <div className="ml-4 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-2 space-y-1.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-1.5">
+                      <input
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        placeholder="Key 名称"
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1 text-xs"
+                      />
+                      <select
+                        value={editMaxSlots}
+                        onChange={(e) => setEditMaxSlots(Number(e.target.value))}
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1 text-xs font-mono"
+                      >
+                        <option value={3}>可用 3/3 次</option>
+                        <option value={2}>可用 2/3 次</option>
+                        <option value={1}>可用 1/3 次</option>
+                        <option value={0}>可用 0/3 次</option>
+                      </select>
+                      <input
+                        value={editNotes}
+                        onChange={(e) => setEditNotes(e.target.value)}
+                        placeholder="备注"
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1 text-xs"
+                      />
+                      <input
+                        type="password"
+                        value={editCode}
+                        onChange={(e) => setEditCode(e.target.value)}
+                        placeholder="新激活码 (留空不变)"
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1 text-xs font-mono"
+                      />
+                    </div>
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingKeyId(null)}
+                        className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[11px] cursor-pointer"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingEditId === k.id}
+                        onClick={() => void handleSaveEdit(k)}
+                        className="px-2.5 py-0.5 rounded bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-40"
+                      >
+                        保存修改
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>

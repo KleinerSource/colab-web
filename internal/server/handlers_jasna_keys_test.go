@@ -265,3 +265,55 @@ func TestJasnaKeysBatchActivateDryRunAndMaxConcurrentCap(t *testing.T) {
 		t.Fatalf("expected clamped LocalNode.MaxConcurrent=%d, got %d", config.MaxNodeConcurrent, store.Get().LocalNode.MaxConcurrent)
 	}
 }
+
+func TestJasnaKeysManualRemainingQuotaAPI(t *testing.T) {
+	srv, _, _, _ := newJasnaKeysTestServer(t)
+
+	// Invalid max_slots must return 400
+	badRec := doJSONReq(t, srv, http.MethodPost, "/api/jasna/keys", map[string]any{
+		"name":         "BadQuota",
+		"license_code": "JSN-BAD-QUOTA-1",
+		"max_slots":    4,
+	})
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for max_slots=4, got %d: %s", badRec.Code, badRec.Body.String())
+	}
+
+	// Create key with max_slots=1 (2 external activations)
+	createRec := doJSONReq(t, srv, http.MethodPost, "/api/jasna/keys", map[string]any{
+		"name":         "SharedKey",
+		"license_code": "JSN-SHARED-QUOTA-1",
+		"max_slots":    1,
+	})
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 creating 1-slot key, got %d: %s", createRec.Code, createRec.Body.String())
+	}
+	var createResp struct {
+		Key      jasna.JasnaKeyStatus    `json:"key"`
+		Snapshot jasna.JasnaKeysSnapshot `json:"snapshot"`
+	}
+	if err := json.Unmarshal(createRec.Body.Bytes(), &createResp); err != nil {
+		t.Fatal(err)
+	}
+	if createResp.Key.MaxSlots != 1 || createResp.Key.ExternalUsedSlots != 2 || createResp.Snapshot.Summary.TotalProcessCapacity != 1 {
+		t.Fatalf("unexpected 1-slot response: key=%+v summary=%+v", createResp.Key, createResp.Snapshot.Summary)
+	}
+
+	// Update max_slots to 0 -> full & capacity 0
+	updZero := doJSONReq(t, srv, http.MethodPut, "/api/jasna/keys/"+createResp.Key.ID, map[string]any{
+		"max_slots": 0,
+	})
+	if updZero.Code != http.StatusOK {
+		t.Fatalf("expected 200 updating max_slots=0, got %d: %s", updZero.Code, updZero.Body.String())
+	}
+	var updResp struct {
+		Key      jasna.JasnaKeyStatus    `json:"key"`
+		Snapshot jasna.JasnaKeysSnapshot `json:"snapshot"`
+	}
+	if err := json.Unmarshal(updZero.Body.Bytes(), &updResp); err != nil {
+		t.Fatal(err)
+	}
+	if updResp.Key.MaxSlots != 0 || updResp.Key.ExternalUsedSlots != 3 || updResp.Key.Status != "full" {
+		t.Fatalf("unexpected 0-slot update result: %+v", updResp.Key)
+	}
+}

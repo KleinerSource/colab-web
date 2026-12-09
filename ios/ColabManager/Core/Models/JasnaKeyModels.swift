@@ -40,6 +40,7 @@ struct JasnaKeyStatus: Codable, Identifiable, Equatable, Hashable {
     let enabled: Bool
     let notes: String?
     let maxSlots: Int
+    let externalUsedSlots: Int
     let activeProcesses: Int
     let inFlightSlots: Int
     let activeDevices: Int
@@ -59,6 +60,7 @@ struct JasnaKeyStatus: Codable, Identifiable, Equatable, Hashable {
         case enabled
         case notes
         case maxSlots = "max_slots"
+        case externalUsedSlots = "external_used_slots"
         case activeProcesses = "active_processes"
         case inFlightSlots = "in_flight_slots"
         case activeDevices = "active_devices"
@@ -79,7 +81,9 @@ struct JasnaKeyStatus: Codable, Identifiable, Equatable, Hashable {
         codeFingerprint = try c.decodeIfPresent(String.self, forKey: .codeFingerprint) ?? ""
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         notes = try c.decodeIfPresent(String.self, forKey: .notes)
-        maxSlots = try c.decodeIfPresent(Int.self, forKey: .maxSlots) ?? 3
+        let decodedMax = try c.decodeIfPresent(Int.self, forKey: .maxSlots) ?? 3
+        maxSlots = decodedMax
+        externalUsedSlots = try c.decodeIfPresent(Int.self, forKey: .externalUsedSlots) ?? max(0, 3 - decodedMax)
         activeProcesses = try c.decodeIfPresent(Int.self, forKey: .activeProcesses) ?? 0
         inFlightSlots = try c.decodeIfPresent(Int.self, forKey: .inFlightSlots) ?? 0
         activeDevices = try c.decodeIfPresent(Int.self, forKey: .activeDevices) ?? 0
@@ -185,12 +189,22 @@ struct CreateJasnaKeyRequest: Encodable {
     let name: String?
     let licenseCode: String
     let enabled: Bool?
+    let maxSlots: Int?
     let notes: String?
+
+    init(name: String?, licenseCode: String, enabled: Bool?, notes: String?, maxSlots: Int? = nil) {
+        self.name = name
+        self.licenseCode = licenseCode
+        self.enabled = enabled
+        self.maxSlots = maxSlots
+        self.notes = notes
+    }
 
     enum CodingKeys: String, CodingKey {
         case name
         case licenseCode = "license_code"
         case enabled
+        case maxSlots = "max_slots"
         case notes
     }
 }
@@ -233,12 +247,22 @@ struct UpdateJasnaKeyRequest: Encodable {
     let name: String?
     let licenseCode: String?
     let enabled: Bool?
+    let maxSlots: Int?
     let notes: String?
+
+    init(name: String?, licenseCode: String?, enabled: Bool?, notes: String?, maxSlots: Int? = nil) {
+        self.name = name
+        self.licenseCode = licenseCode
+        self.enabled = enabled
+        self.maxSlots = maxSlots
+        self.notes = notes
+    }
 
     enum CodingKeys: String, CodingKey {
         case name
         case licenseCode = "license_code"
         case enabled
+        case maxSlots = "max_slots"
         case notes
     }
 }
@@ -258,12 +282,22 @@ struct JasnaActivateRequest: Encodable {
     let licenseCode: String?
     let saveToManager: Bool?
     let keyName: String?
+    let keyMaxSlots: Int?
+
+    init(keyId: String?, licenseCode: String?, saveToManager: Bool?, keyName: String?, keyMaxSlots: Int? = nil) {
+        self.keyId = keyId
+        self.licenseCode = licenseCode
+        self.saveToManager = saveToManager
+        self.keyName = keyName
+        self.keyMaxSlots = keyMaxSlots
+    }
 
     enum CodingKeys: String, CodingKey {
         case keyId = "key_id"
         case licenseCode = "license_code"
         case saveToManager = "save_to_manager"
         case keyName = "key_name"
+        case keyMaxSlots = "key_max_slots"
     }
 }
 

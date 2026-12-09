@@ -799,5 +799,29 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(candidate.activatedKeyNames, ["主号 Key-1"])
         XCTAssertEqual(candidate.keyBlockedReason, "该节点绑定的 Key 已达到全局 3 进程上限")
         XCTAssertEqual(candidate.maxConcurrent, 6)
+
+        let zeroSlotKey = try decoder.decode(JasnaKeyStatus.self, from: """
+        {
+          "id": "jkey_zero",
+          "name": "ExternalFull",
+          "masked_code": "JSN-****-0000",
+          "code_fingerprint": "deadbeef",
+          "enabled": true,
+          "max_slots": 0,
+          "external_used_slots": 3,
+          "active_processes": 0,
+          "in_flight_slots": 0,
+          "active_devices": 0,
+          "free_process_slots": 0,
+          "free_device_slots": 0,
+          "status": "full",
+          "nodes": [],
+          "created_at": "2026-12-09T04:00:00Z",
+          "updated_at": "2026-12-09T05:00:00Z"
+        }
+        """.data(using: .utf8)!)
+        XCTAssertEqual(zeroSlotKey.maxSlots, 0)
+        XCTAssertEqual(zeroSlotKey.externalUsedSlots, 3)
+        XCTAssertEqual(zeroSlotKey.status, "full")
     }
 }

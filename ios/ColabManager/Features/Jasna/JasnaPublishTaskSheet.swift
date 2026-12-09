@@ -657,7 +657,8 @@ struct JasnaPublishTaskSheet: View {
                 Picker("指定 Jasna Key（可选）", selection: $targetKeyId) {
                     Text("自动选择可用 Key").tag("")
                     ForEach(keys) { key in
-                        Text("\(key.name) (进程 \(key.activeProcesses)/\(max(1, key.maxSlots)) · 设备 \(key.activeDevices)/\(max(1, key.maxSlots)))")
+                        let maxSlots = max(0, key.maxSlots)
+                        Text("\(key.name) (进程 \(key.activeProcesses)/\(maxSlots) · 设备 \(key.activeDevices)/\(maxSlots))")
                             .tag(key.id)
                     }
                 }

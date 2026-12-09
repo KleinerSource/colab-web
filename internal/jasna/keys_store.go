@@ -25,15 +25,38 @@ var reJasnaKeyID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 // JasnaKeyRecord represents a persisted Jasna license key in jasna_keys.json (mode 0600).
 type JasnaKeyRecord struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	LicenseCode     string `json:"license_code"`
-	CodeFingerprint string `json:"code_fingerprint"`
-	Enabled         bool   `json:"enabled"`
-	Notes           string `json:"notes,omitempty"`
-	CreatedAt       string `json:"created_at"`
-	UpdatedAt       string `json:"updated_at"`
-	LastUsedAt      string `json:"last_used_at,omitempty"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	LicenseCode       string `json:"license_code"`
+	CodeFingerprint   string `json:"code_fingerprint"`
+	Enabled           bool   `json:"enabled"`
+	ExternalUsedSlots int    `json:"external_used_slots,omitempty"` // 0..3 slots already consumed outside Jasna Studio
+	Notes             string `json:"notes,omitempty"`
+	CreatedAt         string `json:"created_at"`
+	UpdatedAt         string `json:"updated_at"`
+	LastUsedAt        string `json:"last_used_at,omitempty"`
+}
+
+// EffectiveMaxSlots returns the remaining slots (0..MaxSlotsPerJasnaKey) allocated to Jasna Studio.
+func (r JasnaKeyRecord) EffectiveMaxSlots() int {
+	ext := r.ExternalUsedSlots
+	if ext < 0 {
+		ext = 0
+	} else if ext > MaxSlotsPerJasnaKey {
+		ext = MaxSlotsPerJasnaKey
+	}
+	return MaxSlotsPerJasnaKey - ext
+}
+
+func resolveExternalUsedFromMaxSlots(maxSlots *int) (int, error) {
+	if maxSlots == nil {
+		return 0, nil
+	}
+	v := *maxSlots
+	if v < 0 || v > MaxSlotsPerJasnaKey {
+		return 0, fmt.Errorf("每个 Key 的剩余可用次数必须在 0 到 %d 之间", MaxSlotsPerJasnaKey)
+	}
+	return MaxSlotsPerJasnaKey - v, nil
 }
 
 // KeyNodeBinding persists active node bindings and 15-minute cooldown leases for a key.
@@ -70,9 +93,10 @@ type JasnaKeyStatus struct {
 	MaskedCode       string              `json:"masked_code"`
 	CodeFingerprint  string              `json:"code_fingerprint"`
 	Enabled          bool                `json:"enabled"`
-	Notes            string              `json:"notes,omitempty"`
-	MaxSlots         int                 `json:"max_slots"`
-	ActiveProcesses  int                 `json:"active_processes"`
+	Notes             string              `json:"notes,omitempty"`
+	MaxSlots          int                 `json:"max_slots"`
+	ExternalUsedSlots int                 `json:"external_used_slots"`
+	ActiveProcesses   int                 `json:"active_processes"`
 	InFlightSlots    int                 `json:"in_flight_slots"`
 	ActiveDevices    int                 `json:"active_devices"`
 	FreeProcessSlots int                 `json:"free_process_slots"`
@@ -109,6 +133,7 @@ type CreateJasnaKeyInput struct {
 	Name        string `json:"name"`
 	LicenseCode string `json:"license_code"`
 	Enabled     *bool  `json:"enabled,omitempty"`
+	MaxSlots    *int   `json:"max_slots,omitempty"`
 	Notes       string `json:"notes,omitempty"`
 }
 
@@ -117,6 +142,7 @@ type UpdateJasnaKeyInput struct {
 	Name        *string `json:"name,omitempty"`
 	LicenseCode *string `json:"license_code,omitempty"`
 	Enabled     *bool   `json:"enabled,omitempty"`
+	MaxSlots    *int    `json:"max_slots,omitempty"`
 	Notes       *string `json:"notes,omitempty"`
 }
 
@@ -232,6 +258,11 @@ func (s *JasnaKeyStore) load() {
 		}
 		if strings.TrimSpace(k.Name) == "" {
 			k.Name = k.ID
+		}
+		if k.ExternalUsedSlots < 0 {
+			k.ExternalUsedSlots = 0
+		} else if k.ExternalUsedSlots > MaxSlotsPerJasnaKey {
+			k.ExternalUsedSlots = MaxSlotsPerJasnaKey
 		}
 		if _, exists := s.keys[k.ID]; !exists {
 			s.order = append(s.order, k.ID)
@@ -365,6 +396,10 @@ func (s *JasnaKeyStore) Add(input CreateJasnaKeyInput) (JasnaKeyRecord, error) {
 	if input.Enabled != nil {
 		enabled = *input.Enabled
 	}
+	extUsed, err := resolveExternalUsedFromMaxSlots(input.MaxSlots)
+	if err != nil {
+		return JasnaKeyRecord{}, err
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -382,14 +417,15 @@ func (s *JasnaKeyStore) Add(input CreateJasnaKeyInput) (JasnaKeyRecord, error) {
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	rec := JasnaKeyRecord{
-		ID:              id,
-		Name:            name,
-		LicenseCode:     code,
-		CodeFingerprint: fp,
-		Enabled:         enabled,
-		Notes:           notes,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:                id,
+		Name:              name,
+		LicenseCode:       code,
+		CodeFingerprint:   fp,
+		Enabled:           enabled,
+		ExternalUsedSlots: extUsed,
+		Notes:             notes,
+		CreatedAt:         now,
+		UpdatedAt:         now,
 	}
 	s.keys[id] = rec
 	s.order = append(s.order, id)
@@ -446,43 +482,58 @@ func (s *JasnaKeyStore) AddBatch(items []CreateJasnaKeyInput) ([]BatchCreateJasn
 		if item.Enabled != nil {
 			enabled = *item.Enabled
 		}
+		extUsed, slotErr := resolveExternalUsedFromMaxSlots(item.MaxSlots)
+		if slotErr != nil {
+			results = append(results, BatchCreateJasnaKeysItemResult{
+				Index:   idx,
+				Name:    name,
+				Status:  "invalid",
+				Message: slotErr.Error(),
+			})
+			continue
+		}
 		id := GenerateJasnaKeyID()
 		for _, exists := s.keys[id]; exists; _, exists = s.keys[id] {
 			id = GenerateJasnaKeyID()
 		}
 		rec := JasnaKeyRecord{
-			ID:              id,
-			Name:            name,
-			LicenseCode:     code,
-			CodeFingerprint: fp,
-			Enabled:         enabled,
-			Notes:           strings.TrimSpace(item.Notes),
-			CreatedAt:       now,
-			UpdatedAt:       now,
+			ID:                id,
+			Name:              name,
+			LicenseCode:       code,
+			CodeFingerprint:   fp,
+			Enabled:           enabled,
+			ExternalUsedSlots: extUsed,
+			Notes:             strings.TrimSpace(item.Notes),
+			CreatedAt:         now,
+			UpdatedAt:         now,
 		}
 		s.keys[id] = rec
 		s.order = append(s.order, id)
 		existingFP[fp] = rec
 		addedIDs = append(addedIDs, id)
+		effSlots := rec.EffectiveMaxSlots()
 		statusView := JasnaKeyStatus{
-			ID:               rec.ID,
-			Name:             rec.Name,
-			MaskedCode:       MaskLicenseCode(rec.LicenseCode),
-			CodeFingerprint:  rec.CodeFingerprint,
-			Enabled:          rec.Enabled,
-			Notes:            rec.Notes,
-			MaxSlots:         MaxSlotsPerJasnaKey,
-			FreeProcessSlots: MaxSlotsPerJasnaKey,
-			FreeDeviceSlots:  MaxSlotsPerJasnaKey,
-			Status:           "available",
-			Nodes:            []JasnaKeyNodeUsage{},
-			CreatedAt:        rec.CreatedAt,
-			UpdatedAt:        rec.UpdatedAt,
+			ID:                rec.ID,
+			Name:              rec.Name,
+			MaskedCode:        MaskLicenseCode(rec.LicenseCode),
+			CodeFingerprint:   rec.CodeFingerprint,
+			Enabled:           rec.Enabled,
+			Notes:             rec.Notes,
+			MaxSlots:          effSlots,
+			ExternalUsedSlots: rec.ExternalUsedSlots,
+			FreeProcessSlots:  effSlots,
+			FreeDeviceSlots:   effSlots,
+			Status:            "available",
+			Nodes:             []JasnaKeyNodeUsage{},
+			CreatedAt:         rec.CreatedAt,
+			UpdatedAt:         rec.UpdatedAt,
 		}
 		if !rec.Enabled {
 			statusView.Status = "disabled"
 			statusView.FreeProcessSlots = 0
 			statusView.FreeDeviceSlots = 0
+		} else if effSlots == 0 {
+			statusView.Status = "full"
 		}
 		results = append(results, BatchCreateJasnaKeysItemResult{
 			Index:  idx,
@@ -526,6 +577,13 @@ func (s *JasnaKeyStore) Update(id string, input UpdateJasnaKeyInput) (JasnaKeyRe
 	}
 	if input.Enabled != nil {
 		rec.Enabled = *input.Enabled
+	}
+	if input.MaxSlots != nil {
+		extUsed, err := resolveExternalUsedFromMaxSlots(input.MaxSlots)
+		if err != nil {
+			return JasnaKeyRecord{}, err
+		}
+		rec.ExternalUsedSlots = extUsed
 	}
 	if input.LicenseCode != nil {
 		newCode := strings.TrimSpace(*input.LicenseCode)

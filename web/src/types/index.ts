@@ -1685,6 +1685,7 @@ export interface JasnaKeyStatus {
   enabled: boolean;
   notes?: string;
   max_slots: number;
+  external_used_slots?: number;
   active_processes: number;
   in_flight_slots: number;
   active_devices: number;
@@ -1719,6 +1720,7 @@ export interface CreateJasnaKeyInput {
   name?: string;
   license_code: string;
   enabled?: boolean;
+  max_slots?: number;
   notes?: string;
 }
 
@@ -1726,6 +1728,7 @@ export interface UpdateJasnaKeyInput {
   name?: string;
   license_code?: string;
   enabled?: boolean;
+  max_slots?: number;
   notes?: string;
 }
 
@@ -1750,6 +1753,7 @@ export interface JasnaActivateRequest {
   license_code?: string;
   save_to_manager?: boolean;
   key_name?: string;
+  key_max_slots?: number;
 }
 
 export interface JasnaActivateResponse {

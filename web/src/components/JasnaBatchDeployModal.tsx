@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Download,
   Loader2,
+  RefreshCw,
   Rocket,
   Server,
   Upload,
@@ -680,28 +682,43 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
             </span>
           </label>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2">
-              <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 divide-y divide-slate-200/80 dark:divide-slate-800/80 overflow-hidden">
+            <div
+              className={`px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-colors ${
+                downloadWeights ? 'bg-amber-500/[0.04] dark:bg-amber-500/[0.06]' : ''
+              }`}
+            >
+              <label className="flex items-start gap-2.5 cursor-pointer min-w-0 flex-1">
                 <input
                   type="checkbox"
                   checked={downloadWeights}
                   onChange={(e) => setDownloadWeights(e.target.checked)}
-                  className="accent-amber-500"
+                  className="mt-0.5 accent-amber-500 shrink-0"
                 />
-                <span>部署阶段同步预下载 LTX 模型权重（支持断点续传与单阶段重试）</span>
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+                    <Download className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>部署阶段同步预下载 LTX 模型权重</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    支持断点续传与单阶段失败重试，部署完成后即可直接推理
+                  </p>
+                </div>
               </label>
               {downloadWeights && (
-                <div className="pl-5 flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">权重下载方式:</span>
+                <div className="flex items-center gap-2 shrink-0 pl-6 sm:pl-0">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                    下载引擎
+                  </span>
                   <select
+                    aria-label="模型权重下载方式"
                     value={weightDownloadMethod}
                     onChange={(e) =>
                       setWeightDownloadMethod(
                         e.target.value as 'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official'
                       )
                     }
-                    className="flex-1 min-w-[180px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] text-slate-700 dark:text-slate-200 cursor-pointer"
+                    className="w-full sm:w-[228px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-600 focus:outline-none focus:ring-1 focus:ring-amber-500/50 focus:border-amber-500 cursor-pointer transition-colors"
                   >
                     <option value="auto">自动加速（并发分段优先 + 官方校验）</option>
                     <option value="chunked">并发分段直连引擎 (防单连接限速)</option>
@@ -712,14 +729,38 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                 </div>
               )}
             </div>
-            <label className="flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 text-slate-700 dark:text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={updateExisting}
-                onChange={(e) => setUpdateExisting(e.target.checked)}
-                className="accent-amber-500"
-              />
-              <span>对已部署 Jasna 的所选节点同步检查升级 (<code className="font-mono">update</code>)</span>
+
+            <label
+              className={`px-3.5 py-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-100/70 dark:hover:bg-slate-900/50 transition-colors ${
+                updateExisting ? 'bg-amber-500/[0.04] dark:bg-amber-500/[0.06]' : ''
+              }`}
+            >
+              <span className="flex items-start gap-2.5 min-w-0 flex-1">
+                <input
+                  type="checkbox"
+                  checked={updateExisting}
+                  onChange={(e) => setUpdateExisting(e.target.checked)}
+                  className="mt-0.5 accent-amber-500 shrink-0"
+                />
+                <span className="min-w-0 space-y-0.5">
+                  <span className="flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+                    <RefreshCw className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400 shrink-0" />
+                    <span>对已部署 Jasna 的所选节点同步检查升级</span>
+                  </span>
+                  <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                    自动执行 update 检查并更新至目标版本
+                  </span>
+                </span>
+              </span>
+              <code
+                className={`text-[10px] font-mono px-1.5 py-0.5 rounded border shrink-0 transition-colors ${
+                  updateExisting
+                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                    : 'border-slate-300/80 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                update
+              </code>
             </label>
           </div>
 

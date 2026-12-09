@@ -64,6 +64,7 @@ struct JasnaStudioView: View {
     @State private var inlineLicenseCode = ""
     @State private var saveManualToManager = true
     @State private var manualKeyName = ""
+    @State private var manualKeyMaxSlots = 3
     @State private var deploying = false
     @State private var cancellingDeploy = false
 
@@ -956,6 +957,7 @@ struct JasnaStudioView: View {
                     inlineLicenseCode = ""
                     saveManualToManager = true
                     manualKeyName = ""
+                    manualKeyMaxSlots = 3
                     showActivateSheet = true
                 },
                 onOpenDeployLogs: { deploy in
@@ -1437,8 +1439,9 @@ struct JasnaStudioView: View {
                             Picker("选择 Key", selection: $selectedActivateKeyId) {
                                 Text("智能自动分配最优 Key (auto)").tag("auto")
                                 ForEach(enabledKeys) { key in
-                                    let maxSlots = max(1, key.maxSlots)
-                                    Text("\(key.name) (\(key.maskedCode) · 进程 \(key.activeProcesses)/\(maxSlots) · 设备 \(key.activeDevices)/\(maxSlots))")
+                                    let maxSlots = max(0, key.maxSlots)
+                                    let extNote = key.externalUsedSlots > 0 ? " · 外部已占\(key.externalUsedSlots)" : ""
+                                    Text("\(key.name) (\(key.maskedCode) · 进程 \(key.activeProcesses)/\(maxSlots) · 设备 \(key.activeDevices)/\(maxSlots)\(extNote))")
                                         .tag(key.id)
                                 }
                             }
@@ -1456,6 +1459,11 @@ struct JasnaStudioView: View {
                         Toggle("同时保存到 Key 管理器", isOn: $saveManualToManager)
                         if saveManualToManager {
                             TextField("Key 别名（可选）", text: $manualKeyName)
+                            Picker("剩余可用次数", selection: $manualKeyMaxSlots) {
+                                Text("3 次可用 (全新)").tag(3)
+                                Text("2 次可用 (外部已用 1 次)").tag(2)
+                                Text("1 次可用 (外部已用 2 次)").tag(1)
+                            }
                         }
                     } header: {
                         Text("在线激活")
@@ -1496,9 +1504,11 @@ struct JasnaStudioView: View {
                             let code = inlineLicenseCode.trimmingCharacters(in: .whitespacesAndNewlines)
                             let keyName = manualKeyName.trimmingCharacters(in: .whitespacesAndNewlines)
                             let save = saveManualToManager
+                            let maxSlots = manualKeyMaxSlots
                             guard !code.isEmpty else { return }
                             inlineLicenseCode = ""
                             manualKeyName = ""
+                            manualKeyMaxSlots = 3
                             showActivateSheet = false
                             store.startJasnaOnlineActivation(
                                 session: targetSession,
@@ -1507,7 +1517,8 @@ struct JasnaStudioView: View {
                                     keyId: nil,
                                     licenseCode: code,
                                     saveToManager: save,
-                                    keyName: (save && !keyName.isEmpty) ? keyName : nil
+                                    keyName: (save && !keyName.isEmpty) ? keyName : nil,
+                                    keyMaxSlots: save ? maxSlots : nil
                                 )
                             )
                         }

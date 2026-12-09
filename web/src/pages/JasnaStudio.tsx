@@ -436,6 +436,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [selectedActivateKeyId, setSelectedActivateKeyId] = useState<string>('auto');
   const [saveManualToManager, setSaveManualToManager] = useState(true);
   const [manualKeyName, setManualKeyName] = useState('');
+  const [manualKeyMaxSlots, setManualKeyMaxSlots] = useState<number>(3);
   const [unbindingNodeKeyId, setUnbindingNodeKeyId] = useState<string | null>(null);
 
   // Waiting queue drag-and-drop state (ONLY waiting tasks are draggable/reorderable)
@@ -1503,6 +1504,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     setInlineLicenseCode('');
     setSaveManualToManager(true);
     setManualKeyName('');
+    setManualKeyMaxSlots(3);
     setActivateModalOpen(true);
   };
 
@@ -1569,8 +1571,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
 
     const wantSave = saveManualToManager;
     const nameInput = manualKeyName.trim();
+    const maxSlotsInput = manualKeyMaxSlots;
     setInlineLicenseCode('');
     setManualKeyName('');
+    setManualKeyMaxSlots(3);
     setActivateModalOpen(false);
     globalActivatingSessions.add(targetSession);
     notifyActivatingSessions();
@@ -1585,6 +1589,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         license_code: code,
         save_to_manager: wantSave,
         key_name: wantSave && nameInput ? nameInput : undefined,
+        key_max_slots: wantSave ? maxSlotsInput : undefined,
       });
       globalActivatingSessions.delete(targetSession);
       notifyActivatingSessions();
@@ -4986,19 +4991,24 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                 {k.name}
                               </span>
                               <span className="font-mono text-[10px] text-slate-500 shrink-0">
-                                进程 {k.active_processes}/{k.max_slots || 3} · 设备 {k.active_devices}/
-                                {k.max_slots || 3}
+                                进程 {k.active_processes}/{k.max_slots ?? 3} · 设备 {k.active_devices}/
+                                {k.max_slots ?? 3}
                               </span>
                             </div>
                             <div className="flex items-center gap-2 text-[11px] text-slate-500 font-mono">
                               <span>{k.masked_code}</span>
+                              {(k.external_used_slots ?? Math.max(0, 3 - (k.max_slots ?? 3))) > 0 && (
+                                <span className="text-amber-600 dark:text-amber-400 font-sans">
+                                  · 外部已占 {k.external_used_slots ?? Math.max(0, 3 - (k.max_slots ?? 3))}
+                                </span>
+                              )}
                               {alreadyBound && (
                                 <span className="text-emerald-600 dark:text-emerald-400 font-sans">
                                   · 本节点已绑定
                                 </span>
                               )}
                               {disabled && (
-                                <span className="text-rose-500 font-sans">· 已达 3 台设备上限</span>
+                                <span className="text-rose-500 font-sans">· 可用名额已满</span>
                               )}
                             </div>
                           </div>
@@ -5033,12 +5043,23 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 <span>同时保存到 Key 管理器（统一参与 3 进程 / 3 设备池调度）</span>
               </label>
               {saveManualToManager && (
-                <input
-                  value={manualKeyName}
-                  onChange={(e) => setManualKeyName(e.target.value)}
-                  placeholder="Key 别名（可选，留空自动生成）"
-                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs"
-                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    value={manualKeyName}
+                    onChange={(e) => setManualKeyName(e.target.value)}
+                    placeholder="Key 别名（可选，留空自动生成）"
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs"
+                  />
+                  <select
+                    value={manualKeyMaxSlots}
+                    onChange={(e) => setManualKeyMaxSlots(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-mono"
+                  >
+                    <option value={3}>可用 3 次 (全新 / 外部 0 占用)</option>
+                    <option value={2}>可用 2 次 (外部已用 1 次)</option>
+                    <option value={1}>可用 1 次 (外部已用 2 次)</option>
+                  </select>
+                </div>
               )}
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 提交后将自动关闭弹窗并在后台完成激活校验，不影响继续操作。

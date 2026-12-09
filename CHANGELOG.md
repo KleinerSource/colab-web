@@ -6,6 +6,8 @@
 
 ### 功能与体验优化
 
+- **优化 iOS「Jasna LTX」分段标签栏随滚动分段吸顶交互（[`JasnaTaskCenterView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterView.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)）**：
+  - 将「任务中心」与「节点管理」重构为单层 `ScrollView` + `LazyVStack(pinnedViews: [.sectionHeaders])` 两段式吸顶布局：浏览上方概览与算力节点区域时「任务中心 / 节点管理」常驻顶部，向下滚动进入下方任务或历史列表区域时，由「活跃队列 / 历史记录」（或节点管理内的「全部 / 历史推理 / 下载任务」）平滑顶替并常驻顶部，无需滚回上方即可直接切换页签。
 - **优化「算力节点就绪概览」排序稳定性，消除随显存/GPU 利用率刷新引起的顺序抖动（后端 + Web + iOS）**：
   - 移除同状态节点按实时 GPU 评分（`Score`）排序的逻辑（仅保留用于自动任务派发选节点），并将 Colab 剩余时长计算精度由 0.01 小时调整为 1 秒粒度（[`scheduler.go`](internal/jasna/scheduler.go)），避免节点卡片顺序在轮询刷新时频繁跳动；
   - 统一后端快照与 `/api/jasna/nodes/readiness` 接口（[`manager.go`](internal/jasna/manager.go)）、Web（[`jasna.ts`](web/src/constants/jasna.ts)）及 iOS（[`JasnaTaskCenterComponents.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCenterComponents.swift)）的同状态排序规则：优先按任务当前进度（部署中按部署进度）降序排列，其次对包含 Colab 时长的设备按剩余可用时间升序排列（剩余越短越靠前），随后按槽位与自然名称确定性兜底，并补充 Go / iOS 单元测试（[`scheduler_test.go`](internal/jasna/scheduler_test.go)、[`JasnaTaskCenterTests.swift`](ios/ColabManagerTests/JasnaTaskCenterTests.swift)）。
@@ -18,6 +20,9 @@
 
 ### 问题修复
 
+- **修复 iOS 亮色/暗色外观切换状态栏配色不同步及「系统设置 → Colab 配置」对比度与控件样式问题（[`ColabManagerApp.swift`](ios/ColabManager/App/ColabManagerApp.swift)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)）**：
+  - 将应用内外观模式同步应用到 `UIWindow.overrideUserInterfaceStyle`，修复切换至浅色模式时顶部状态栏仍显示白色文字及导航/系统控件外观不同步的问题；
+  - 重构 `Colab 配置` 中「派发保护与空闲自动释放」表单行视觉与亮/暗色对比度：移除 `空闲自动释放` 开关在禁用态下的叠加透明度避免浅色背景下「白底白开关」不可见，为设备类型徽章、停发状态胶囊、清空按钮与时/分下拉选择芯片接入 `AppTheme.readableTint` / `insetBackground` / `hairlineBorder` 自适应令牌，并将上限预警提示改为紧凑内联圆角横幅。
 - **修复 iOS「发布多节点任务 → 编码与高级参数」展开区域左侧缩进过大与推荐方案卡片左侧被裁切错位的问题（[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)）**：
   - 将 `DisclosureGroup` 替换为 `Form` `Section` 内直接可展开的标题行与条件子行，消除原生 `DisclosureGroup` 附加的整体左侧缩进，并将「推荐配套参数方案」图标与文字改为紧凑 `HStack` 对齐；
   - 将推荐方案横向卡片、快捷 `CQ` 与编码参数预设 `ScrollView(.horizontal)` 提升为 `Section` 直接子行并配置贴边 `listRowInsets` 与内边距，彻底修复首张卡片左侧文字被裁切的问题。

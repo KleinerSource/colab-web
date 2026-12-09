@@ -18,6 +18,7 @@ private enum SettingsGroup: String, CaseIterable, Identifiable {
 
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var activeGroup: SettingsGroup = .app
     @State private var settingsMeta: SettingsResponse?
@@ -520,20 +521,31 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
 
-                HStack {
+                HStack(spacing: 8) {
                     Text(isProPlusTier
                          ? "参考上限 \(SessionRuntimeStats.formatRuntimeHours(tierMaxHours)) 小时 · 适用 Ultra / Pro+"
                          : "参考上限 \(SessionRuntimeStats.formatRuntimeHours(tierMaxHours)) 小时 · 适用 Pro / PAYG / Free")
                         .font(.caption2)
                         .foregroundColor(.secondary)
-                    Spacer()
+                    Spacer(minLength: 4)
                     if ruleCount > 0 {
-                        Button("清空当前档位") {
+                        let dangerTint = AppTheme.readableTint(.red, for: colorScheme)
+                        Button {
                             clearCurrentTierPolicies(cfg: cfg, isProPlusTier: isProPlusTier)
+                        } label: {
+                            Text("清空当前档位")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(dangerTint)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule().fill(Color.red.opacity(colorScheme == .dark ? 0.16 : 0.10))
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(dangerTint.opacity(colorScheme == .dark ? 0.40 : 0.30), lineWidth: 0.67)
+                                )
                         }
-                        .font(.caption2)
-                        .foregroundColor(.red)
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.plain)
                     }
                 }
 
@@ -592,6 +604,61 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
+    private func durationMenuChip(
+        title: String,
+        values: [Int],
+        unit: String,
+        selected: Int,
+        isActive: Bool,
+        isWarning: Bool,
+        disabled: Bool = false,
+        onSelect: @escaping (Int) -> Void
+    ) -> some View {
+        let activeTint = AppTheme.readableTint(isWarning ? .red : .orange, for: colorScheme)
+        let activeFill = (isWarning ? Color.red : Color.orange).opacity(colorScheme == .dark ? 0.16 : 0.11)
+        Menu {
+            ForEach(values, id: \.self) { v in
+                Button {
+                    onSelect(v)
+                } label: {
+                    if v == selected {
+                        Label("\(v) \(unit)", systemImage: "checkmark")
+                    } else {
+                        Text("\(v) \(unit)")
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text("\(selected) \(unit)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .opacity(0.75)
+            }
+            .foregroundColor(disabled ? .secondary : (isActive ? activeTint : .primary))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(!disabled && isActive ? activeFill : AppTheme.insetBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        !disabled && isActive
+                            ? activeTint.opacity(colorScheme == .dark ? 0.42 : 0.35)
+                            : AppTheme.hairlineBorder(for: colorScheme),
+                        lineWidth: !disabled && isActive ? (colorScheme == .dark ? 0.75 : 0.67) : 0.67
+                    )
+            )
+        }
+        .accessibilityLabel(title)
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
+    @ViewBuilder
     private func tierDispatchPolicyRow(
         id: String,
         subtitle: String,
@@ -643,72 +710,150 @@ struct SettingsView: View {
             }
         )
 
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 1) {
+        let accentTint = AppTheme.readableTint(exceedsCap ? .red : .orange, for: colorScheme)
+        let dangerTint = AppTheme.readableTint(.red, for: colorScheme)
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
                     Text(id)
-                        .font(.subheadline.weight(.semibold).monospaced())
+                        .font(.caption.weight(.bold).monospaced())
+                        .foregroundColor(hasLimit ? accentTint : .primary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(
+                                    hasLimit
+                                        ? (exceedsCap ? Color.red : Color.orange).opacity(colorScheme == .dark ? 0.16 : 0.11)
+                                        : AppTheme.insetBackground
+                                )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(
+                                    hasLimit
+                                        ? accentTint.opacity(colorScheme == .dark ? 0.42 : 0.32)
+                                        : AppTheme.hairlineBorder(for: colorScheme),
+                                    lineWidth: 0.67
+                                )
+                        )
                     Text(subtitle)
-                        .font(.caption2)
+                        .font(.caption)
                         .foregroundColor(.secondary)
+                        .lineLimit(1)
                 }
-                Spacer()
-                Text(hasLimit ? "< \(SessionRuntimeStats.formatMinutesCN(totalMins)) 停发" : "不限制")
-                    .font(.caption.monospacedDigit())
-                    .foregroundColor(exceedsCap ? .red : (hasLimit ? .orange : .secondary))
-                if hasLimit {
-                    Button("清空") {
-                        updateTierDeviceMinutes(id, hours: 0, minutes: 0, isProPlusTier: isProPlusTier, cfg: cfg)
+                Spacer(minLength: 6)
+                HStack(spacing: 6) {
+                    Text(hasLimit ? "< \(SessionRuntimeStats.formatMinutesCN(totalMins)) 停发" : "不限制")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundColor(hasLimit ? accentTint : .secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule().fill(
+                                hasLimit
+                                    ? (exceedsCap ? Color.red : Color.orange).opacity(colorScheme == .dark ? 0.16 : 0.11)
+                                    : AppTheme.insetBackground
+                            )
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                hasLimit
+                                    ? accentTint.opacity(colorScheme == .dark ? 0.40 : 0.32)
+                                    : AppTheme.hairlineBorder(for: colorScheme),
+                                lineWidth: 0.67
+                            )
+                        )
+                    if hasLimit {
+                        Button {
+                            updateTierDeviceMinutes(id, hours: 0, minutes: 0, isProPlusTier: isProPlusTier, cfg: cfg)
+                        } label: {
+                            Text("清空")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(dangerTint)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule().fill(Color.red.opacity(colorScheme == .dark ? 0.16 : 0.10))
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(dangerTint.opacity(colorScheme == .dark ? 0.40 : 0.30), lineWidth: 0.67)
+                                )
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .font(.caption2)
-                    .foregroundColor(.red)
-                    .buttonStyle(.borderless)
                 }
             }
 
-            HStack(spacing: 12) {
-                Picker("小时", selection: hoursBinding) {
-                    ForEach(0...Int(SessionRuntimeStats.maxColabRuntimeHours), id: \.self) { h in
-                        Text("\(h) 时").tag(h)
-                    }
+            HStack(spacing: 8) {
+                Text("停发下限")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.secondary)
+                Spacer(minLength: 8)
+                durationMenuChip(
+                    title: "小时",
+                    values: Array(0...Int(SessionRuntimeStats.maxColabRuntimeHours)),
+                    unit: "时",
+                    selected: hoursPart,
+                    isActive: hasLimit,
+                    isWarning: exceedsCap
+                ) { nextH in
+                    hoursBinding.wrappedValue = nextH
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-
-                Picker("分钟", selection: minutesBinding) {
-                    ForEach(0..<60, id: \.self) { m in
-                        Text("\(m) 分").tag(m)
-                    }
+                durationMenuChip(
+                    title: "分钟",
+                    values: Array(0..<60),
+                    unit: "分",
+                    selected: minsPart,
+                    isActive: hasLimit,
+                    isWarning: exceedsCap,
+                    disabled: hoursPart >= Int(SessionRuntimeStats.maxColabRuntimeHours)
+                ) { nextM in
+                    minutesBinding.wrappedValue = nextM
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .disabled(hoursPart >= Int(SessionRuntimeStats.maxColabRuntimeHours))
-
-                Spacer()
             }
 
             if exceedsCap {
-                Label(
-                    "已达当前档位回收上限（\(SessionRuntimeStats.formatMinutesCN(tierMaxMinutes))），设备创建后可能立即停发\(autoReleaseOn ? "或被自动释放" : "")",
-                    systemImage: "exclamationmark.triangle.fill"
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundColor(dangerTint)
+                        .padding(.top, 1)
+                    Text("已达当前档位回收上限（\(SessionRuntimeStats.formatMinutesCN(tierMaxMinutes))），设备创建后可能立即停发\(autoReleaseOn ? "或被自动释放" : "")")
+                        .font(.caption2)
+                        .foregroundColor(dangerTint)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.red.opacity(colorScheme == .dark ? 0.14 : 0.08))
                 )
-                .font(.caption2)
-                .foregroundColor(.red)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(dangerTint.opacity(colorScheme == .dark ? 0.36 : 0.25), lineWidth: 0.67)
+                )
             }
 
+            Divider()
+                .opacity(colorScheme == .dark ? 0.45 : 0.6)
+
             Toggle(isOn: autoReleaseBinding) {
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("空闲自动释放")
                         .font(.caption.weight(.medium))
-                    Text(hasLimit ? "剩余低于 \(SessionRuntimeStats.formatMinutesCN(totalMins)) 且空闲时释放" : "需先设置停发时长")
+                        .foregroundColor(hasLimit ? .primary : .secondary)
+                    Text(hasLimit ? "剩余低于 \(SessionRuntimeStats.formatMinutesCN(totalMins)) 且空闲时释放" : "需先设置停发时长后开启")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
             }
+            .tint(.orange)
             .disabled(!hasLimit)
-            .opacity(hasLimit ? 1.0 : 0.5)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
     }
 
     private var colabDiagnosticsSection: some View {

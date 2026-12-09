@@ -5,7 +5,7 @@ struct JasnaTaskCenterView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.colorScheme) private var colorScheme
 
-    var embeddedInScrollView: Bool = false
+    var workspaceMode: Binding<Int>? = nil
     var onOpenPublish: () -> Void
     var onOpenBatchDeploy: () -> Void
     var onSelectNodeManage: (String) -> Void
@@ -192,62 +192,86 @@ struct JasnaTaskCenterView: View {
         )
     }
 
-    private var taskCenterStack: some View {
-        let state = buildDerivedState()
-        return LazyVStack(alignment: .leading, spacing: 10) {
-            overviewDashboardCard(pendingDeployCount: state.pendingDeployCount)
-            nodeReadinessSection(sortedNodes: state.sortedNodes, colabMetaByNode: state.colabRuntimeByNode)
-            workspaceTabBar(
-                activeTotal: state.runningTasks.count + state.queuedTasks.count,
-                terminalCount: state.allTerminalTasks.count
-            )
-            if workspaceTab == .activeQueue {
-                activeWorkspaceContent(state: state)
-            } else {
-                historyWorkspaceContent(state: state)
-            }
-        }
-        .onDrop(of: [UTType.plainText], isTargeted: nil) { _ in
-            guard draggingQueuedTaskId != nil else { return false }
-            let finalIds = optimisticQueueIds ?? state.displayedQueuedTasks.map(\.id)
-            let moved = hasMovedDuringDrag
-            withAnimation(.easeOut(duration: 0.2)) {
-                activeDragToken = nil
-                draggingQueuedTaskId = nil
-                hasMovedDuringDrag = false
-            }
-            if moved {
-                Task { @MainActor in
-                    await commitQueuedReorder(finalIds)
-                }
-            } else {
-                optimisticQueueIds = nil
-            }
-            return true
-        }
+    @ViewBuilder
+    private func stickySegmentedHeader<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AppTheme.canvasBackground)
+            .zIndex(1)
     }
 
-    @ViewBuilder
-    private var scrollOrEmbeddedContent: some View {
-        if embeddedInScrollView {
-            taskCenterStack
-        } else {
-            ScrollView {
-                taskCenterStack
+    private var mainScrollView: some View {
+        let state = buildDerivedState()
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        overviewDashboardCard(pendingDeployCount: state.pendingDeployCount)
+                        nodeReadinessSection(sortedNodes: state.sortedNodes, colabMetaByNode: state.colabRuntimeByNode)
+                    }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .background(AlwaysBounceVerticalAnchor())
+                    .padding(.bottom, 6)
+                } header: {
+                    if let workspaceMode {
+                        stickySegmentedHeader {
+                            Picker("工作区模式", selection: workspaceMode) {
+                                Text("任务中心").tag(0)
+                                Text("节点管理").tag(1)
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                    }
+                }
+
+                Section {
+                    if workspaceTab == .activeQueue {
+                        activeWorkspaceContent(state: state)
+                    } else {
+                        historyWorkspaceContent(state: state)
+                    }
+                } header: {
+                    stickySegmentedHeader {
+                        workspaceTabBar(
+                            activeTotal: state.runningTasks.count + state.queuedTasks.count,
+                            terminalCount: state.allTerminalTasks.count
+                        )
+                    }
+                }
             }
-            .background(AppTheme.canvasBackground)
-            .alwaysBounceVertically()
-            .reliableRefreshable {
-                await store.refreshTaskPool(refresh: true)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AlwaysBounceVerticalAnchor())
+            .onDrop(of: [UTType.plainText], isTargeted: nil) { _ in
+                guard draggingQueuedTaskId != nil else { return false }
+                let finalIds = optimisticQueueIds ?? state.displayedQueuedTasks.map(\.id)
+                let moved = hasMovedDuringDrag
+                withAnimation(.easeOut(duration: 0.2)) {
+                    activeDragToken = nil
+                    draggingQueuedTaskId = nil
+                    hasMovedDuringDrag = false
+                }
+                if moved {
+                    Task { @MainActor in
+                        await commitQueuedReorder(finalIds)
+                    }
+                } else {
+                    optimisticQueueIds = nil
+                }
+                return true
             }
+        }
+        .background(AppTheme.canvasBackground)
+        .alwaysBounceVertically()
+        .reliableRefreshable {
+            await store.refreshTaskPool(refresh: true)
         }
     }
 
     var body: some View {
-        scrollOrEmbeddedContent
+        mainScrollView
         .confirmationDialog(
             "确认停止正在运行的任务？",
             isPresented: Binding(
@@ -487,9 +511,13 @@ struct JasnaTaskCenterView: View {
             }
             .frame(maxWidth: .infinity)
             .appCard(padding: 20)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
         } else {
             if !state.runningTasks.isEmpty {
                 SectionHeaderRow(title: "运行中的任务", count: state.runningTasks.count)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
                 ForEach(state.runningTasks) { mt in
                     let colabMeta = mt.assignedNode.isEmpty ? nil : state.colabRuntimeByNode[mt.assignedNode]
                     RunningManagedTaskCard(
@@ -506,6 +534,8 @@ struct JasnaTaskCenterView: View {
                             taskPendingStop = mt
                         }
                     )
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
                 }
             }
 
@@ -518,9 +548,13 @@ struct JasnaTaskCenterView: View {
                     }
                 }
                 .padding(.top, state.runningTasks.isEmpty ? 0 : 4)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
                 let currentIds = state.displayedQueuedTasks.map(\.id)
                 ForEach(Array(state.displayedQueuedTasks.enumerated()), id: \.element.id) { idx, mt in
                     queuedCardRow(idx: idx, mt: mt, currentIds: currentIds, state: state)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 10)
                 }
             }
         }
@@ -555,6 +589,8 @@ struct JasnaTaskCenterView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
         )
+        .padding(.horizontal, 16)
+        .padding(.bottom, 10)
 
         HStack(spacing: 8) {
             HStack(spacing: 6) {
@@ -619,6 +655,8 @@ struct JasnaTaskCenterView: View {
                 }
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 10)
 
         if state.filteredHistoryTasks.isEmpty {
             VStack(spacing: 8) {
@@ -638,6 +676,8 @@ struct JasnaTaskCenterView: View {
             }
             .frame(maxWidth: .infinity)
             .appCard(padding: 18)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
         } else {
             ForEach(state.filteredHistoryTasks) { mt in
                 HistoryManagedTaskCard(
@@ -667,6 +707,8 @@ struct JasnaTaskCenterView: View {
                     onClone: { onCloneTask(mt) },
                     onRequestDelete: { taskPendingDelete = mt }
                 )
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
             }
         }
     }

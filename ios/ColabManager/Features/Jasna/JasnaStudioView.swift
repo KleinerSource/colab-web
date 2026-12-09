@@ -251,78 +251,123 @@ struct JasnaStudioView: View {
         }
     }
 
-    private var mainContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Picker("工作区模式", selection: $workspaceMode) {
-                    Text("任务中心").tag(0)
-                    Text("节点管理").tag(1)
-                }
-                .pickerStyle(.segmented)
+    @ViewBuilder
+    private func stickySegmentedHeader<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AppTheme.canvasBackground)
+            .zIndex(1)
+    }
 
-                if workspaceMode == 0 {
-                    JasnaTaskCenterView(
-                        embeddedInScrollView: true,
-                        onOpenPublish: {
-                            selectedManagedTask = nil
-                            publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: nil)
-                        },
-                        onOpenBatchDeploy: {
-                            showBatchDeploySheet = true
-                        },
-                        onSelectNodeManage: { nodeKey in
-                            selectedSession = nodeKey
-                            store.selectedSessionForJasna = nodeKey
-                            workspaceMode = 1
-                            Task { await loadOverview() }
-                        },
-                        onSelectTask: { mt in
-                            publishTarget = nil
-                            selectedManagedTask = mt
-                        },
-                        onOpenLogs: { mt in
-                            selectedManagedTask = nil
-                            selectedLogTarget = JasnaLogTarget(managedTask: mt)
-                        },
-                        onEditTask: { mt in
-                            selectedManagedTask = nil
-                            publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: mt)
-                        },
-                        onCloneTask: { mt in
-                            selectedManagedTask = nil
-                            publishTarget = JasnaPublishSheetTarget(cloneTask: mt, editTask: nil)
+    private var nodeManageScrollView: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                Section {
+                    if activeSessions.isEmpty {
+                        NodeRequiredEmptyStateView(
+                            icon: "film.stack",
+                            title: "请先配置或连接算力节点",
+                            message: "Jasna LTX 支持本机 Linux GPU、私有 Ubuntu/Debian SSH 服务器与可选 Google Colab 实例，请先通过向导接入至少一台节点。"
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.top, 24)
+                        .padding(.bottom, 12)
+                    } else {
+                        VStack(alignment: .leading, spacing: 12) {
+                            deviceAndEnvSection
+                            activeAndWaitingTasksSection
                         }
-                    )
-                    .environmentObject(store)
-                } else if activeSessions.isEmpty {
-                    NodeRequiredEmptyStateView(
-                        icon: "film.stack",
-                        title: "请先配置或连接算力节点",
-                        message: "Jasna LTX 支持本机 Linux GPU、私有 Ubuntu/Debian SSH 服务器与可选 Google Colab 实例，请先通过向导接入至少一台节点。"
-                    )
-                    .padding(.top, 24)
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        deviceAndEnvSection
-                        activeAndWaitingTasksSection
-                        historyAndDownloadsSection
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 12)
+
+                        SectionHeaderRow(title: "历史推理与下载记录", count: unifiedHistory.count)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 2)
+                    }
+                } header: {
+                    stickySegmentedHeader {
+                        Picker("工作区模式", selection: $workspaceMode) {
+                            Text("任务中心").tag(0)
+                            Text("节点管理").tag(1)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                }
+
+                if !activeSessions.isEmpty {
+                    Section {
+                        historyAndDownloadsBody
                         tmuxSessionsSection
+                            .padding(.horizontal, 16)
+                            .padding(.top, 2)
+                            .padding(.bottom, 12)
+                    } header: {
+                        stickySegmentedHeader {
+                            Picker("历史记录筛选", selection: $historyFilter) {
+                                Text("全部 (\(unifiedHistory.count))").tag(JasnaHistoryFilter.all)
+                                Text("历史推理 (\(finishedInferenceTasks.count))").tag(JasnaHistoryFilter.inference)
+                                Text("下载任务 (\(downloads.count))").tag(JasnaHistoryFilter.download)
+                            }
+                            .pickerStyle(.segmented)
+                        }
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.bottom, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(AlwaysBounceVerticalAnchor())
         }
         .alwaysBounceVertically()
         .reliableRefreshable {
-            if workspaceMode == 0 {
-                await store.refreshTaskPool(refresh: true)
-            } else if activeSessions.isEmpty {
+            if activeSessions.isEmpty {
                 await store.refreshAll()
             } else {
                 await loadOverview(isPullRefresh: true)
+            }
+        }
+    }
+
+    private var mainContent: some View {
+        Group {
+            if workspaceMode == 0 {
+                JasnaTaskCenterView(
+                    workspaceMode: $workspaceMode,
+                    onOpenPublish: {
+                        selectedManagedTask = nil
+                        publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: nil)
+                    },
+                    onOpenBatchDeploy: {
+                        showBatchDeploySheet = true
+                    },
+                    onSelectNodeManage: { nodeKey in
+                        selectedSession = nodeKey
+                        store.selectedSessionForJasna = nodeKey
+                        workspaceMode = 1
+                        Task { await loadOverview() }
+                    },
+                    onSelectTask: { mt in
+                        publishTarget = nil
+                        selectedManagedTask = mt
+                    },
+                    onOpenLogs: { mt in
+                        selectedManagedTask = nil
+                        selectedLogTarget = JasnaLogTarget(managedTask: mt)
+                    },
+                    onEditTask: { mt in
+                        selectedManagedTask = nil
+                        publishTarget = JasnaPublishSheetTarget(cloneTask: nil, editTask: mt)
+                    },
+                    onCloneTask: { mt in
+                        selectedManagedTask = nil
+                        publishTarget = JasnaPublishSheetTarget(cloneTask: mt, editTask: nil)
+                    }
+                )
+                .environmentObject(store)
+            } else {
+                nodeManageScrollView
             }
         }
         .background(AppTheme.canvasBackground)
@@ -982,7 +1027,7 @@ struct JasnaStudioView: View {
                             Spacer()
                             StatusBadge(
                                 text: mt.state.label,
-                                tint: mt.state == .paused ? .secondary : .orange
+                                color: mt.state == .paused ? .secondary : .orange
                             )
                         }
                         HStack(spacing: 6) {
@@ -1086,16 +1131,7 @@ struct JasnaStudioView: View {
     }
 
     @ViewBuilder
-    private var historyAndDownloadsSection: some View {
-        SectionHeaderRow(title: "历史推理与下载记录", count: unifiedHistory.count)
-
-        Picker("历史记录筛选", selection: $historyFilter) {
-            Text("全部 (\(unifiedHistory.count))").tag(JasnaHistoryFilter.all)
-            Text("历史推理 (\(finishedInferenceTasks.count))").tag(JasnaHistoryFilter.inference)
-            Text("下载任务 (\(downloads.count))").tag(JasnaHistoryFilter.download)
-        }
-        .pickerStyle(.segmented)
-
+    private var historyAndDownloadsBody: some View {
         if filteredHistory.isEmpty {
             HStack(spacing: 10) {
                 Image(systemName: "clock.arrow.circlepath")
@@ -1106,42 +1142,48 @@ struct JasnaStudioView: View {
                 Spacer()
             }
             .appCard(padding: 16)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
         } else {
             ForEach(filteredHistory) { entry in
-                switch entry {
-                case .inference(let task):
-                    taskCard(task, showInferenceTag: true)
-                case .download(let batch):
-                    JasnaDownloadCardView(
-                        batch: batch,
-                        isCancelling: cancellingDownloadIds.contains(batch.id),
-                        isRetrying: retryingDownloadIds.contains(batch.id),
-                        isDeleting: deletingDownloadIds.contains(batch.id),
-                        onOpenDetail: {
-                            selectedDownloadDetailTarget = JasnaDownloadDetailTarget(id: batch.id, initialBatch: batch)
-                        },
-                        onOpenLogs: {
-                            selectedLogTarget = JasnaLogTarget(download: batch)
-                        },
-                        onOpenTerminal: {
-                            openTerminalModal(
-                                session: selectedSession,
-                                tabId: batch.tabId,
-                                title: "下载-\(batch.id.suffix(4))",
-                                subtitle: "批量下载后台会话"
-                            )
-                        },
-                        onRetryFailed: {
-                            Task { await retryFailedDownload(batch) }
-                        },
-                        onCancel: {
-                            downloadPendingCancel = batch
-                        },
-                        onDelete: {
-                            downloadPendingDelete = batch
-                        }
-                    )
+                Group {
+                    switch entry {
+                    case .inference(let task):
+                        taskCard(task, showInferenceTag: true)
+                    case .download(let batch):
+                        JasnaDownloadCardView(
+                            batch: batch,
+                            isCancelling: cancellingDownloadIds.contains(batch.id),
+                            isRetrying: retryingDownloadIds.contains(batch.id),
+                            isDeleting: deletingDownloadIds.contains(batch.id),
+                            onOpenDetail: {
+                                selectedDownloadDetailTarget = JasnaDownloadDetailTarget(id: batch.id, initialBatch: batch)
+                            },
+                            onOpenLogs: {
+                                selectedLogTarget = JasnaLogTarget(download: batch)
+                            },
+                            onOpenTerminal: {
+                                openTerminalModal(
+                                    session: selectedSession,
+                                    tabId: batch.tabId,
+                                    title: "下载-\(batch.id.suffix(4))",
+                                    subtitle: "批量下载后台会话"
+                                )
+                            },
+                            onRetryFailed: {
+                                Task { await retryFailedDownload(batch) }
+                            },
+                            onCancel: {
+                                downloadPendingCancel = batch
+                            },
+                            onDelete: {
+                                downloadPendingDelete = batch
+                            }
+                        )
+                    }
                 }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
             }
         }
     }

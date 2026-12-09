@@ -207,7 +207,7 @@ struct JasnaPublishTaskSheet: View {
             }
         }
         return store.sessions.filter { !$0.isOrphan }.map { s in
-            (s.apiKey, "\(s.name) (\(s.provider))", s.status, [])
+            (s.apiKey, "\(s.name) (\(s.provider ?? "colab"))", s.status, [])
         }
     }
 

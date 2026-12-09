@@ -28,13 +28,38 @@ struct ColabManagerApp: App {
             .toastBanner($store.toast) {
                 store.showLogCenterSheet = true
             }
+            .onAppear {
+                applyWindowAppearance(store.preferences.appearanceMode)
+            }
+            .onChange(of: store.preferences.appearanceMode) { mode in
+                applyWindowAppearance(mode)
+            }
             .task {
                 await store.bootstrap()
             }
             .onChange(of: scenePhase) { phase in
                 if phase == .active {
+                    applyWindowAppearance(store.preferences.appearanceMode)
                     Task { await store.handleSceneDidBecomeActive() }
                 }
+            }
+        }
+    }
+
+    private func applyWindowAppearance(_ mode: AppearanceMode) {
+        let style: UIUserInterfaceStyle
+        switch mode {
+        case .system:
+            style = .unspecified
+        case .light:
+            style = .light
+        case .dark:
+            style = .dark
+        }
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                window.overrideUserInterfaceStyle = style
             }
         }
     }

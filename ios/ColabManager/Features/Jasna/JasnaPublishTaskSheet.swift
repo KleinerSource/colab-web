@@ -923,70 +923,108 @@ struct JasnaPublishTaskSheet: View {
         let isLtxModel = model.lowercased().hasPrefix("ltx")
 
         return Section("编码与高级参数") {
-            DisclosureGroup(isExpanded: $advancedOpen) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Label("推荐配套参数方案（点击套用）", systemImage: "sparkles")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.secondary)
-                        Spacer()
-                    }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 10) {
-                            ForEach(JasnaAdvancedCompanionPreset.all) { preset in
-                                let isActive = activeCompanionPreset?.id == preset.id
-                                Button {
-                                    applyCompanionPreset(preset)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        HStack(spacing: 6) {
-                                            Text(preset.name)
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundColor(.primary)
-                                                .lineLimit(1)
-                                            Spacer(minLength: 4)
-                                            Text(isActive ? "已应用" : preset.badge)
-                                                .font(.caption2.weight(.semibold))
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(
-                                                    Capsule().fill(isActive ? Color.orange : Color.secondary.opacity(0.16))
-                                                )
-                                                .foregroundColor(isActive ? .white : .secondary)
-                                        }
-                                        Text(preset.summary)
-                                            .font(.caption2.monospaced())
-                                            .foregroundColor(.primary.opacity(0.85))
-                                            .multilineTextAlignment(.leading)
-                                            .lineLimit(2)
-                                        Spacer(minLength: 0)
-                                        Text(preset.companionHint)
-                                            .font(.caption2)
-                                            .foregroundColor(.secondary)
-                                            .multilineTextAlignment(.leading)
-                                            .lineLimit(2)
-                                    }
-                                    .padding(10)
-                                    .frame(width: 224, height: 108, alignment: .topLeading)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(isActive ? Color.orange.opacity(0.12) : Color.secondary.opacity(0.08))
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .stroke(isActive ? Color.orange.opacity(0.75) : Color.secondary.opacity(0.22), lineWidth: isActive ? 1.5 : 1)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                    Text("选择推荐卡片可一键填充编码、LTX 与超分配套参数，不会改动模型或输入源。")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    advancedOpen.toggle()
                 }
-                .padding(.vertical, 4)
+            } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("高级编码 / LTX / 超分参数")
+                            .foregroundColor(.primary)
+                        Text(summaryText)
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.secondary)
+                            .lineLimit(2)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.orange)
+                        .rotationEffect(.degrees(advancedOpen ? 90 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if advancedOpen {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.orange)
+                    Text("推荐配套参数方案（点击套用）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                }
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 4, trailing: 16))
+                .listRowSeparator(.hidden, edges: .bottom)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(JasnaAdvancedCompanionPreset.all) { preset in
+                            let isActive = activeCompanionPreset?.id == preset.id
+                            Button {
+                                applyCompanionPreset(preset)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 6) {
+                                        Text(preset.name)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.9)
+                                        Spacer(minLength: 4)
+                                        Text(isActive ? "已应用" : preset.badge)
+                                            .font(.caption2.weight(.semibold))
+                                            .fixedSize(horizontal: true, vertical: false)
+                                            .layoutPriority(1)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(
+                                                Capsule().fill(isActive ? Color.orange : Color.secondary.opacity(0.16))
+                                            )
+                                            .foregroundColor(isActive ? .white : .secondary)
+                                    }
+                                    Text(preset.summary)
+                                        .font(.caption2.monospaced())
+                                        .foregroundColor(.primary.opacity(0.85))
+                                        .multilineTextAlignment(.leading)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .lineLimit(2)
+                                    Spacer(minLength: 0)
+                                    Text(preset.companionHint)
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                        .multilineTextAlignment(.leading)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .lineLimit(2)
+                                }
+                                .padding(10)
+                                .frame(width: 228, height: 110, alignment: .topLeading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(isActive ? Color.orange.opacity(0.12) : Color.secondary.opacity(0.08))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(isActive ? Color.orange.opacity(0.75) : Color.secondary.opacity(0.22), lineWidth: isActive ? 1.5 : 1)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+                }
+                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
+                .listRowSeparator(.hidden, edges: .bottom)
+
+                Text("选择推荐卡片可一键填充编码、LTX 与超分配套参数，不会改动模型或输入源。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 10, trailing: 16))
 
                 if !tips.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
@@ -1048,8 +1086,10 @@ struct JasnaPublishTaskSheet: View {
                             }
                         }
                     }
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 2)
                 }
+                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
 
                 HStack(spacing: 6) {
                     TextField("自定义编码参数（如 preset=p6，勿含空格）", text: $encoderSettings)
@@ -1076,8 +1116,10 @@ struct JasnaPublishTaskSheet: View {
                             }
                         }
                     }
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 2)
                 }
+                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                 if let encErr = encoderSettingsError {
                     Text(encErr)
                         .font(.caption2)
@@ -1210,14 +1252,6 @@ struct JasnaPublishTaskSheet: View {
                 Text("输出路径、暂存目录与磁盘安全检查均由执行节点配置自动决定。")
                     .font(.caption2)
                     .foregroundColor(.secondary)
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("高级编码 / LTX / 超分参数")
-                    Text(summaryText)
-                        .font(.caption2.monospaced())
-                        .foregroundColor(.secondary)
-                        .lineLimit(2)
-                }
             }
         }
     }

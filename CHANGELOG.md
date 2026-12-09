@@ -42,9 +42,6 @@
 - **简化「环境节点管理」入口的新建任务表单（Web + iOS）**：
   - 从具体工作节点的「环境节点管理」视图点击「新建任务」（或 GPU 卡片「用此卡创建」）时，隐藏「算力节点分配策略 / 节点调度」区块及多节点就绪统计，标题与提交按钮精简为当前节点语义（多 GPU 节点保留目标 GPU 选择，单卡节点直接隐藏），提交时自动锁定派发到当前选定节点（`dispatch.mode = "pinned"`）。
 
-- **优化 Colab 创建设备遇到 HTTP 412（活跃会话/配额上限）时自动停止重试（[`runner.go`](internal/colab/runner.go)、[`manager.go`](internal/jobs/manager.go)、[`ColabDeviceCreateForm.tsx`](web/src/components/ColabDeviceCreateForm.tsx)、[`parser_test.go`](internal/colab/parser_test.go)、[`manager_test.go`](internal/jobs/manager_test.go)）**：
-  - 将 `HTTP 412` / `Allocation refused (precondition failed)` / `too many active` 从可自动重试错误移除，保留创建前及失败后的孤儿实例自动对账纳管逻辑，未匹配到孤儿实例时立即停止重试并输出明确的配额上限提示与调度日志；同步更新 Web 创建设备表单的自动重试说明文案。
-
 ### 问题修复
 
 - **修复未开启超分（`none`）时任务参数与详情错误显示为 `none (1080p)` 的语义误导（后端 + Web + iOS）**：

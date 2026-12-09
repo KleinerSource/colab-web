@@ -14,6 +14,9 @@
 
 ### 功能与体验优化
 
+- **Web 端「算力节点概览」与「运行中的任务」新增双向悬停联动与关联任务浮层预览（[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)）**：
+  - 鼠标悬停运行中任务或存在运行中任务的算力节点卡片时，均统一使用柔和浅绿色微亮风格同步标识目标节点与关联任务，并在标题栏展示当前定位提示及轻度柔化无关卡片；
+  - 悬停算力节点时额外通过 Portal 浮层预览卡片展示关联任务的名称、当前阶段、GPU 编号与实时进度（拖拽任务卡片期间自动让位不干扰拖拽交互）。
 - **新增系统设置「运行 Jasna 任务时禁止释放 Colab 设备」开关（Go + Web + iOS，[`config.go`](internal/config/config.go)、[`manager.go`](internal/jasna/manager.go)、[`handlers_settings.go`](internal/server/handlers_settings.go)、[`handlers_sessions.go`](internal/server/handlers_sessions.go)、[`Settings.tsx`](web/src/pages/Settings.tsx)、[`Devices.tsx`](web/src/pages/Devices.tsx)、[`Dashboard.tsx`](web/src/pages/Dashboard.tsx)、[`SettingsView.swift`](ios/ColabManager/Features/More/Settings/SettingsView.swift)、[`DevicesView.swift`](ios/ColabManager/Features/Devices/DevicesView.swift)、[`DeviceDetailView.swift`](ios/ColabManager/Features/Devices/DeviceDetailView.swift)）**：
   - 在系统设置 Colab 配置中新增 `colab_block_stop_when_jasna_running`（默认关闭）；
   - **开启时**：Web 与 iOS 节点停止/释放按钮在节点有运行中或调度中 Jasna 任务时直接禁用并给出原因提示，服务端 `POST /api/sessions/{name}/stop` 同步返回 `409 Conflict` 拦截；**关闭时**：保持原有双重高危确认弹窗提示；同步补充服务端与调度器单元测试（[`manager_test.go`](internal/jasna/manager_test.go)、[`server_test.go`](internal/server/server_test.go)）。

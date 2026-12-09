@@ -17,6 +17,9 @@
 
 ### 功能与体验优化
 
+- **统一优化 Web「历史推理与下载记录」列表项视觉一致性与亮暗色对比度（[`VideoDownloadPanel.tsx`](web/src/components/VideoDownloadPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）**：
+  - 为 `DownloadBatchRow` 新增扁平 `list` 视图模式并移除历史列表外层冗余内边距与卡片框，对齐左右边界及操作按钮基线；
+  - 为下载行补齐与推理行一致的「下载 / 并发 N」前置标签、任务 ID、完成计数、`MM-DD HH:MM:SS · 用时` 及着色目标目录行，收敛已结束下载记录的静态满条进度条（仅运行中展示），并修复浅色模式下部分文字与标签对比度偏淡的问题。
 - **Web 与 iOS 文件管理列表支持交叉识别 Jasna 任务状态（[`fileTaskMatch.ts`](web/src/utils/fileTaskMatch.ts)、[`FileManagerPanel.tsx`](web/src/components/FileManagerPanel.tsx)、[`RcloneFilesPanel.tsx`](web/src/components/RcloneFilesPanel.tsx)、[`FileTaskMatchHelper.swift`](ios/ColabManager/Features/More/Files/FileTaskMatchHelper.swift)、[`FileManagerView.swift`](ios/ColabManager/Features/More/Files/FileManagerView.swift)、[`RcloneFilesPanelView.swift`](ios/ColabManager/Features/More/Files/RcloneFilesPanelView.swift)）**：
   - 在节点本地文件与 rclone 云盘文件列表中（含终端分屏及 Jasna Studio 磁盘浏览弹窗），基于任务池输入路径、批量子项、目录及输出/归档路径自动匹配并展示 **修复中**（含进度百分比与呼吸圆点）、**队列中**、**已完成** 状态徽章，支持 Colab Drive 挂载目录（`/content/drive/MyDrive/...`）与 rclone 云盘路径双向交叉识别（优先显示更高优先级状态，忽略失败与取消状态）；
   - 处于「修复中」或「队列中」的文件会自动禁用行内重复「创建 Jasna 任务」按钮，而「已完成」文件仍保留点击重新发起能力。

@@ -4089,7 +4089,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                       className={`px-2 py-0.5 rounded-lg font-medium cursor-pointer transition-colors ${
                         historyFilter === tab.key
                           ? 'bg-emerald-500 text-slate-950 font-semibold'
-                          : 'text-slate-500 hover:text-slate-200'
+                          : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                       }`}
                     >
                       {tab.label}
@@ -4147,28 +4147,28 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="space-y-0.5 min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="px-1.5 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 text-[10px] font-semibold">
+                              <span className="px-1.5 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-semibold">
                                 推理
                               </span>
                               <span
                                 className={`px-1.5 py-0.5 rounded-md border text-[10px] font-medium ${
                                   t.mode === 'trial'
-                                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-400'
-                                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
                                 }`}
                               >
                                 {t.mode === 'trial' ? '试用测速' : '正式修复'}
                               </span>
-                              <span className="font-mono font-semibold">{t.id}</span>
+                              <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{t.id}</span>
                               {supportsMultiGPU && t.gpu_index && (
-                                <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-400 border border-violet-500/30 text-[10px] font-mono">
+                                <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 border border-violet-500/30 text-[10px] font-mono">
                                   GPU #{t.gpu_index}
                                 </span>
                               )}
                               <span className={`px-2 py-0.5 rounded-full border text-[10px] ${sm.cls}`}>
                                 {sm.label}
                               </span>
-                              <span className="font-medium text-slate-200 truncate">
+                              <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
                                 {formatCompactModelLabel(t.model, t.model_label)}
                               </span>
                               {isBatchOrDir && (
@@ -4274,26 +4274,26 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   const expanded = expandedDownloads[b.id] ?? isRunning;
                   const isDeletingThis = deletingRecordKey === `dl:${b.id}`;
                   return (
-                    <div key={`dl-${b.id}`} className="p-2 sm:p-3">
-                      <DownloadBatchRow
-                        batch={b}
-                        session={session}
-                        expanded={expanded}
-                        deleting={isDeletingThis || cancellingDownloadId === b.id}
-                        onToggleExpand={() =>
-                          setExpandedDownloads((prev) => ({ ...prev, [b.id]: !expanded }))
-                        }
-                        onOpenLogs={() => openDownloadLogs(b.id)}
-                        onOpenTerminal={(sess, tabId, title) =>
-                          openTerminalModal(sess, tabId, title, '批量下载后台会话')
-                        }
-                        onRetryFailed={(batch) => void handleRetryFailedDownload(batch)}
-                        onCancel={(batch) => void handleConfirmCancelDownload(batch)}
-                        onDelete={(batch) =>
-                          void handleConfirmDeleteRecord({ kind: 'download', batch })
-                        }
-                      />
-                    </div>
+                    <DownloadBatchRow
+                      key={`dl-${b.id}`}
+                      variant="list"
+                      batch={b}
+                      session={session}
+                      expanded={expanded}
+                      deleting={isDeletingThis || cancellingDownloadId === b.id}
+                      onToggleExpand={() =>
+                        setExpandedDownloads((prev) => ({ ...prev, [b.id]: !expanded }))
+                      }
+                      onOpenLogs={() => openDownloadLogs(b.id)}
+                      onOpenTerminal={(sess, tabId, title) =>
+                        openTerminalModal(sess, tabId, title, '批量下载后台会话')
+                      }
+                      onRetryFailed={(batch) => void handleRetryFailedDownload(batch)}
+                      onCancel={(batch) => void handleConfirmCancelDownload(batch)}
+                      onDelete={(batch) =>
+                        void handleConfirmDeleteRecord({ kind: 'download', batch })
+                      }
+                    />
                   );
                 })}
               </div>

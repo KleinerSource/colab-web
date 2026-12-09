@@ -16,7 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api, subscribeJasnaLogsStream, subscribeJasnaStream } from '../api/client';
-import { LOG_TAIL_OPTIONS, type LogTailOption, formatBytes, formatTaskDuration } from '../constants/jasna';
+import { LOG_TAIL_OPTIONS, type LogTailOption, formatBytes, formatTaskDuration, formatTaskTime } from '../constants/jasna';
 import type { DownloadBatchStatus, DownloadLogsResponse } from '../types';
 import { parseUrlLines } from '../utils/urlList';
 import { useToast } from './Toast';
@@ -157,6 +157,7 @@ export interface DownloadBatchRowProps {
   session: string;
   expanded: boolean;
   deleting?: boolean;
+  variant?: 'card' | 'list';
   onToggleExpand: () => void;
   onOpenLogs: () => void;
   onOpenTerminal?: (session: string, tabId: string, title: string) => void;
@@ -170,6 +171,7 @@ export const DownloadBatchRow: React.FC<DownloadBatchRowProps> = ({
   session,
   expanded,
   deleting = false,
+  variant = 'card',
   onToggleExpand,
   onOpenLogs,
   onOpenTerminal,
@@ -180,32 +182,83 @@ export const DownloadBatchRow: React.FC<DownloadBatchRowProps> = ({
   const sm = DOWNLOAD_BATCH_STAGE_META[b.stage] || DOWNLOAD_BATCH_STAGE_META.queued;
   const isRunning = b.stage === 'queued' || b.stage === 'downloading';
   const hasFailedItems = (b.items || []).some((it) => it.stage === 'failed' || it.stage === 'cancelled');
+  const isList = variant === 'list';
 
   return (
-    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 sm:p-4 space-y-2.5 text-xs">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="space-y-1 min-w-0 flex-1">
+    <div
+      role={isList ? 'button' : undefined}
+      tabIndex={isList ? 0 : undefined}
+      onClick={isList ? onToggleExpand : undefined}
+      onKeyDown={
+        isList
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onToggleExpand();
+              }
+            }
+          : undefined
+      }
+      className={
+        isList
+          ? 'px-3 py-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/35 cursor-pointer transition-colors text-xs'
+          : 'rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 sm:p-4 space-y-2.5 text-xs'
+      }
+    >
+      <div className={`flex flex-wrap ${isList ? 'items-center' : 'items-start'} justify-between gap-2`}>
+        <div className={`${isList ? 'space-y-0.5' : 'space-y-1'} min-w-0 flex-1`}>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono font-bold text-slate-900 dark:text-slate-100">{b.id}</span>
-            <span className={`px-2 py-0.5 rounded-full border text-[11px] font-medium ${sm.cls}`}>
+            {isList && (
+              <>
+                <span className="px-1.5 py-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400 text-[10px] font-semibold">
+                  下载
+                </span>
+                <span className="px-1.5 py-0.5 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 text-[10px] font-medium">
+                  并发 {b.concurrency}
+                </span>
+              </>
+            )}
+            <span className={`font-mono ${isList ? 'font-semibold' : 'font-bold'} text-slate-900 dark:text-slate-100`}>
+              {b.id}
+            </span>
+            <span className={`px-2 py-0.5 rounded-full border ${isList ? 'text-[10px]' : 'text-[11px] font-medium'} ${sm.cls}`}>
               {sm.label}
             </span>
-            <span className="font-mono text-slate-500 dark:text-slate-400">
-              已完成 {b.completed}/{b.total}
+            <span className={`font-mono ${isList ? 'font-medium text-slate-700 dark:text-slate-200' : 'text-slate-500 dark:text-slate-400'}`}>
+              {isList ? '' : '已完成 '}
+              {b.completed}/{b.total}
               {b.failed > 0 ? ` (失败 ${b.failed})` : ''}
             </span>
-            <span className="font-mono font-semibold text-sky-600 dark:text-sky-400">{b.progress.toFixed(1)}%</span>
-            <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              <Clock className="w-3 h-3" />
-              {formatTaskDuration(b.duration_sec)}
-            </span>
+            {(!isList || isRunning) && (
+              <span className="font-mono font-semibold text-sky-600 dark:text-sky-400">{b.progress.toFixed(1)}%</span>
+            )}
+            {isList ? (
+              <span className="font-mono text-[11px] text-slate-500">
+                {formatTaskTime(b.finished_at || b.updated_at || b.created_at)} · {formatTaskDuration(b.duration_sec)}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                <Clock className="w-3 h-3" />
+                {formatTaskDuration(b.duration_sec)}
+              </span>
+            )}
           </div>
-          <div className="text-[11px] font-mono text-slate-500 break-all">
-            目标目录: {b.target_dir} | 并发 {b.concurrency}
-          </div>
+          {isList ? (
+            <div className="text-[11px] font-mono min-w-0 truncate" title={b.target_dir}>
+              <span className="text-slate-500 font-sans">目标目录: </span>
+              <span className="text-sky-600 dark:text-sky-400">{b.target_dir}</span>
+            </div>
+          ) : (
+            <div className="text-[11px] font-mono text-slate-500 break-all">
+              目标目录: {b.target_dir} | 并发 {b.concurrency}
+            </div>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        <div
+          className="flex flex-wrap items-center gap-1.5 shrink-0"
+          onClick={isList ? (e) => e.stopPropagation() : undefined}
+        >
           <CardActionButton
             tone="neutral"
             onClick={onToggleExpand}
@@ -217,7 +270,7 @@ export const DownloadBatchRow: React.FC<DownloadBatchRowProps> = ({
               )
             }
           >
-            {expanded ? '收起明细' : `展开明细 (${b.total})`}
+            {isList ? (expanded ? '收起' : `明细 (${b.total})`) : expanded ? '收起明细' : `展开明细 (${b.total})`}
           </CardActionButton>
           <CardActionButton
             tone="sky"
@@ -273,23 +326,32 @@ export const DownloadBatchRow: React.FC<DownloadBatchRowProps> = ({
         </div>
       </div>
 
-      <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-        <div
-          className={`h-full rounded-full transition-all duration-500 ${
-            b.stage === 'failed'
-              ? 'bg-rose-500'
-              : b.stage === 'partial'
-              ? 'bg-amber-500'
-              : b.stage === 'succeeded'
-              ? 'bg-emerald-500'
-              : 'bg-sky-500'
-          }`}
-          style={{ width: `${Math.max(isRunning ? 2 : 0, Math.min(100, b.progress))}%` }}
-        />
-      </div>
+      {(!isList || isRunning) && (
+        <div className={`${isList ? 'mt-2.5 ' : ''}h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden`}>
+          <div
+            className={`h-full rounded-full transition-all duration-500 ${
+              b.stage === 'failed'
+                ? 'bg-rose-500'
+                : b.stage === 'partial'
+                ? 'bg-amber-500'
+                : b.stage === 'succeeded'
+                ? 'bg-emerald-500'
+                : 'bg-sky-500'
+            }`}
+            style={{ width: `${Math.max(isRunning ? 2 : 0, Math.min(100, b.progress))}%` }}
+          />
+        </div>
+      )}
 
       {expanded && (
-        <div className="pt-1 divide-y divide-slate-200/70 dark:divide-slate-800/80">
+        <div
+          onClick={isList ? (e) => e.stopPropagation() : undefined}
+          className={
+            isList
+              ? 'mt-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800/90 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-1 divide-y divide-slate-200/70 dark:divide-slate-800/80'
+              : 'pt-1 divide-y divide-slate-200/70 dark:divide-slate-800/80'
+          }
+        >
           {(b.items || []).map((it) => {
             const im = DOWNLOAD_ITEM_STAGE_META[it.stage] || DOWNLOAD_ITEM_STAGE_META.pending;
             return (

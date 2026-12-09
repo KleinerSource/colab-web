@@ -337,8 +337,8 @@ func TranslateError(stderr, stdout string, exitCode int) string {
 		return "服务端资源紧张或暂不可用 (HTTP 503 Service Unavailable)：Colab 算力池繁忙，建议保持自动重试继续排队申请。"
 	case strings.Contains(combined, "502") || strings.Contains(combined, "504") || strings.Contains(combined, "bad gateway") || strings.Contains(combined, "gateway timeout"):
 		return "Colab 网关暂时不可用 (502/504)：服务端短暂波动，可稍后自动重试。"
-	case strings.Contains(combined, "412") || strings.Contains(combined, "allocation refused") || strings.Contains(combined, "too many active"):
-		return "分配被拒绝 (HTTP 412)：当前账号活跃会话数已达上限或该硬件资源暂时紧缺。请先停止闲置设备或切换其他型号。"
+	case strings.Contains(combined, "412") || strings.Contains(combined, "allocation refused") || strings.Contains(combined, "precondition failed") || strings.Contains(combined, "too many active"):
+		return "分配被拒绝 (HTTP 412)：当前账号活跃会话数或配额已达上限，已自动停止获取。请先停止闲置设备或切换其他账号/型号后再试。"
 	case strings.Contains(combined, "backend rejected accelerator") || (strings.Contains(combined, "400") && strings.Contains(combined, "accelerator")):
 		return "无该加速器配额或权限 (HTTP 400)：当前账号无法分配所选 GPU/TPU，请改用 T4 或 CPU 运行时。"
 	case strings.Contains(combined, "runtime-proxy token") || strings.Contains(combined, "/colab/ssh"):
@@ -373,14 +373,35 @@ func TranslateError(stderr, stdout string, exitCode int) string {
 	}
 }
 
+// IsProvisionQuotaLimitError reports whether err is a Colab HTTP 412 / session-limit / precondition-failed refusal.
+func IsProvisionQuotaLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var combined string
+	var cliErr *CLIError
+	if errors.As(err, &cliErr) {
+		combined = strings.ToLower(cliErr.Stderr + "\n" + cliErr.Stdout + "\n" + cliErr.Hint)
+	} else {
+		combined = strings.ToLower(err.Error())
+	}
+	return strings.Contains(combined, "412") ||
+		strings.Contains(combined, "allocation refused") ||
+		strings.Contains(combined, "precondition failed") ||
+		strings.Contains(combined, "too many active")
+}
+
 // IsRetryableProvisionError determines whether a `colab new` failure should be retried
-// automatically (true for 503 Service Unavailable, 412 capacity limits, 502/504/429, network errors)
-// vs. failing fast (missing colab binary, 401/403 auth/scope errors, invalid CLI flags).
+// automatically (true for 503 Service Unavailable, 502/504/429, network errors)
+// vs. failing fast (missing colab binary, 412 active-session/quota limits, 401/403 auth/scope errors, invalid CLI flags).
 func IsRetryableProvisionError(err error) bool {
 	if err == nil {
 		return false
 	}
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if IsProvisionQuotaLimitError(err) {
 		return false
 	}
 	var combined string

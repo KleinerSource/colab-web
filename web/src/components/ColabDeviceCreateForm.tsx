@@ -305,7 +305,7 @@ export const ColabDeviceCreateForm: React.FC<ColabDeviceCreateFormProps> = ({
                 后台自动重试直到成功 (推荐)
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                遇到 <code className="text-amber-600 dark:text-amber-400">503 Service Unavailable</code>、算力紧缺 (412) 或网络抖动时持续排队重试直至成功
+                遇到 <code className="text-amber-600 dark:text-amber-400">503 Service Unavailable</code>、网关波动或网络抖动时持续排队重试；遇到 <code className="text-rose-500 dark:text-rose-400">HTTP 412</code>（活跃会话/配额上限）时自动停止
               </div>
             </div>
           </div>

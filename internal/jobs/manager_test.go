@@ -82,7 +82,7 @@ func TestNewSessionAutoRetrySucceeds(t *testing.T) {
 	runner := &mockRetryRunner{
 		steps: []scriptStep{
 			{stderr: "HTTP 503 Service Unavailable", exitCode: 1, err: errors.New("503")},
-			{stderr: "[colab] Allocation refused (precondition failed) 412", exitCode: 1, err: errors.New("412")},
+			{stderr: "HTTP 502 Bad Gateway", exitCode: 1, err: errors.New("502")},
 			{}, // succeeds on 3rd attempt
 		},
 	}
@@ -815,5 +815,60 @@ func TestStartNewSessionDefaultNameUsesDeviceTypePrefix(t *testing.T) {
 				t.Fatalf("expected job.Session %q, got %q", passedName, job.Session)
 			}
 		})
+	}
+}
+
+func TestNewSessionStopsImmediatelyOn412(t *testing.T) {
+	runner := &mockRetryRunner{
+		steps: []scriptStep{
+			{
+				stderr:   "[colab] Allocation refused (precondition failed).\nThis can mean too many active sessions, or a temporary usage or capacity limit for the requested runtime.",
+				exitCode: 1,
+				err: &colab.CLIError{
+					Command:  "colab new",
+					ExitCode: 1,
+					Stderr:   "[colab] Allocation refused (precondition failed).",
+					Hint:     colab.TranslateError("[colab] Allocation refused (precondition failed).", "", 1),
+					Err:      errors.New("exit status 1"),
+				},
+			},
+			{}, // must NOT reach 2nd attempt
+		},
+	}
+	mgr, err := NewManager(runner, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Shutdown()
+	mgr.retryScale = 5 * time.Millisecond
+
+	job, err := mgr.StartNewSession(colab.CreateSessionRequest{
+		Name:          "g4-fc6",
+		GPU:           "G4",
+		AutoRetry:     true,
+		RetryInterval: 2,
+		MaxRetries:    0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := waitJobTerminal(t, mgr, job.ID, 2*time.Second)
+	if done.Status != StatusFailed || done.Attempt != 1 {
+		t.Fatalf("expected immediate StatusFailed on attempt 1 for 412, got status=%s attempt=%d err=%q", done.Status, done.Attempt, done.Error)
+	}
+	detail, ok := mgr.Get(job.ID)
+	if !ok {
+		t.Fatalf("expected job %s in store", job.ID)
+	}
+	foundStopLog := false
+	for _, l := range detail.Logs {
+		if strings.Contains(l.Text, "检测到 HTTP 412") && strings.Contains(l.Text, "自动停止") {
+			foundStopLog = true
+			break
+		}
+	}
+	if !foundStopLog {
+		t.Fatalf("expected scheduler 412 auto-stop log line, got logs=%+v", detail.Logs)
 	}
 }

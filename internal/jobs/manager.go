@@ -1067,7 +1067,11 @@ func (m *Manager) launchWithRetry(rec *jobRecord, opts colab.RunOptions, args []
 			retryable := autoRetry && colab.IsRetryableProvisionError(err) && (maxRetries == 0 || attempt < maxRetries)
 			if !retryable {
 				if autoRetry && !colab.IsRetryableProvisionError(err) {
-					rec.appendLine(m.maxLines, "system", "[调度器] 检测到不可重试错误（认证/参数/本地配置问题），停止重试。")
+					if colab.IsProvisionQuotaLimitError(err) {
+						rec.appendLine(m.maxLines, "system", "[调度器] 检测到 HTTP 412（当前账号活跃会话数或配额已达上限），自动停止获取设备。")
+					} else {
+						rec.appendLine(m.maxLines, "system", "[调度器] 检测到不可重试错误（认证/参数/本地配置问题），停止重试。")
+					}
 				} else if maxRetries > 0 && attempt >= maxRetries {
 					rec.appendLine(m.maxLines, "system", fmt.Sprintf("[调度器] 已达到最大重试次数 (%d 次)，创建失败。", maxRetries))
 				}

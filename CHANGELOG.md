@@ -13,8 +13,14 @@
   - 拖拽本地待调度队列（含仅剩 1 条任务时）支持同时拖放到上方「算力节点就绪概览」中符合条件的就绪节点卡片上，松手后仅将任务调度模式更新为指定该节点（`dispatch.mode = "pinned"`，不会立即启动）；拖放至节点时自动取消队列顺序变更防止误重排，并支持窗口边缘自动滚动；
   - 拖拽过程中实时校验节点就绪状态与节点本地输入限制，对可分配、已分配与不可分配节点及悬浮卡片展示明确的高亮提示与原因说明。
 
+- **优化 Colab 创建设备遇到 HTTP 412（活跃会话/配额上限）时自动停止重试（[`runner.go`](internal/colab/runner.go)、[`manager.go`](internal/jobs/manager.go)、[`ColabDeviceCreateForm.tsx`](web/src/components/ColabDeviceCreateForm.tsx)、[`parser_test.go`](internal/colab/parser_test.go)、[`manager_test.go`](internal/jobs/manager_test.go)）**：
+  - 将 `HTTP 412` / `Allocation refused (precondition failed)` / `too many active` 从可自动重试错误移除，保留创建前及失败后的孤儿实例自动对账纳管逻辑，未匹配到孤儿实例时立即停止重试并输出明确的配额上限提示与调度日志；同步更新 Web 创建设备表单的自动重试说明文案。
+
 ### 问题修复
 
+- **修复 iOS「发布多节点任务 → 编码与高级参数」展开区域左侧缩进过大与推荐方案卡片左侧被裁切错位的问题（[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)）**：
+  - 将 `DisclosureGroup` 替换为 `Form` `Section` 内直接可展开的标题行与条件子行，消除原生 `DisclosureGroup` 附加的整体左侧缩进，并将「推荐配套参数方案」图标与文字改为紧凑 `HStack` 对齐；
+  - 将推荐方案横向卡片、快捷 `CQ` 与编码参数预设 `ScrollView(.horizontal)` 提升为 `Section` 直接子行并配置贴边 `listRowInsets` 与内边距，彻底修复首张卡片左侧文字被裁切的问题。
 - **修复 Jasna 部署阶段遇到设备重启或网络断开时状态长期卡在「正在部署」且无恢复操作入口的问题（Worker + 后端 + Web + iOS）**：
   - **Worker 死进程对账、信号安全与网络超时保护（[`nvidia_jasna.go`](cmd/colab-worker/nvidia_jasna.go)、[`overview.go`](cmd/colab-worker/overview.go)、[`queue.go`](cmd/colab-worker/queue.go)、[`rclone.go`](cmd/colab-worker/rclone.go)、[`ltx_weights.go`](cmd/colab-worker/ltx_weights.go)、[`ltx_weights_download.go`](cmd/colab-worker/ltx_weights_download.go)、[`main.go`](cmd/colab-worker/main.go)、[`worker_test.go`](cmd/colab-worker/worker_test.go)）**：
     - `overview` 与 `task-logs`（`deploy`）新增部署 `tmux` 存活对账逻辑（带 5s 启动宽限期）：当设备重启或后台进程意外退出时自动清理残留会话并将 `deploy/status.json` 收敛为 `failed`（保留已完成阶段并标记当前阶段可重试），同时记录恢复提示到 `deploy.log`；
@@ -35,6 +41,9 @@
   - 节点环境页新增「本节点待派发队列」区块展示已锁定当前节点的本地排队任务及等待原因（如未部署/部署中），部署与在线激活完成后自动调度执行，并补充后端调度单元测试（[`scheduler_test.go`](internal/jasna/scheduler_test.go)）。
 - **简化「环境节点管理」入口的新建任务表单（Web + iOS）**：
   - 从具体工作节点的「环境节点管理」视图点击「新建任务」（或 GPU 卡片「用此卡创建」）时，隐藏「算力节点分配策略 / 节点调度」区块及多节点就绪统计，标题与提交按钮精简为当前节点语义（多 GPU 节点保留目标 GPU 选择，单卡节点直接隐藏），提交时自动锁定派发到当前选定节点（`dispatch.mode = "pinned"`）。
+
+- **优化 Colab 创建设备遇到 HTTP 412（活跃会话/配额上限）时自动停止重试（[`runner.go`](internal/colab/runner.go)、[`manager.go`](internal/jobs/manager.go)、[`ColabDeviceCreateForm.tsx`](web/src/components/ColabDeviceCreateForm.tsx)、[`parser_test.go`](internal/colab/parser_test.go)、[`manager_test.go`](internal/jobs/manager_test.go)）**：
+  - 将 `HTTP 412` / `Allocation refused (precondition failed)` / `too many active` 从可自动重试错误移除，保留创建前及失败后的孤儿实例自动对账纳管逻辑，未匹配到孤儿实例时立即停止重试并输出明确的配额上限提示与调度日志；同步更新 Web 创建设备表单的自动重试说明文案。
 
 ### 问题修复
 

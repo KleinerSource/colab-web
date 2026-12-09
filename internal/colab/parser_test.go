@@ -178,3 +178,44 @@ func TestIsRetryableProvisionErrorScopeWarning(t *testing.T) {
 		t.Fatalf("standalone missing scope error should NOT be retryable")
 	}
 }
+
+func TestIsRetryableProvisionError412StopsRetrying(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{
+			name: "precondition failed without literal 412",
+			err: &CLIError{
+				Stderr: "[colab] Allocation refused (precondition failed).\nThis can mean too many active sessions, or a temporary usage or capacity limit for the requested runtime.",
+				Hint:   TranslateError("[colab] Allocation refused (precondition failed).", "", 1),
+				Err:    errors.New("exit 1"),
+			},
+		},
+		{
+			name: "literal HTTP 412",
+			err: &CLIError{
+				Stderr: "HTTP 412 Precondition Failed",
+				Hint:   TranslateError("HTTP 412 Precondition Failed", "", 1),
+				Err:    errors.New("412"),
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if !IsProvisionQuotaLimitError(tc.err) {
+				t.Fatalf("expected IsProvisionQuotaLimitError == true for %q", tc.name)
+			}
+			if IsRetryableProvisionError(tc.err) {
+				t.Fatalf("expected IsRetryableProvisionError == false for %q", tc.name)
+			}
+		})
+	}
+
+	if IsProvisionQuotaLimitError(&CLIError{Stderr: "HTTP 503 Service Unavailable", Err: errors.New("503")}) {
+		t.Fatalf("503 should not be classified as 412 quota limit")
+	}
+	if !IsRetryableProvisionError(&CLIError{Stderr: "HTTP 502 Bad Gateway", Err: errors.New("502")}) {
+		t.Fatalf("502 should remain retryable")
+	}
+}

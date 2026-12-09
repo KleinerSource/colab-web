@@ -14,6 +14,9 @@
 
 ### 功能与体验优化
 
+- **统一优化 Web「Jasna LTX 视频修复控制台」顶部标题栏与双模式工具栏排版（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`NodeSelect.tsx`](web/src/components/NodeSelect.tsx)）**：
+  - 将「多节点任务中心」与「节点环境管理」二级工具栏统一收整进同高度 `h-8` / 同圆角卡片容器内，去除任务中心与页面副标题重复的冗余文字，收紧为就绪节点徽章与核心计数条；
+  - 移除「节点环境管理」工具栏中的「自动监听」开关按钮并始终保持实时持续监听；修复 `NodeSelect` 组件因 `py-2` 与固定 `h-8` 冲突导致下拉文字底部被裁切的显示问题，引入原生 `size="sm" | "md"` 尺寸规范；次级功能按钮收敛为统一中性底色，并在主操作按钮前加入分隔线。
 - **重构 Web「独立批量视频下载」弹窗与表单排版并新增用户习惯记忆（[`VideoDownloadPanel.tsx`](web/src/components/VideoDownloadPanel.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)）**：
   - 将弹窗收敛为 `2xl` 紧凑宽度并将说明移入标题副标题，拆分为「视频下载链接」与「远端保存目录及并发校验」两组清晰卡片，将并发下拉升级为 `1x~4x` 分段按钮并整理底部「取消 / 开始批量下载」操作行；
   - 接入基于 `localStorage`（`colab_video_download_prefs_v1`）的用户习惯持久化，自动记忆各节点最后保存目录、最近使用的 4 个自定义目录快捷标签、并发线程数、「跳过已存在文件」与「校验视频流 (ffprobe)」选项，并过滤相对路径默认值（如 `inputs`）避免提交校验失败。

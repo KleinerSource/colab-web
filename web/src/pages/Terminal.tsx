@@ -800,7 +800,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                         showBadges={false}
                         placeholder="无可用活跃设备"
                         wrapperClassName="flex-1 min-w-0"
-                        className="w-full h-9 py-0"
+                        className="w-full"
                       />
                       <button
                         type="button"

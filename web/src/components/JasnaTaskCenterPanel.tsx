@@ -879,56 +879,86 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
   return (
     <div className="space-y-4">
       {/* Top Action & Summary Bar */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-bold">本地中央任务池 · 多节点自动调度</span>
-            <span className="inline-flex items-center justify-center h-5 px-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[11px] leading-none font-mono whitespace-nowrap">
-              就绪节点 {summary.ready_nodes}/{summary.total_nodes}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs leading-none font-mono font-medium whitespace-nowrap">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+            就绪节点 {summary.ready_nodes}/{summary.total_nodes}
+          </span>
+          <span className="hidden sm:block w-px h-4 bg-slate-200 dark:bg-slate-800" />
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs tabular-nums text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1">
+              <span>运行中</span>
+              <span
+                className={
+                  summary.running + summary.dispatching > 0
+                    ? 'font-semibold text-sky-600 dark:text-sky-400'
+                    : 'font-semibold text-slate-700 dark:text-slate-200'
+                }
+              >
+                {summary.running + summary.dispatching}
+              </span>
             </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-            <span>运行中 {summary.running + summary.dispatching}</span>
-            <span>/</span>
-            <span>待调度 {summary.pending + summary.paused}</span>
-            <span>/</span>
-            <span className="text-emerald-600 dark:text-emerald-400">已完成 {summary.succeeded}</span>
-            <span>/</span>
-            <span className={summary.failed > 0 ? 'text-rose-600 dark:text-rose-400' : ''}>
-              失败 {summary.failed}
+            <span className="inline-flex items-center gap-1">
+              <span>待调度</span>
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                {summary.pending + summary.paused}
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span>已完成</span>
+              <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                {summary.succeeded}
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span>失败</span>
+              <span
+                className={
+                  summary.failed > 0
+                    ? 'font-semibold text-rose-600 dark:text-rose-400'
+                    : 'font-medium text-slate-500 dark:text-slate-400'
+                }
+              >
+                {summary.failed}
+              </span>
             </span>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 ml-auto">
           <button
             type="button"
             onClick={onRefresh}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer"
+            title="刷新任务池与节点状态"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-950/60 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer transition-colors"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            刷新状态
+            <RefreshCw className={`w-3.5 h-3.5 text-slate-500 dark:text-slate-400 ${loading ? 'animate-spin' : ''}`} />
+            <span>刷新</span>
           </button>
           <button
             type="button"
             onClick={onOpenBatchDeploy}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 text-xs font-semibold cursor-pointer transition-colors"
           >
             <Rocket className="w-3.5 h-3.5" />
-            {(() => {
-              const pendingCnt = nodes.filter(
-                (n) => n.online && n.overview_ready && !n.jasna_installed,
-              ).length;
-              return pendingCnt > 0 ? `批量部署 Jasna (${pendingCnt})` : '批量部署 Jasna';
-            })()}
+            <span>
+              {(() => {
+                const pendingCnt = nodes.filter(
+                  (n) => n.online && n.overview_ready && !n.jasna_installed,
+                ).length;
+                return pendingCnt > 0 ? `批量部署 Jasna (${pendingCnt})` : '批量部署 Jasna';
+              })()}
+            </span>
           </button>
+          <span className="hidden sm:block w-px h-4 bg-slate-200 dark:bg-slate-800 mx-0.5" />
           <button
             type="button"
             onClick={onOpenCreate}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer shadow-sm"
+            className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer shadow-xs transition-colors"
           >
-            <Plus className="w-4 h-4" />
-            发布任务
+            <Plus className="w-3.5 h-3.5" />
+            <span>发布任务</span>
           </button>
         </div>
       </div>

@@ -222,7 +222,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [cfgMeta, setCfgMeta] = useState<JasnaConfigResponse | null>(null);
   const [sessionCfgMeta, setSessionCfgMeta] = useState<SessionJasnaConfigResponse | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(false);
-  const [autoPoll, setAutoPoll] = useState(true);
   const [streamMode, setStreamMode] = useState<JasnaStreamMode | null>(null);
   const [streamState, setStreamState] = useState<StreamConnectionState>('connecting');
 
@@ -783,7 +782,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   }, [visible, session, sessionExists, fetchOverview, fetchDownloads]);
 
   useEffect(() => {
-    if (!visible || !autoPoll || !session || !sessionExists) {
+    if (!visible || !session || !sessionExists) {
       setStreamMode(null);
       return;
     }
@@ -805,10 +804,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       },
     });
     return unsub;
-  }, [visible, autoPoll, session, sessionExists]);
+  }, [visible, session, sessionExists]);
 
   useEffect(() => {
-    if (!visible || !autoPoll || !session || !sessionExists || streamState !== 'fallback' || streamMode?.transport === 'poll-fallback') {
+    if (!visible || !session || !sessionExists || streamState !== 'fallback' || streamMode?.transport === 'poll-fallback') {
       return;
     }
     const timer = window.setInterval(() => {
@@ -818,7 +817,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       void fetchDownloads(true);
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [visible, autoPoll, session, sessionExists, streamState, streamMode?.transport, fetchOverview, fetchDownloads]);
+  }, [visible, session, sessionExists, streamState, streamMode?.transport, fetchOverview, fetchDownloads]);
 
   const fetchLogs = useCallback(
     async (
@@ -2322,13 +2321,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   return (
     <div className="w-full space-y-4 sm:space-y-5">
       {/* Header Toolbar */}
-      <div className="space-y-2.5">
+      <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-bold flex items-center gap-2">
-              <Film className="w-5 h-5 text-emerald-400 shrink-0" /> Jasna LTX 视频修复控制台
+              <Film className="w-5 h-5 text-emerald-500 dark:text-emerald-400 shrink-0" />
+              <span>Jasna LTX 视频修复控制台</span>
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-500 mt-0.5">
               {workspaceMode === 'center'
                 ? '本地持久化中央任务池、智能节点分配与跨设备并行调度'
                 : 'GPU 遥测、多卡片并发监控与节点环境管理'}
@@ -2340,7 +2340,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             <button
               type="button"
               onClick={() => setKeyManagerOpen(true)}
-              className="inline-flex items-center justify-center gap-1.5 h-[34px] px-3 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs leading-none font-semibold cursor-pointer transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs leading-none font-semibold cursor-pointer transition-colors"
             >
               <KeyRound className="w-3.5 h-3.5 text-amber-500 shrink-0" />
               <span className="leading-none">Key 管理</span>
@@ -2351,13 +2351,13 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 </span>
               )}
             </button>
-            <div className="inline-flex rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-900 p-0.5 text-xs">
+            <div className="inline-flex items-center h-9 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900 p-1 text-xs">
               <button
                 type="button"
                 onClick={() => setWorkspaceMode('center')}
-                className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+                className={`inline-flex items-center justify-center h-7 px-3 rounded-lg font-medium cursor-pointer transition-colors ${
                   workspaceMode === 'center'
-                    ? 'bg-emerald-600 text-white shadow-sm'
+                    ? 'bg-emerald-600 text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
@@ -2366,9 +2366,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               <button
                 type="button"
                 onClick={() => setWorkspaceMode('node')}
-                className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+                className={`inline-flex items-center justify-center h-7 px-3 rounded-lg font-medium cursor-pointer transition-colors ${
                   workspaceMode === 'node'
-                    ? 'bg-emerald-600 text-white shadow-sm'
+                    ? 'bg-emerald-600 text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
@@ -2379,28 +2379,19 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         </div>
 
         {workspaceMode === 'node' && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
             {sessionExists && (
               <div className="w-full sm:w-auto flex flex-wrap items-center gap-2">
                 <NodeSelect
+                  size="sm"
                   sessions={manageableSessions}
                   value={session}
                   onChange={(next) => selectNodeSession(next)}
                 />
-
-                <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={autoPoll}
-                    onChange={(e) => setAutoPoll(e.target.checked)}
-                    className="accent-emerald-500"
-                  />
-                  <span>自动监听</span>
-                </label>
               </div>
             )}
 
-            <div className="flex flex-wrap items-center gap-2 ml-auto">
+            <div className="flex flex-wrap items-center gap-1.5 ml-auto">
               {sessionExists && (
                 <button
                   type="button"
@@ -2409,10 +2400,11 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                     void fetchDownloads(false, true);
                   }}
                   disabled={loadingOverview}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                  title="刷新节点状态"
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-950/60 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loadingOverview ? 'animate-spin' : ''}`} />
-                  刷新状态
+                  <RefreshCw className={`w-3.5 h-3.5 text-slate-500 dark:text-slate-400 ${loadingOverview ? 'animate-spin' : ''}`} />
+                  <span>刷新</span>
                 </button>
               )}
 
@@ -2421,24 +2413,24 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 disabled={!sessionExists}
                 title={!sessionExists ? '请先选择在线节点' : '配置当前节点的 Jasna、路径与上传凭证'}
                 onClick={() => setCfgModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-950/60 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                <Settings2 className="w-3.5 h-3.5 text-amber-400" />
-                凭证与配置
+                <Settings2 className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />
+                <span>凭证与配置</span>
               </button>
 
               {sessionExists && (
                 <button
                   type="button"
                   onClick={() => setPreflightOpen(true)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
                     preflightOpen
-                      ? 'border-sky-500 bg-sky-500/20 text-sky-400'
-                      : 'border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-sky-400'
+                      ? 'border-sky-500/50 bg-sky-500/10 text-sky-600 dark:text-sky-300'
+                      : 'border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-950/60 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
                   }`}
                 >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  环境预检
+                  <ShieldCheck className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400" />
+                  <span>环境预检</span>
                 </button>
               )}
 
@@ -2446,12 +2438,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                 <button
                   type="button"
                   onClick={() => setDownloadModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-sky-500/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-950/60 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer transition-colors"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  批量下载
+                  <Download className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400" />
+                  <span>批量下载</span>
                   {activeDownloadCount > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-sky-500 text-slate-950 text-[10px] font-bold">
+                    <span className="px-1.5 py-0.5 rounded-full bg-sky-500 text-slate-950 text-[10px] leading-none font-bold tabular-nums">
                       {activeDownloadCount}
                     </span>
                   )}
@@ -2463,53 +2455,56 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   type="button"
                   onClick={handleReleaseSharedSSH}
                   title="释放共享 SSH 管道给 VS Code 使用，远端任务与状态监控不受影响"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-950/60 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer transition-colors"
                 >
-                  <Unplug className="w-3.5 h-3.5" />
-                  SSH 释放 ({overview.ssh_channels})
+                  <Unplug className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />
+                  <span>SSH 释放 ({overview.ssh_channels})</span>
                 </button>
               )}
 
               {sessionExists && (
-                !initialProbing && !jasnaReady && !isDeployActive ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeploy(false)}
-                      disabled={deploying || loadingOverview}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm disabled:opacity-50 cursor-pointer"
-                    >
-                      {deploying ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
-                      一键部署 Jasna LTX
-                    </button>
+                <>
+                  <span className="hidden sm:block w-px h-4 bg-slate-200 dark:bg-slate-800 mx-0.5" />
+                  {!initialProbing && !jasnaReady && !isDeployActive ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeploy(false)}
+                        disabled={deploying || loadingOverview}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-xs disabled:opacity-50 cursor-pointer transition-colors"
+                      >
+                        {deploying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
+                        <span>一键部署 Jasna LTX</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openCreateModal(null, '', true)}
+                        title="当前节点尚未部署 Jasna，新建任务将暂存在本节点队列中，待部署激活完成后自动启动"
+                        className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs cursor-pointer transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>新建任务</span>
+                      </button>
+                    </>
+                  ) : (
                     <button
                       type="button"
                       onClick={() => openCreateModal(null, '', true)}
-                      title="当前节点尚未部署 Jasna，新建任务将暂存在本节点队列中，待部署激活完成后自动启动"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm cursor-pointer"
+                      disabled={initialProbing}
+                      title={
+                        initialProbing
+                          ? '正在检测设备环境，请稍候...'
+                          : !jasnaReady
+                          ? '当前节点正在部署或尚未完成部署，新建任务将暂存在本节点队列中，待就绪后自动启动'
+                          : undefined
+                      }
+                      className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
                     >
-                      <Plus className="w-4 h-4" />
-                      新建任务
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>新建任务</span>
                     </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => openCreateModal(null, '', true)}
-                    disabled={initialProbing}
-                    title={
-                      initialProbing
-                        ? '正在检测设备环境，请稍候...'
-                        : !jasnaReady
-                        ? '当前节点正在部署或尚未完成部署，新建任务将暂存在本节点队列中，待就绪后自动启动'
-                        : undefined
-                    }
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    新建任务
-                  </button>
-                )
+                  )}
+                </>
               )}
             </div>
           </div>

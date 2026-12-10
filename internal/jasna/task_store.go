@@ -522,6 +522,16 @@ func mergePrevTiming(prev, next TaskStatus) TaskStatus {
 	if next.FPS <= 0 && prev.FPS > 0 {
 		next.FPS = prev.FPS
 	}
+	if (next.VideoWidth <= 0 || next.VideoHeight <= 0) && prev.VideoWidth > 0 && prev.VideoHeight > 0 {
+		next.VideoWidth = prev.VideoWidth
+		next.VideoHeight = prev.VideoHeight
+	}
+	if next.BitrateBps <= 0 && prev.BitrateBps > 0 {
+		next.BitrateBps = prev.BitrateBps
+	}
+	if prev.OutputMedia != nil {
+		mergeOutputMediaInfo(&next.OutputMedia, prev.OutputMedia)
+	}
 	if next.ResumeCount == 0 && prev.ResumeCount > 0 {
 		next.ResumeCount = prev.ResumeCount
 	}
@@ -565,6 +575,16 @@ func backfillTaskItemsMedia(prev, next []TaskItemStatus) []TaskItemStatus {
 		}
 		if out[i].FPS <= 0 && matched.FPS > 0 {
 			out[i].FPS = matched.FPS
+		}
+		if (out[i].VideoWidth <= 0 || out[i].VideoHeight <= 0) && matched.VideoWidth > 0 && matched.VideoHeight > 0 {
+			out[i].VideoWidth = matched.VideoWidth
+			out[i].VideoHeight = matched.VideoHeight
+		}
+		if out[i].BitrateBps <= 0 && matched.BitrateBps > 0 {
+			out[i].BitrateBps = matched.BitrateBps
+		}
+		if matched.OutputMedia != nil {
+			mergeOutputMediaInfo(&out[i].OutputMedia, matched.OutputMedia)
 		}
 	}
 	return out

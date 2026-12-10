@@ -188,21 +188,54 @@ export function formatFPS(fps?: number): string {
   return `${text} fps`;
 }
 
+export function formatResolution(width?: number, height?: number): string {
+  if (!width || !height || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return '';
+  }
+  return `${Math.round(width)}×${Math.round(height)}`;
+}
+
+export function formatBitrate(bps?: number): string {
+  if (!bps || !Number.isFinite(bps) || bps <= 0) return '';
+  if (bps >= 1_000_000) {
+    const mbps = bps / 1_000_000;
+    const text = (mbps >= 10 ? mbps.toFixed(1) : mbps.toFixed(2)).replace(/0+$/, '').replace(/\.$/, '');
+    return `${text} Mbps`;
+  }
+  if (bps >= 1_000) {
+    return `${Math.round(bps / 1_000)} kbps`;
+  }
+  return `${Math.round(bps)} bps`;
+}
+
 export function formatMediaSummaryParts(meta: {
   file_size_bytes?: number;
   media_duration_sec?: number;
   frame_count?: number;
   fps?: number;
+  video_width?: number;
+  video_height?: number;
+  bitrate_bps?: number;
 }): string[] {
   const parts: string[] = [];
-  const size = formatBytes(meta.file_size_bytes);
-  if (size) parts.push(size);
-  const dur = formatMediaDuration(meta.media_duration_sec);
-  if (dur) parts.push(dur);
-  const frames = formatFrameCount(meta.frame_count);
-  if (frames) parts.push(frames);
-  const fps = formatFPS(meta.fps);
-  if (fps) parts.push(fps);
+  if (meta.file_size_bytes && meta.file_size_bytes > 0) {
+    parts.push(formatBytes(meta.file_size_bytes));
+  }
+  if (meta.media_duration_sec && meta.media_duration_sec > 0) {
+    parts.push(formatMediaDuration(meta.media_duration_sec));
+  }
+  if (meta.frame_count && meta.frame_count > 0) {
+    parts.push(formatFrameCount(meta.frame_count));
+  }
+  if (meta.fps && meta.fps > 0) {
+    parts.push(formatFPS(meta.fps));
+  }
+  if (meta.video_width && meta.video_height && meta.video_width > 0 && meta.video_height > 0) {
+    parts.push(formatResolution(meta.video_width, meta.video_height));
+  }
+  if (meta.bitrate_bps && meta.bitrate_bps > 0) {
+    parts.push(formatBitrate(meta.bitrate_bps));
+  }
   return parts;
 }
 
@@ -740,6 +773,10 @@ export function managedTaskToJasnaStatus(mt: ManagedTask): JasnaTaskStatus {
     media_duration_sec: mt.media_duration_sec ?? mt.input_item?.media_duration_sec,
     frame_count: mt.frame_count ?? mt.input_item?.frame_count,
     fps: mt.fps ?? mt.input_item?.fps,
+    video_width: mt.video_width ?? mt.input_item?.video_width,
+    video_height: mt.video_height ?? mt.input_item?.video_height,
+    bitrate_bps: mt.bitrate_bps ?? mt.input_item?.bitrate_bps,
+    output_media: mt.output_media,
     output_path: mt.output_path || mt.spec.output_path,
     output_dir: mt.spec.output_dir,
     output_pattern: mt.spec.output_pattern,

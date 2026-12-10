@@ -74,6 +74,9 @@ struct TaskInputItem: Codable, Equatable, Hashable {
     var mediaDurationSec: Double
     var frameCount: Int64
     var fps: Double
+    var videoWidth: Int
+    var videoHeight: Int
+    var bitrateBps: Int64
 
     enum CodingKeys: String, CodingKey {
         case source
@@ -85,6 +88,9 @@ struct TaskInputItem: Codable, Equatable, Hashable {
         case mediaDurationSec = "media_duration_sec"
         case frameCount = "frame_count"
         case fps
+        case videoWidth = "video_width"
+        case videoHeight = "video_height"
+        case bitrateBps = "bitrate_bps"
     }
 
     init(
@@ -96,7 +102,10 @@ struct TaskInputItem: Codable, Equatable, Hashable {
         fileSizeBytes: Int64 = 0,
         mediaDurationSec: Double = 0,
         frameCount: Int64 = 0,
-        fps: Double = 0
+        fps: Double = 0,
+        videoWidth: Int = 0,
+        videoHeight: Int = 0,
+        bitrateBps: Int64 = 0
     ) {
         self.source = source
         self.url = url
@@ -107,6 +116,9 @@ struct TaskInputItem: Codable, Equatable, Hashable {
         self.mediaDurationSec = mediaDurationSec
         self.frameCount = frameCount
         self.fps = fps
+        self.videoWidth = videoWidth
+        self.videoHeight = videoHeight
+        self.bitrateBps = bitrateBps
     }
 
     init(from decoder: Decoder) throws {
@@ -120,6 +132,9 @@ struct TaskInputItem: Codable, Equatable, Hashable {
         mediaDurationSec = try c.decodeIfPresent(Double.self, forKey: .mediaDurationSec) ?? 0
         frameCount = try c.decodeIfPresent(Int64.self, forKey: .frameCount) ?? 0
         fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
+        videoWidth = try c.decodeIfPresent(Int.self, forKey: .videoWidth) ?? 0
+        videoHeight = try c.decodeIfPresent(Int.self, forKey: .videoHeight) ?? 0
+        bitrateBps = try c.decodeIfPresent(Int64.self, forKey: .bitrateBps) ?? 0
     }
 
     var displayValue: String {
@@ -382,6 +397,10 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
     let mediaDurationSec: Double
     let frameCount: Int64
     let fps: Double
+    let videoWidth: Int
+    let videoHeight: Int
+    let bitrateBps: Int64
+    let outputMedia: OutputMediaInfo?
     let spec: TaskSpec
     let dispatch: DispatchPolicy
     let state: ManagedTaskState
@@ -445,6 +464,10 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         case mediaDurationSec = "media_duration_sec"
         case frameCount = "frame_count"
         case fps
+        case videoWidth = "video_width"
+        case videoHeight = "video_height"
+        case bitrateBps = "bitrate_bps"
+        case outputMedia = "output_media"
         case spec
         case dispatch
         case state
@@ -510,6 +533,10 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         mediaDurationSec = try c.decodeIfPresent(Double.self, forKey: .mediaDurationSec) ?? 0
         frameCount = try c.decodeIfPresent(Int64.self, forKey: .frameCount) ?? 0
         fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
+        videoWidth = try c.decodeIfPresent(Int.self, forKey: .videoWidth) ?? 0
+        videoHeight = try c.decodeIfPresent(Int.self, forKey: .videoHeight) ?? 0
+        bitrateBps = try c.decodeIfPresent(Int64.self, forKey: .bitrateBps) ?? 0
+        outputMedia = try c.decodeIfPresent(OutputMediaInfo.self, forKey: .outputMedia)
         spec = try c.decode(TaskSpec.self, forKey: .spec)
         dispatch = try c.decodeIfPresent(DispatchPolicy.self, forKey: .dispatch) ?? DispatchPolicy()
         let rawState = try c.decodeIfPresent(String.self, forKey: .state) ?? "pending"

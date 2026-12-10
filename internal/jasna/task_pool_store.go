@@ -70,6 +70,16 @@ func cloneManagedTask(src ManagedTask) ManagedTask {
 	}
 	if src.Items != nil {
 		cp.Items = append([]TaskItemStatus(nil), src.Items...)
+		for i := range cp.Items {
+			if cp.Items[i].OutputMedia != nil {
+				omCopy := *cp.Items[i].OutputMedia
+				cp.Items[i].OutputMedia = &omCopy
+			}
+		}
+	}
+	if src.OutputMedia != nil {
+		omCopy := *src.OutputMedia
+		cp.OutputMedia = &omCopy
 	}
 	if src.Attempts != nil {
 		cp.Attempts = append([]TaskAttempt(nil), src.Attempts...)

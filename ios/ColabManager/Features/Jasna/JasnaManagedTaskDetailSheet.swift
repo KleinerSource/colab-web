@@ -161,10 +161,6 @@ struct JasnaManagedTaskDetailSheet: View {
                 if !liveTask.assignedGPU.isEmpty {
                     StatusBadge(text: "GPU #\(liveTask.assignedGPU)", color: .purple)
                 }
-                let assignedKeyLabel = liveTask.assignedKeyName.isEmpty ? liveTask.assignedKeyId : liveTask.assignedKeyName
-                if !assignedKeyLabel.isEmpty {
-                    StatusBadge(text: "Key: \(assignedKeyLabel)", color: .orange, icon: "key.fill")
-                }
                 if liveTask.external {
                     StatusBadge(text: "节点独立", color: .orange)
                 }
@@ -262,59 +258,55 @@ struct JasnaManagedTaskDetailSheet: View {
         return ("当前上传路径: \(destText)\(suffix)\(pendingNote)", true, false, false)
     }
 
-    private var managedMediaSummary: (sizeBytes: Int64, durationSec: Double, frameCount: Int64, fps: Double, videoCount: Int, isMulti: Bool) {
+    private var managedMediaSummary: (summary: OutputMediaInfo, videoCount: Int, isMulti: Bool) {
         let isMulti = liveTask.inputSource == "batch" || liveTask.inputSource == "dir"
-        var sumSize: Int64 = 0
-        var sumDur: Double = 0
-        var sumFrames: Int64 = 0
-        var commonFPS: Double = 0
-        var fpsUniform = true
-        var count = 0
-
-        if !liveTask.items.isEmpty {
-            count = liveTask.items.count
-            for it in liveTask.items {
-                if it.fileSizeBytes > 0 { sumSize += it.fileSizeBytes }
-                if it.mediaDurationSec > 0 { sumDur += it.mediaDurationSec }
-                if it.frameCount > 0 { sumFrames += it.frameCount }
-                if it.fps > 0 {
-                    if commonFPS == 0 { commonFPS = it.fps }
-                    else if abs(it.fps - commonFPS) > 0.01 { fpsUniform = false }
+        let snapshots: [OutputMediaInfo] = {
+            if !liveTask.items.isEmpty {
+                return liveTask.items.map {
+                    OutputMediaInfo(
+                        fileSizeBytes: $0.fileSizeBytes,
+                        mediaDurationSec: $0.mediaDurationSec,
+                        frameCount: $0.frameCount,
+                        fps: $0.fps,
+                        videoWidth: $0.videoWidth,
+                        videoHeight: $0.videoHeight,
+                        bitrateBps: $0.bitrateBps
+                    )
                 }
             }
-        } else if !liveTask.inputItems.isEmpty {
-            count = liveTask.inputItems.count
-            for inp in liveTask.inputItems {
-                if inp.fileSizeBytes > 0 { sumSize += inp.fileSizeBytes }
-                if inp.mediaDurationSec > 0 { sumDur += inp.mediaDurationSec }
-                if inp.frameCount > 0 { sumFrames += inp.frameCount }
-                if inp.fps > 0 {
-                    if commonFPS == 0 { commonFPS = inp.fps }
-                    else if abs(inp.fps - commonFPS) > 0.01 { fpsUniform = false }
+            if !liveTask.inputItems.isEmpty {
+                return liveTask.inputItems.map {
+                    OutputMediaInfo(
+                        fileSizeBytes: $0.fileSizeBytes,
+                        mediaDurationSec: $0.mediaDurationSec,
+                        frameCount: $0.frameCount,
+                        fps: $0.fps,
+                        videoWidth: $0.videoWidth,
+                        videoHeight: $0.videoHeight,
+                        bitrateBps: $0.bitrateBps
+                    )
                 }
             }
-        }
-
-        let size = sumSize > 0 ? sumSize : (liveTask.fileSizeBytes > 0 ? liveTask.fileSizeBytes : (liveTask.inputItem?.fileSizeBytes ?? 0))
-        let dur = sumDur > 0 ? sumDur : (liveTask.mediaDurationSec > 0 ? liveTask.mediaDurationSec : (liveTask.inputItem?.mediaDurationSec ?? 0))
-        let frames = sumFrames > 0 ? sumFrames : (liveTask.frameCount > 0 ? liveTask.frameCount : (liveTask.inputItem?.frameCount ?? 0))
-        let fpsVal: Double = {
-            if count > 0 {
-                return fpsUniform ? commonFPS : 0
-            }
-            return liveTask.fps > 0 ? liveTask.fps : (liveTask.inputItem?.fps ?? 0)
+            return []
         }()
-        return (size, dur, frames, fpsVal, max(liveTask.totalItems, count), isMulti)
+        let agg = JasnaHelpers.aggregateMediaSnapshots(
+            snapshots,
+            fallbackSize: liveTask.fileSizeBytes > 0 ? liveTask.fileSizeBytes : (liveTask.inputItem?.fileSizeBytes ?? 0),
+            fallbackDuration: liveTask.mediaDurationSec > 0 ? liveTask.mediaDurationSec : (liveTask.inputItem?.mediaDurationSec ?? 0),
+            fallbackFrames: liveTask.frameCount > 0 ? liveTask.frameCount : (liveTask.inputItem?.frameCount ?? 0),
+            fallbackFPS: liveTask.fps > 0 ? liveTask.fps : (liveTask.inputItem?.fps ?? 0),
+            fallbackWidth: liveTask.videoWidth > 0 ? liveTask.videoWidth : (liveTask.inputItem?.videoWidth ?? 0),
+            fallbackHeight: liveTask.videoHeight > 0 ? liveTask.videoHeight : (liveTask.inputItem?.videoHeight ?? 0),
+            fallbackBitrate: liveTask.bitrateBps > 0 ? liveTask.bitrateBps : (liveTask.inputItem?.bitrateBps ?? 0)
+        )
+        return (agg, max(liveTask.totalItems, snapshots.count), isMulti)
     }
 
     private var pathsAndTimingCard: some View {
         let media = managedMediaSummary
-        let mediaText = JasnaHelpers.formatMediaSummary(
-            sizeBytes: media.sizeBytes,
-            durationSec: media.durationSec,
-            frameCount: media.frameCount,
-            fps: media.fps
-        )
+        let mediaText = JasnaHelpers.formatOutputMediaSummary(media.summary)
+        let outputMedia = JasnaHelpers.resolveOutputMediaSummary(items: liveTask.items, fallback: liveTask.outputMedia)
+        let outputMediaText = outputMedia.map { JasnaHelpers.formatOutputMediaSummary($0) } ?? ""
         return VStack(alignment: .leading, spacing: 6) {
             Text("路径与时间")
                 .font(.caption.weight(.semibold))
@@ -326,11 +318,17 @@ struct JasnaManagedTaskDetailSheet: View {
                     Text("输入目录: \(liveTask.inputDir)")
                 }
                 if !mediaText.isEmpty {
+                    let hasOutput = !outputMediaText.isEmpty
                     let prefix = media.isMulti
-                        ? "视频统计: \(media.videoCount > 0 ? "共 \(media.videoCount) 部 · " : "")"
-                        : "视频信息: "
+                        ? "\(hasOutput ? "源" : "")视频统计: \(media.videoCount > 0 ? "共 \(media.videoCount) 部 · " : "")"
+                        : "\(hasOutput ? "源" : "")视频信息: "
                     Text(prefix + mediaText)
                         .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                }
+                if !outputMediaText.isEmpty {
+                    let outPrefix = media.isMulti ? "编码后统计: " : "编码后视频: "
+                    Text(outPrefix + outputMediaText)
+                        .foregroundColor(AppTheme.readableTint(.green, for: colorScheme))
                 }
                 if let out = liveTask.outputPath, !out.isEmpty {
                     Text("输出路径: \(out)")
@@ -429,8 +427,12 @@ struct JasnaManagedTaskDetailSheet: View {
                     sizeBytes: it.fileSizeBytes > 0 ? it.fileSizeBytes : (fallbackInp?.fileSizeBytes ?? 0),
                     durationSec: it.mediaDurationSec > 0 ? it.mediaDurationSec : (fallbackInp?.mediaDurationSec ?? 0),
                     frameCount: it.frameCount > 0 ? it.frameCount : (fallbackInp?.frameCount ?? 0),
-                    fps: it.fps > 0 ? it.fps : (fallbackInp?.fps ?? 0)
+                    fps: it.fps > 0 ? it.fps : (fallbackInp?.fps ?? 0),
+                    videoWidth: it.videoWidth > 0 ? it.videoWidth : (fallbackInp?.videoWidth ?? 0),
+                    videoHeight: it.videoHeight > 0 ? it.videoHeight : (fallbackInp?.videoHeight ?? 0),
+                    bitrateBps: it.bitrateBps > 0 ? it.bitrateBps : (fallbackInp?.bitrateBps ?? 0)
                 )
+                let itemOutMeta = it.outputMedia.map { JasnaHelpers.formatOutputMediaSummary($0) } ?? ""
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
                         Text("#\(it.index + 1) \(it.name)")
@@ -442,9 +444,14 @@ struct JasnaManagedTaskDetailSheet: View {
                             .foregroundColor(it.stage == "failed" ? .red : .secondary)
                     }
                     if !itemMeta.isEmpty {
-                        Text(itemMeta)
+                        Text((itemOutMeta.isEmpty ? "" : "源: ") + itemMeta)
                             .font(.caption2.monospaced())
                             .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                    }
+                    if !itemOutMeta.isEmpty {
+                        Text("编码后: " + itemOutMeta)
+                            .font(.caption2.monospaced())
+                            .foregroundColor(AppTheme.readableTint(.green, for: colorScheme))
                     }
                 }
             }
@@ -464,7 +471,10 @@ struct JasnaManagedTaskDetailSheet: View {
                     sizeBytes: inp.fileSizeBytes,
                     durationSec: inp.mediaDurationSec,
                     frameCount: inp.frameCount,
-                    fps: inp.fps
+                    fps: inp.fps,
+                    videoWidth: inp.videoWidth,
+                    videoHeight: inp.videoHeight,
+                    bitrateBps: inp.bitrateBps
                 )
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {

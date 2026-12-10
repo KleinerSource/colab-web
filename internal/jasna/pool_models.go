@@ -41,6 +41,9 @@ type TaskInputItem struct {
 	MediaDurationSec float64 `json:"media_duration_sec,omitempty"`
 	FrameCount       int64   `json:"frame_count,omitempty"`
 	FPS              float64 `json:"fps,omitempty"`
+	VideoWidth       int     `json:"video_width,omitempty"`
+	VideoHeight      int     `json:"video_height,omitempty"`
+	BitrateBps       int64   `json:"bitrate_bps,omitempty"`
 }
 
 // TaskSpec preserves the full Jasna inference, encoding, upscale, and upload configuration locally.
@@ -116,6 +119,10 @@ type ManagedTask struct {
 	MediaDurationSec float64          `json:"media_duration_sec,omitempty"`
 	FrameCount       int64            `json:"frame_count,omitempty"`
 	FPS              float64          `json:"fps,omitempty"`
+	VideoWidth       int              `json:"video_width,omitempty"`
+	VideoHeight      int              `json:"video_height,omitempty"`
+	BitrateBps       int64            `json:"bitrate_bps,omitempty"`
+	OutputMedia      *OutputMediaInfo `json:"output_media,omitempty"`
 	Spec             TaskSpec         `json:"spec"`
 	Dispatch         DispatchPolicy   `json:"dispatch"`
 	State            ManagedTaskState `json:"state"`

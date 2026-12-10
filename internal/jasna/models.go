@@ -197,16 +197,30 @@ type StageStep struct {
 }
 
 // TaskItemStatus tracks per-video progress inside a batch or directory Jasna task.
-type TaskItemStatus struct {
-	Index            int     `json:"index"`
-	InputPath        string  `json:"input_path"`
-	OutputPath       string  `json:"output_path,omitempty"`
-	RemotePath       string  `json:"remote_path,omitempty"`
+type OutputMediaInfo struct {
 	FileSizeBytes    int64   `json:"file_size_bytes,omitempty"`
 	MediaDurationSec float64 `json:"media_duration_sec,omitempty"`
 	FrameCount       int64   `json:"frame_count,omitempty"`
 	FPS              float64 `json:"fps,omitempty"`
-	Stage            string  `json:"stage"` // pending | scanning | encoding | denoising | processing | upscaling | exporting | uploading | succeeded | failed | cancelled
+	VideoWidth       int     `json:"video_width,omitempty"`
+	VideoHeight      int     `json:"video_height,omitempty"`
+	BitrateBps       int64   `json:"bitrate_bps,omitempty"`
+}
+
+type TaskItemStatus struct {
+	Index            int              `json:"index"`
+	InputPath        string           `json:"input_path"`
+	OutputPath       string           `json:"output_path,omitempty"`
+	RemotePath       string           `json:"remote_path,omitempty"`
+	FileSizeBytes    int64            `json:"file_size_bytes,omitempty"`
+	MediaDurationSec float64          `json:"media_duration_sec,omitempty"`
+	FrameCount       int64            `json:"frame_count,omitempty"`
+	FPS              float64          `json:"fps,omitempty"`
+	VideoWidth       int              `json:"video_width,omitempty"`
+	VideoHeight      int              `json:"video_height,omitempty"`
+	BitrateBps       int64            `json:"bitrate_bps,omitempty"`
+	OutputMedia      *OutputMediaInfo `json:"output_media,omitempty"`
+	Stage            string           `json:"stage"` // pending | scanning | encoding | denoising | processing | upscaling | exporting | uploading | succeeded | failed | cancelled
 	Progress         float64 `json:"progress"`
 	Detail           string  `json:"detail,omitempty"`
 	Error            string  `json:"error,omitempty"`
@@ -235,6 +249,10 @@ type TaskStatus struct {
 	MediaDurationSec float64          `json:"media_duration_sec,omitempty"`
 	FrameCount       int64            `json:"frame_count,omitempty"`
 	FPS              float64          `json:"fps,omitempty"`
+	VideoWidth       int              `json:"video_width,omitempty"`
+	VideoHeight      int              `json:"video_height,omitempty"`
+	BitrateBps       int64            `json:"bitrate_bps,omitempty"`
+	OutputMedia      *OutputMediaInfo `json:"output_media,omitempty"`
 	OutputPath       string           `json:"output_path,omitempty"`
 	OutputDir        string           `json:"output_dir,omitempty"`
 	OutputPattern    string           `json:"output_pattern,omitempty"`

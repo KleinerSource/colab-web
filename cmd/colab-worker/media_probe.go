@@ -29,6 +29,9 @@ type MediaProbeItem struct {
 	MediaDurationSec float64 `json:"media_duration_sec,omitempty"`
 	FrameCount       int64   `json:"frame_count,omitempty"`
 	FPS              float64 `json:"fps,omitempty"`
+	VideoWidth       int     `json:"video_width,omitempty"`
+	VideoHeight      int     `json:"video_height,omitempty"`
+	BitrateBps       int64   `json:"bitrate_bps,omitempty"`
 	Error            string  `json:"error,omitempty"`
 }
 
@@ -91,10 +94,23 @@ type ffprobeJSONPayload struct {
 		AvgFrameRate string `json:"avg_frame_rate"`
 		RFrameRate   string `json:"r_frame_rate"`
 		Duration     string `json:"duration"`
+		Width        int    `json:"width"`
+		Height       int    `json:"height"`
+		BitRate      string `json:"bit_rate"`
 	} `json:"streams"`
 	Format struct {
 		Duration string `json:"duration"`
+		BitRate  string `json:"bit_rate"`
 	} `json:"format"`
+}
+
+type ffprobeMediaMeta struct {
+	FrameCount  int64
+	DurationSec float64
+	FPS         float64
+	Width       int
+	Height      int
+	BitrateBps  int64
 }
 
 func round2(v float64) float64 {
@@ -104,15 +120,30 @@ func round2(v float64) float64 {
 	return math.Round(v*100) / 100
 }
 
-func parseFFprobeMediaMetaJSON(data []byte) (frameCount int64, durationSec float64, fps float64) {
+func parseFFprobeBitrate(raw string) int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "N/A") {
+		return 0
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
+		return n
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil && f > 0 && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		return int64(math.Round(f))
+	}
+	return 0
+}
+
+func parseFFprobeMediaMetaJSON(data []byte) ffprobeMediaMeta {
 	var parsed ffprobeJSONPayload
 	if err := json.Unmarshal(data, &parsed); err != nil {
-		return 0, 0, 0
+		return ffprobeMediaMeta{}
 	}
 	if len(parsed.Streams) == 0 {
-		return 0, 0, 0
+		return ffprobeMediaMeta{}
 	}
 	st := parsed.Streams[0]
+	var frameCount int64
 	if rawFrames := strings.TrimSpace(st.NbFrames); rawFrames != "" && !strings.EqualFold(rawFrames, "N/A") {
 		if n, err := strconv.ParseInt(rawFrames, 10, 64); err == nil && n > 0 {
 			frameCount = n
@@ -147,7 +178,23 @@ func parseFFprobeMediaMetaJSON(data []byte) (frameCount int64, durationSec float
 		rawDuration = float64(frameCount) / rawFPS
 	}
 
-	return frameCount, round2(rawDuration), round2(rawFPS)
+	w, h := 0, 0
+	if st.Width > 0 && st.Height > 0 {
+		w, h = st.Width, st.Height
+	}
+	bitrate := parseFFprobeBitrate(parsed.Format.BitRate)
+	if bitrate <= 0 {
+		bitrate = parseFFprobeBitrate(st.BitRate)
+	}
+
+	return ffprobeMediaMeta{
+		FrameCount:  frameCount,
+		DurationSec: round2(rawDuration),
+		FPS:         round2(rawFPS),
+		Width:       w,
+		Height:      h,
+		BitrateBps:  bitrate,
+	}
 }
 
 func probeVideoMediaFile(ctx context.Context, filePath, jasnaRoot string) MediaProbeItem {
@@ -181,15 +228,23 @@ func probeVideoMediaFile(ctx context.Context, filePath, jasnaRoot string) MediaP
 		ffprobeBin,
 		"-v", "error",
 		"-select_streams", "v:0",
-		"-show_entries", "stream=nb_frames,avg_frame_rate,r_frame_rate,duration:format=duration",
+		"-show_entries", "stream=nb_frames,avg_frame_rate,r_frame_rate,duration,width,height,bit_rate:format=duration,bit_rate",
 		"-of", "json",
 		resolved,
 	).Output()
 	if err == nil {
-		fc, dur, fps := parseFFprobeMediaMetaJSON(out)
-		item.FrameCount = fc
-		item.MediaDurationSec = dur
-		item.FPS = fps
+		meta := parseFFprobeMediaMetaJSON(out)
+		item.FrameCount = meta.FrameCount
+		item.MediaDurationSec = meta.DurationSec
+		item.FPS = meta.FPS
+		item.VideoWidth = meta.Width
+		item.VideoHeight = meta.Height
+		item.BitrateBps = meta.BitrateBps
+	}
+	if item.BitrateBps <= 0 && item.FileSizeBytes > 0 && item.MediaDurationSec > 0 {
+		if est := int64(math.Round(float64(item.FileSizeBytes) * 8.0 / item.MediaDurationSec)); est > 0 {
+			item.BitrateBps = est
+		}
 	}
 	return item
 }
@@ -288,6 +343,11 @@ func aggregateTaskMediaTotals(st *TaskStatus) {
 	var commonFPS float64
 	fpsKnown := false
 	fpsUniform := true
+	var commonW, commonH int
+	resKnown := false
+	resUniform := true
+	var singleBitrate int64
+	bitrateCount := 0
 	for _, it := range st.Items {
 		if it.FileSizeBytes > 0 {
 			totalSize += it.FileSizeBytes
@@ -306,6 +366,18 @@ func aggregateTaskMediaTotals(st *TaskStatus) {
 				fpsUniform = false
 			}
 		}
+		if it.VideoWidth > 0 && it.VideoHeight > 0 {
+			if !resKnown {
+				commonW, commonH = it.VideoWidth, it.VideoHeight
+				resKnown = true
+			} else if it.VideoWidth != commonW || it.VideoHeight != commonH {
+				resUniform = false
+			}
+		}
+		if it.BitrateBps > 0 {
+			singleBitrate = it.BitrateBps
+			bitrateCount++
+		}
 	}
 	if totalSize > 0 {
 		st.FileSizeBytes = totalSize
@@ -321,10 +393,135 @@ func aggregateTaskMediaTotals(st *TaskStatus) {
 	} else if !fpsUniform {
 		st.FPS = 0
 	}
+	if resKnown && resUniform {
+		st.VideoWidth = commonW
+		st.VideoHeight = commonH
+	} else if !resUniform {
+		st.VideoWidth = 0
+		st.VideoHeight = 0
+	}
+	if totalSize > 0 && totalDuration > 0 {
+		st.BitrateBps = int64(math.Round(float64(totalSize) * 8.0 / totalDuration))
+	} else if bitrateCount == 1 && singleBitrate > 0 {
+		st.BitrateBps = singleBitrate
+	}
 }
 
 func itemNeedsMediaProbe(it TaskItemStatus) bool {
-	return it.FileSizeBytes <= 0 || it.MediaDurationSec <= 0 || it.FrameCount <= 0 || it.FPS <= 0
+	return it.FileSizeBytes <= 0 || it.MediaDurationSec <= 0 || it.FrameCount <= 0 || it.FPS <= 0 ||
+		it.VideoWidth <= 0 || it.VideoHeight <= 0 || it.BitrateBps <= 0
+}
+
+func mediaProbeItemToOutputMedia(p MediaProbeItem) *OutputMediaInfo {
+	if p.FileSizeBytes <= 0 && p.MediaDurationSec <= 0 && p.FrameCount <= 0 && p.FPS <= 0 &&
+		(p.VideoWidth <= 0 || p.VideoHeight <= 0) && p.BitrateBps <= 0 {
+		return nil
+	}
+	bitrate := p.BitrateBps
+	if bitrate <= 0 && p.FileSizeBytes > 0 && p.MediaDurationSec > 0 {
+		bitrate = int64(math.Round(float64(p.FileSizeBytes) * 8.0 / p.MediaDurationSec))
+	}
+	om := &OutputMediaInfo{
+		FileSizeBytes:    p.FileSizeBytes,
+		MediaDurationSec: p.MediaDurationSec,
+		FrameCount:       p.FrameCount,
+		FPS:              p.FPS,
+		BitrateBps:       bitrate,
+	}
+	if p.VideoWidth > 0 && p.VideoHeight > 0 {
+		om.VideoWidth = p.VideoWidth
+		om.VideoHeight = p.VideoHeight
+	}
+	return om
+}
+
+func aggregateTaskOutputMediaTotals(st *TaskStatus) {
+	if st == nil || len(st.Items) == 0 {
+		return
+	}
+	var totalSize int64
+	var totalDuration float64
+	var totalFrames int64
+	var commonFPS float64
+	fpsKnown := false
+	fpsUniform := true
+	var commonW, commonH int
+	resKnown := false
+	resUniform := true
+	var singleBitrate int64
+	bitrateCount := 0
+	anyData := false
+	for _, it := range st.Items {
+		om := it.OutputMedia
+		if om == nil {
+			continue
+		}
+		anyData = true
+		if om.FileSizeBytes > 0 {
+			totalSize += om.FileSizeBytes
+		}
+		if om.MediaDurationSec > 0 {
+			totalDuration += om.MediaDurationSec
+		}
+		if om.FrameCount > 0 {
+			totalFrames += om.FrameCount
+		}
+		if om.FPS > 0 {
+			if !fpsKnown {
+				commonFPS = om.FPS
+				fpsKnown = true
+			} else if math.Abs(om.FPS-commonFPS) > 0.01 {
+				fpsUniform = false
+			}
+		}
+		if om.VideoWidth > 0 && om.VideoHeight > 0 {
+			if !resKnown {
+				commonW, commonH = om.VideoWidth, om.VideoHeight
+				resKnown = true
+			} else if om.VideoWidth != commonW || om.VideoHeight != commonH {
+				resUniform = false
+			}
+		}
+		if om.BitrateBps > 0 {
+			singleBitrate = om.BitrateBps
+			bitrateCount++
+		}
+	}
+	if !anyData {
+		return
+	}
+	out := &OutputMediaInfo{
+		FileSizeBytes:    totalSize,
+		MediaDurationSec: round2(totalDuration),
+		FrameCount:       totalFrames,
+	}
+	if fpsKnown && fpsUniform {
+		out.FPS = commonFPS
+	}
+	if resKnown && resUniform {
+		out.VideoWidth = commonW
+		out.VideoHeight = commonH
+	}
+	if totalSize > 0 && totalDuration > 0 {
+		out.BitrateBps = int64(math.Round(float64(totalSize) * 8.0 / totalDuration))
+	} else if bitrateCount == 1 && singleBitrate > 0 {
+		out.BitrateBps = singleBitrate
+	}
+	st.OutputMedia = out
+}
+
+func populateTaskOutputMediaInfo(ctx context.Context, st *TaskStatus, outputPath, jasnaRoot string) {
+	if st == nil {
+		return
+	}
+	outPath := expandHomeTilde(strings.TrimSpace(outputPath))
+	if outPath == "" || !fileExists(outPath) {
+		return
+	}
+	probed := probeVideoMediaFn(ctx, outPath, jasnaRoot)
+	if om := mediaProbeItemToOutputMedia(probed); om != nil {
+		st.OutputMedia = om
+	}
 }
 
 func populateTaskMediaInfo(ctx context.Context, st *TaskStatus, jasnaRoot string) {
@@ -363,6 +560,13 @@ func populateTaskMediaInfo(ctx context.Context, st *TaskStatus, jasnaRoot string
 					if st.Items[idx].FPS <= 0 && item.FPS > 0 {
 						st.Items[idx].FPS = item.FPS
 					}
+					if (st.Items[idx].VideoWidth <= 0 || st.Items[idx].VideoHeight <= 0) && item.VideoWidth > 0 && item.VideoHeight > 0 {
+						st.Items[idx].VideoWidth = item.VideoWidth
+						st.Items[idx].VideoHeight = item.VideoHeight
+					}
+					if st.Items[idx].BitrateBps <= 0 && item.BitrateBps > 0 {
+						st.Items[idx].BitrateBps = item.BitrateBps
+					}
 				}
 			}
 		}
@@ -370,7 +574,8 @@ func populateTaskMediaInfo(ctx context.Context, st *TaskStatus, jasnaRoot string
 		return
 	}
 
-	if st.FileSizeBytes > 0 && st.MediaDurationSec > 0 && st.FrameCount > 0 && st.FPS > 0 {
+	if st.FileSizeBytes > 0 && st.MediaDurationSec > 0 && st.FrameCount > 0 && st.FPS > 0 &&
+		st.VideoWidth > 0 && st.VideoHeight > 0 && st.BitrateBps > 0 {
 		return
 	}
 	inPath := strings.TrimSpace(st.InputPath)
@@ -389,5 +594,12 @@ func populateTaskMediaInfo(ctx context.Context, st *TaskStatus, jasnaRoot string
 	}
 	if st.FPS <= 0 && probed.FPS > 0 {
 		st.FPS = probed.FPS
+	}
+	if (st.VideoWidth <= 0 || st.VideoHeight <= 0) && probed.VideoWidth > 0 && probed.VideoHeight > 0 {
+		st.VideoWidth = probed.VideoWidth
+		st.VideoHeight = probed.VideoHeight
+	}
+	if st.BitrateBps <= 0 && probed.BitrateBps > 0 {
+		st.BitrateBps = probed.BitrateBps
 	}
 }

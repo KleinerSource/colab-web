@@ -807,6 +807,16 @@ export interface JasnaStageStep {
   speed_test?: boolean;
 }
 
+export interface OutputMediaInfo {
+  file_size_bytes?: number;
+  media_duration_sec?: number;
+  frame_count?: number;
+  fps?: number;
+  video_width?: number;
+  video_height?: number;
+  bitrate_bps?: number;
+}
+
 export interface JasnaTaskItemStatus {
   index: number;
   input_path: string;
@@ -816,6 +826,10 @@ export interface JasnaTaskItemStatus {
   media_duration_sec?: number;
   frame_count?: number;
   fps?: number;
+  video_width?: number;
+  video_height?: number;
+  bitrate_bps?: number;
+  output_media?: OutputMediaInfo;
   stage:
     | 'pending'
     | 'scanning'
@@ -856,6 +870,10 @@ export interface JasnaTaskStatus {
   media_duration_sec?: number;
   frame_count?: number;
   fps?: number;
+  video_width?: number;
+  video_height?: number;
+  bitrate_bps?: number;
+  output_media?: OutputMediaInfo;
   output_path?: string;
   output_dir?: string;
   output_pattern?: string;
@@ -1197,6 +1215,9 @@ export interface TaskInputItem {
   media_duration_sec?: number;
   frame_count?: number;
   fps?: number;
+  video_width?: number;
+  video_height?: number;
+  bitrate_bps?: number;
 }
 
 export interface TaskSpec {
@@ -1268,6 +1289,10 @@ export interface ManagedTask {
   media_duration_sec?: number;
   frame_count?: number;
   fps?: number;
+  video_width?: number;
+  video_height?: number;
+  bitrate_bps?: number;
+  output_media?: OutputMediaInfo;
   spec: TaskSpec;
   dispatch: DispatchPolicy;
   state: ManagedTaskState;

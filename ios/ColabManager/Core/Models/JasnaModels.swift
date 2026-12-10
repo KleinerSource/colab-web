@@ -847,6 +847,59 @@ struct JasnaStageStep: Codable, Identifiable, Hashable {
     }
 }
 
+struct OutputMediaInfo: Codable, Equatable, Hashable {
+    let fileSizeBytes: Int64
+    let mediaDurationSec: Double
+    let frameCount: Int64
+    let fps: Double
+    let videoWidth: Int
+    let videoHeight: Int
+    let bitrateBps: Int64
+
+    init(
+        fileSizeBytes: Int64 = 0,
+        mediaDurationSec: Double = 0,
+        frameCount: Int64 = 0,
+        fps: Double = 0,
+        videoWidth: Int = 0,
+        videoHeight: Int = 0,
+        bitrateBps: Int64 = 0
+    ) {
+        self.fileSizeBytes = fileSizeBytes
+        self.mediaDurationSec = mediaDurationSec
+        self.frameCount = frameCount
+        self.fps = fps
+        self.videoWidth = videoWidth
+        self.videoHeight = videoHeight
+        self.bitrateBps = bitrateBps
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case fileSizeBytes = "file_size_bytes"
+        case mediaDurationSec = "media_duration_sec"
+        case frameCount = "frame_count"
+        case fps
+        case videoWidth = "video_width"
+        case videoHeight = "video_height"
+        case bitrateBps = "bitrate_bps"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fileSizeBytes = try c.decodeIfPresent(Int64.self, forKey: .fileSizeBytes) ?? 0
+        mediaDurationSec = try c.decodeIfPresent(Double.self, forKey: .mediaDurationSec) ?? 0
+        frameCount = try c.decodeIfPresent(Int64.self, forKey: .frameCount) ?? 0
+        fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
+        videoWidth = try c.decodeIfPresent(Int.self, forKey: .videoWidth) ?? 0
+        videoHeight = try c.decodeIfPresent(Int.self, forKey: .videoHeight) ?? 0
+        bitrateBps = try c.decodeIfPresent(Int64.self, forKey: .bitrateBps) ?? 0
+    }
+
+    var hasData: Bool {
+        fileSizeBytes > 0 || mediaDurationSec > 0 || frameCount > 0 || fps > 0 || (videoWidth > 0 && videoHeight > 0) || bitrateBps > 0
+    }
+}
+
 struct JasnaTaskItemStatus: Codable, Identifiable, Hashable {
     var id: String { "\(index)_\(inputPath)" }
     let index: Int
@@ -857,6 +910,10 @@ struct JasnaTaskItemStatus: Codable, Identifiable, Hashable {
     let mediaDurationSec: Double
     let frameCount: Int64
     let fps: Double
+    let videoWidth: Int
+    let videoHeight: Int
+    let bitrateBps: Int64
+    let outputMedia: OutputMediaInfo?
     let stage: String
     let progress: Double
     let detail: String?
@@ -879,6 +936,10 @@ struct JasnaTaskItemStatus: Codable, Identifiable, Hashable {
         case mediaDurationSec = "media_duration_sec"
         case frameCount = "frame_count"
         case fps
+        case videoWidth = "video_width"
+        case videoHeight = "video_height"
+        case bitrateBps = "bitrate_bps"
+        case outputMedia = "output_media"
         case stage
         case progress
         case detail
@@ -897,6 +958,10 @@ struct JasnaTaskItemStatus: Codable, Identifiable, Hashable {
         mediaDurationSec = try c.decodeIfPresent(Double.self, forKey: .mediaDurationSec) ?? 0
         frameCount = try c.decodeIfPresent(Int64.self, forKey: .frameCount) ?? 0
         fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
+        videoWidth = try c.decodeIfPresent(Int.self, forKey: .videoWidth) ?? 0
+        videoHeight = try c.decodeIfPresent(Int.self, forKey: .videoHeight) ?? 0
+        bitrateBps = try c.decodeIfPresent(Int64.self, forKey: .bitrateBps) ?? 0
+        outputMedia = try c.decodeIfPresent(OutputMediaInfo.self, forKey: .outputMedia)
         stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? "pending"
         progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
         detail = try c.decodeIfPresent(String.self, forKey: .detail)
@@ -925,6 +990,10 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
     let mediaDurationSec: Double
     let frameCount: Int64
     let fps: Double
+    let videoWidth: Int
+    let videoHeight: Int
+    let bitrateBps: Int64
+    let outputMedia: OutputMediaInfo?
     let outputPath: String?
     let outputDir: String?
     let outputPattern: String?
@@ -985,6 +1054,10 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         case mediaDurationSec = "media_duration_sec"
         case frameCount = "frame_count"
         case fps
+        case videoWidth = "video_width"
+        case videoHeight = "video_height"
+        case bitrateBps = "bitrate_bps"
+        case outputMedia = "output_media"
         case outputPath = "output_path"
         case outputDir = "output_dir"
         case outputPattern = "output_pattern"
@@ -1047,6 +1120,10 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         mediaDurationSec = try c.decodeIfPresent(Double.self, forKey: .mediaDurationSec) ?? 0
         frameCount = try c.decodeIfPresent(Int64.self, forKey: .frameCount) ?? 0
         fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
+        videoWidth = try c.decodeIfPresent(Int.self, forKey: .videoWidth) ?? 0
+        videoHeight = try c.decodeIfPresent(Int.self, forKey: .videoHeight) ?? 0
+        bitrateBps = try c.decodeIfPresent(Int64.self, forKey: .bitrateBps) ?? 0
+        outputMedia = try c.decodeIfPresent(OutputMediaInfo.self, forKey: .outputMedia)
         outputPath = try c.decodeIfPresent(String.self, forKey: .outputPath)
         outputDir = try c.decodeIfPresent(String.self, forKey: .outputDir)
         outputPattern = try c.decodeIfPresent(String.self, forKey: .outputPattern)
@@ -1767,7 +1844,39 @@ enum JasnaHelpers {
         return "\(txt) fps"
     }
 
-    static func formatMediaSummary(sizeBytes: Int64, durationSec: Double, frameCount: Int64, fps: Double) -> String {
+    static func formatResolution(width: Int, height: Int) -> String {
+        guard width > 0, height > 0 else { return "" }
+        return "\(width)×\(height)"
+    }
+
+    static func formatBitrate(_ bps: Int64) -> String {
+        guard bps > 0 else { return "" }
+        if bps >= 1_000_000 {
+            let mbps = Double(bps) / 1_000_000.0
+            var txt = String(format: mbps >= 10 ? "%.1f" : "%.2f", mbps)
+            while txt.hasSuffix("0") {
+                txt.removeLast()
+            }
+            if txt.hasSuffix(".") {
+                txt.removeLast()
+            }
+            return "\(txt) Mbps"
+        }
+        if bps >= 1_000 {
+            return "\(Int((Double(bps) / 1000.0).rounded())) kbps"
+        }
+        return "\(bps) bps"
+    }
+
+    static func formatMediaSummary(
+        sizeBytes: Int64,
+        durationSec: Double,
+        frameCount: Int64,
+        fps: Double,
+        videoWidth: Int = 0,
+        videoHeight: Int = 0,
+        bitrateBps: Int64 = 0
+    ) -> String {
         var parts: [String] = []
         let sz = formatFileSize(sizeBytes)
         if !sz.isEmpty { parts.append(sz) }
@@ -1777,7 +1886,136 @@ enum JasnaHelpers {
         if !fc.isEmpty { parts.append(fc) }
         let f = formatFPS(fps)
         if !f.isEmpty { parts.append(f) }
+        let res = formatResolution(width: videoWidth, height: videoHeight)
+        if !res.isEmpty { parts.append(res) }
+        let br = formatBitrate(bitrateBps)
+        if !br.isEmpty { parts.append(br) }
         return parts.joined(separator: " · ")
+    }
+
+    static func formatOutputMediaSummary(_ om: OutputMediaInfo) -> String {
+        formatMediaSummary(
+            sizeBytes: om.fileSizeBytes,
+            durationSec: om.mediaDurationSec,
+            frameCount: om.frameCount,
+            fps: om.fps,
+            videoWidth: om.videoWidth,
+            videoHeight: om.videoHeight,
+            bitrateBps: om.bitrateBps
+        )
+    }
+
+    static func aggregateMediaSnapshots(
+        _ snapshots: [OutputMediaInfo],
+        fallbackSize: Int64 = 0,
+        fallbackDuration: Double = 0,
+        fallbackFrames: Int64 = 0,
+        fallbackFPS: Double = 0,
+        fallbackWidth: Int = 0,
+        fallbackHeight: Int = 0,
+        fallbackBitrate: Int64 = 0
+    ) -> OutputMediaInfo {
+        var sumSize: Int64 = 0
+        var sumDur: Double = 0
+        var sumFrames: Int64 = 0
+        var commonFPS: Double = 0
+        var fpsUniform = true
+        var commonW = 0
+        var commonH = 0
+        var resUniform = true
+        var brWeightedSum = 0.0
+        var brDurWeight = 0.0
+        var brSimpleSum: Int64 = 0
+        var brCount: Int64 = 0
+
+        for it in snapshots {
+            if it.fileSizeBytes > 0 { sumSize += it.fileSizeBytes }
+            if it.mediaDurationSec > 0 { sumDur += it.mediaDurationSec }
+            if it.frameCount > 0 { sumFrames += it.frameCount }
+            if it.fps > 0 {
+                if commonFPS == 0 { commonFPS = it.fps }
+                else if abs(it.fps - commonFPS) > 0.01 { fpsUniform = false }
+            }
+            if it.videoWidth > 0 && it.videoHeight > 0 {
+                if commonW == 0 {
+                    commonW = it.videoWidth
+                    commonH = it.videoHeight
+                } else if it.videoWidth != commonW || it.videoHeight != commonH {
+                    resUniform = false
+                }
+            }
+            if it.bitrateBps > 0 {
+                if it.mediaDurationSec > 0 {
+                    brWeightedSum += Double(it.bitrateBps) * it.mediaDurationSec
+                    brDurWeight += it.mediaDurationSec
+                }
+                brSimpleSum += it.bitrateBps
+                brCount += 1
+            }
+        }
+
+        let size = sumSize > 0 ? sumSize : fallbackSize
+        let dur = sumDur > 0 ? sumDur : fallbackDuration
+        let frames = sumFrames > 0 ? sumFrames : fallbackFrames
+        let fpsVal = !snapshots.isEmpty ? (fpsUniform ? commonFPS : 0) : fallbackFPS
+        let finalFPS = fpsVal > 0 ? fpsVal : (snapshots.isEmpty ? fallbackFPS : 0)
+        let w = (!snapshots.isEmpty ? (resUniform ? commonW : 0) : 0)
+        let h = (!snapshots.isEmpty ? (resUniform ? commonH : 0) : 0)
+        let finalW = (w > 0 && h > 0) ? w : (snapshots.isEmpty && fallbackWidth > 0 && fallbackHeight > 0 ? fallbackWidth : 0)
+        let finalH = (w > 0 && h > 0) ? h : (snapshots.isEmpty && fallbackWidth > 0 && fallbackHeight > 0 ? fallbackHeight : 0)
+
+        var br: Int64 = 0
+        if brDurWeight > 0 {
+            br = Int64((brWeightedSum / brDurWeight).rounded())
+        } else if brCount > 0 {
+            br = brSimpleSum / brCount
+        } else if fallbackBitrate > 0 {
+            br = fallbackBitrate
+        } else if size > 0 && dur > 0 {
+            br = Int64(((Double(size) * 8.0) / dur).rounded())
+        }
+
+        return OutputMediaInfo(
+            fileSizeBytes: size,
+            mediaDurationSec: dur,
+            frameCount: frames,
+            fps: finalFPS,
+            videoWidth: finalW,
+            videoHeight: finalH,
+            bitrateBps: br
+        )
+    }
+
+    static func resolveOutputMediaSummary(items: [JasnaTaskItemStatus], fallback: OutputMediaInfo?) -> OutputMediaInfo? {
+        let outItems = items.compactMap { $0.outputMedia }.filter { $0.hasData }
+        if !outItems.isEmpty {
+            let agg = aggregateMediaSnapshots(
+                outItems,
+                fallbackSize: fallback?.fileSizeBytes ?? 0,
+                fallbackDuration: fallback?.mediaDurationSec ?? 0,
+                fallbackFrames: fallback?.frameCount ?? 0,
+                fallbackFPS: fallback?.fps ?? 0,
+                fallbackWidth: fallback?.videoWidth ?? 0,
+                fallbackHeight: fallback?.videoHeight ?? 0,
+                fallbackBitrate: fallback?.bitrateBps ?? 0
+            )
+            return agg.hasData ? agg : nil
+        }
+        if let fb = fallback, fb.hasData {
+            if fb.bitrateBps <= 0 && fb.fileSizeBytes > 0 && fb.mediaDurationSec > 0 {
+                return OutputMediaInfo(
+                    fileSizeBytes: fb.fileSizeBytes,
+                    mediaDurationSec: fb.mediaDurationSec,
+                    frameCount: fb.frameCount,
+                    fps: fb.fps,
+                    videoWidth: fb.videoWidth,
+                    videoHeight: fb.videoHeight,
+                    bitrateBps: Int64(((Double(fb.fileSizeBytes) * 8.0) / fb.mediaDurationSec).rounded())
+                )
+            }
+            return fb
+        }
+        return nil
     }
 
     static func formatPct(_ value: Double?) -> String {

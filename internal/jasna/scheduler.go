@@ -2878,6 +2878,14 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			prevMediaDurationSec := t.MediaDurationSec
 			prevFrameCount := t.FrameCount
 			prevFPS := t.FPS
+			prevVideoWidth := t.VideoWidth
+			prevVideoHeight := t.VideoHeight
+			prevBitrateBps := t.BitrateBps
+			var prevOutputMedia OutputMediaInfo
+			hadPrevOutputMedia := t.OutputMedia != nil
+			if hadPrevOutputMedia {
+				prevOutputMedia = *t.OutputMedia
+			}
 			prevStartedAt := t.StartedAt
 			prevDispatchedAt := t.DispatchedAt
 			prevJasnaStartedAt := t.JasnaStartedAt
@@ -3039,11 +3047,15 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				}
 				return true
 			}
+			outputChanged := (t.OutputMedia != nil) != hadPrevOutputMedia ||
+				(t.OutputMedia != nil && *t.OutputMedia != prevOutputMedia)
 			if t.Stage != prevStage || math.Abs(t.Progress-prevProgress) >= 0.1 || math.Abs(t.StageProgress-prevStageProgress) >= 0.1 || t.ProgressText != prevText ||
 				t.EffectiveUploadMode != prevUploadMode || t.EffectiveUploadDest != prevUploadDest ||
 				!equalStringPtr(t.EffectiveUploadSuffix, prevUploadSuffix) ||
 				t.FileSizeBytes != prevFileSizeBytes || t.MediaDurationSec != prevMediaDurationSec ||
-				t.FrameCount != prevFrameCount || t.FPS != prevFPS {
+				t.FrameCount != prevFrameCount || t.FPS != prevFPS ||
+				t.VideoWidth != prevVideoWidth || t.VideoHeight != prevVideoHeight ||
+				t.BitrateBps != prevBitrateBps || outputChanged {
 				if t.State == StateRunning && !prevWasUploadOnly && isManagedTaskUploadOnly(*t) {
 					stateChanged = true
 					freedSlot = true
@@ -3087,6 +3099,9 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				s.notifyManagedTerminal(updated)
 				if s.mgr != nil {
 					s.mgr.SyncTaskLogAsync(updated.ID, updated.AssignedNode, updated.RemoteTaskID)
+				}
+				if updated.State == StateSucceeded && len(outputProbePathsForManagedTask(updated)) > 0 {
+					s.probeCompletedTaskOutputAsync(updated)
 				}
 			}
 		}
@@ -3192,9 +3207,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 		s.Nudge()
 	}
 	if !deploying {
-		if pendingList := s.poolStore.PendingTasksOrdered(); len(pendingList) > 0 {
-			s.probeMediaForManagedTasksAsync(pendingList)
-		}
+		s.probeIncompletePoolMediaAsync()
 	}
 
 	if anyLimitTriggered && s.mgr != nil {
@@ -5074,9 +5087,9 @@ func buildExternalManagedTask(node NodeScheduleCandidate, rt TaskStatus) Managed
 	var inputItems []TaskInputItem
 	switch srcType {
 	case "url":
-		inputItem = &TaskInputItem{Source: "url", URL: rt.VideoURL, FileSizeBytes: rt.FileSizeBytes, MediaDurationSec: rt.MediaDurationSec, FrameCount: rt.FrameCount, FPS: rt.FPS}
+		inputItem = &TaskInputItem{Source: "url", URL: rt.VideoURL, FileSizeBytes: rt.FileSizeBytes, MediaDurationSec: rt.MediaDurationSec, FrameCount: rt.FrameCount, FPS: rt.FPS, VideoWidth: rt.VideoWidth, VideoHeight: rt.VideoHeight, BitrateBps: rt.BitrateBps}
 	case "rclone":
-		inputItem = &TaskInputItem{Source: "rclone", RclonePath: rt.InputRclonePath, FileSizeBytes: rt.FileSizeBytes, MediaDurationSec: rt.MediaDurationSec, FrameCount: rt.FrameCount, FPS: rt.FPS}
+		inputItem = &TaskInputItem{Source: "rclone", RclonePath: rt.InputRclonePath, FileSizeBytes: rt.FileSizeBytes, MediaDurationSec: rt.MediaDurationSec, FrameCount: rt.FrameCount, FPS: rt.FPS, VideoWidth: rt.VideoWidth, VideoHeight: rt.VideoHeight, BitrateBps: rt.BitrateBps}
 	case "batch":
 		for i, p := range rt.InputPaths {
 			inp := TaskInputItem{Source: "remote", Path: p}
@@ -5085,13 +5098,16 @@ func buildExternalManagedTask(node NodeScheduleCandidate, rt TaskStatus) Managed
 				inp.MediaDurationSec = rt.Items[i].MediaDurationSec
 				inp.FrameCount = rt.Items[i].FrameCount
 				inp.FPS = rt.Items[i].FPS
+				inp.VideoWidth = rt.Items[i].VideoWidth
+				inp.VideoHeight = rt.Items[i].VideoHeight
+				inp.BitrateBps = rt.Items[i].BitrateBps
 			}
 			inputItems = append(inputItems, inp)
 		}
 	case "dir":
 	default:
 		if strings.TrimSpace(rt.InputPath) != "" {
-			inputItem = &TaskInputItem{Source: "remote", Path: rt.InputPath, FileSizeBytes: rt.FileSizeBytes, MediaDurationSec: rt.MediaDurationSec, FrameCount: rt.FrameCount, FPS: rt.FPS}
+			inputItem = &TaskInputItem{Source: "remote", Path: rt.InputPath, FileSizeBytes: rt.FileSizeBytes, MediaDurationSec: rt.MediaDurationSec, FrameCount: rt.FrameCount, FPS: rt.FPS, VideoWidth: rt.VideoWidth, VideoHeight: rt.VideoHeight, BitrateBps: rt.BitrateBps}
 		}
 	}
 
@@ -5125,6 +5141,10 @@ func buildExternalManagedTask(node NodeScheduleCandidate, rt TaskStatus) Managed
 		MediaDurationSec: rt.MediaDurationSec,
 		FrameCount:       rt.FrameCount,
 		FPS:              rt.FPS,
+		VideoWidth:       rt.VideoWidth,
+		VideoHeight:      rt.VideoHeight,
+		BitrateBps:       rt.BitrateBps,
+		OutputMedia:      rt.OutputMedia,
 		Spec: TaskSpec{
 			Mode:          mode,
 			Model:         rt.Model,

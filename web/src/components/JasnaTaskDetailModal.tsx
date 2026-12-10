@@ -23,11 +23,13 @@ import type {
   JasnaTaskStatus,
   ManagedTask,
   NodeScheduleCandidate,
+  OutputMediaInfo,
 } from '../types';
 import { TaskStageProgress } from './TaskStageProgress';
 import { Modal } from './ui/Modal';
 import {
   ACTIVE_TASK_STAGES,
+  formatBitrate,
   formatBytes,
   formatCompactModelLabel,
   formatDispatchModeLabel,
@@ -37,6 +39,7 @@ import {
   formatMediaDuration,
   formatMediaSummaryParts,
   formatPctValue,
+  formatResolution,
   formatTaskDuration,
   formatTaskTime,
   formatUploadModeLabel,
@@ -136,8 +139,21 @@ interface ResolvedMediaSummary {
   media_duration_sec: number;
   frame_count: number;
   fps: number;
+  video_width: number;
+  video_height: number;
+  bitrate_bps: number;
   videoCount: number;
   isMulti: boolean;
+}
+
+interface MediaMetricLike {
+  file_size_bytes?: number;
+  media_duration_sec?: number;
+  frame_count?: number;
+  fps?: number;
+  video_width?: number;
+  video_height?: number;
+  bitrate_bps?: number;
 }
 
 function resolveAggregateMediaSummary(params: {
@@ -146,24 +162,12 @@ function resolveAggregateMediaSummary(params: {
   mediaDurationSec?: number;
   frameCount?: number;
   fps?: number;
-  inputItem?: {
-    file_size_bytes?: number;
-    media_duration_sec?: number;
-    frame_count?: number;
-    fps?: number;
-  };
-  inputItems?: Array<{
-    file_size_bytes?: number;
-    media_duration_sec?: number;
-    frame_count?: number;
-    fps?: number;
-  }>;
-  items?: Array<{
-    file_size_bytes?: number;
-    media_duration_sec?: number;
-    frame_count?: number;
-    fps?: number;
-  }>;
+  videoWidth?: number;
+  videoHeight?: number;
+  bitrateBps?: number;
+  inputItem?: MediaMetricLike;
+  inputItems?: MediaMetricLike[];
+  items?: MediaMetricLike[];
   totalItems?: number;
 }): ResolvedMediaSummary {
   const isMulti = params.inputSource === 'batch' || params.inputSource === 'dir';
@@ -178,6 +182,14 @@ function resolveAggregateMediaSummary(params: {
   let sumFrames = 0;
   let commonFPS = 0;
   let fpsUniform = true;
+  let commonW = 0;
+  let commonH = 0;
+  let resUniform = true;
+  let brWeightedSum = 0;
+  let brDurWeight = 0;
+  let brSimpleSum = 0;
+  let brCount = 0;
+
   for (const it of list) {
     if ((it.file_size_bytes || 0) > 0) sumSize += it.file_size_bytes!;
     if ((it.media_duration_sec || 0) > 0) sumDur += it.media_duration_sec!;
@@ -189,19 +201,130 @@ function resolveAggregateMediaSummary(params: {
         fpsUniform = false;
       }
     }
+    if ((it.video_width || 0) > 0 && (it.video_height || 0) > 0) {
+      if (commonW === 0) {
+        commonW = it.video_width!;
+        commonH = it.video_height!;
+      } else if (it.video_width !== commonW || it.video_height !== commonH) {
+        resUniform = false;
+      }
+    }
+    if ((it.bitrate_bps || 0) > 0) {
+      if ((it.media_duration_sec || 0) > 0) {
+        brWeightedSum += it.bitrate_bps! * it.media_duration_sec!;
+        brDurWeight += it.media_duration_sec!;
+      }
+      brSimpleSum += it.bitrate_bps!;
+      brCount += 1;
+    }
   }
+
+  const finalSize = sumSize || params.fileSizeBytes || params.inputItem?.file_size_bytes || 0;
+  const finalDur = sumDur || params.mediaDurationSec || params.inputItem?.media_duration_sec || 0;
+  const resolvedW =
+    (list.length > 0 ? (resUniform ? commonW : 0) : 0) ||
+    params.videoWidth ||
+    params.inputItem?.video_width ||
+    0;
+  const resolvedH =
+    (list.length > 0 ? (resUniform ? commonH : 0) : 0) ||
+    params.videoHeight ||
+    params.inputItem?.video_height ||
+    0;
+  const computedBitrate =
+    (brDurWeight > 0
+      ? Math.round(brWeightedSum / brDurWeight)
+      : brCount > 0
+        ? Math.round(brSimpleSum / brCount)
+        : 0) ||
+    params.bitrateBps ||
+    params.inputItem?.bitrate_bps ||
+    (finalSize > 0 && finalDur > 0 ? Math.round((finalSize * 8) / finalDur) : 0);
+
   return {
-    file_size_bytes: sumSize || params.fileSizeBytes || params.inputItem?.file_size_bytes || 0,
-    media_duration_sec: sumDur || params.mediaDurationSec || params.inputItem?.media_duration_sec || 0,
+    file_size_bytes: finalSize,
+    media_duration_sec: finalDur,
     frame_count: sumFrames || params.frameCount || params.inputItem?.frame_count || 0,
     fps:
       (list.length > 0 ? (fpsUniform ? commonFPS : 0) : 0) ||
       params.fps ||
       params.inputItem?.fps ||
       0,
+    video_width: resolvedW > 0 && resolvedH > 0 ? resolvedW : 0,
+    video_height: resolvedW > 0 && resolvedH > 0 ? resolvedH : 0,
+    bitrate_bps: computedBitrate,
     videoCount: Math.max(params.totalItems || 0, list.length),
     isMulti,
   };
+}
+
+function resolveOutputMediaSummary(params: {
+  inputSource: string;
+  outputMedia?: OutputMediaInfo;
+  items?: Array<{ output_media?: OutputMediaInfo }>;
+}): ResolvedMediaSummary {
+  const outputItems = (params.items || [])
+    .map((it) => it.output_media)
+    .filter((om): om is OutputMediaInfo => Boolean(om));
+  return resolveAggregateMediaSummary({
+    inputSource: params.inputSource,
+    fileSizeBytes: params.outputMedia?.file_size_bytes,
+    mediaDurationSec: params.outputMedia?.media_duration_sec,
+    frameCount: params.outputMedia?.frame_count,
+    fps: params.outputMedia?.fps,
+    videoWidth: params.outputMedia?.video_width,
+    videoHeight: params.outputMedia?.video_height,
+    bitrateBps: params.outputMedia?.bitrate_bps,
+    items: outputItems,
+    totalItems: outputItems.length,
+  });
+}
+
+function renderMediaBadgeStrip(label: string, summary: ResolvedMediaSummary) {
+  const parts = formatMediaSummaryParts(summary);
+  if (parts.length === 0) return null;
+  const resText = formatResolution(summary.video_width, summary.video_height);
+  const brText = formatBitrate(summary.bitrate_bps);
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span className="text-slate-500">{label}</span>
+      {summary.isMulti && summary.videoCount > 0 && (
+        <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+          共 {summary.videoCount} 部
+        </span>
+      )}
+      {formatBytes(summary.file_size_bytes) && (
+        <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20 text-sky-600 dark:text-sky-300">
+          大小 {formatBytes(summary.file_size_bytes)}
+        </span>
+      )}
+      {formatMediaDuration(summary.media_duration_sec) && (
+        <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-300">
+          时长 {formatMediaDuration(summary.media_duration_sec)}
+        </span>
+      )}
+      {formatFrameCount(summary.frame_count) && (
+        <span className="px-1.5 py-0.5 rounded bg-violet-500/10 border border-violet-500/20 text-violet-600 dark:text-violet-300">
+          帧数 {formatFrameCount(summary.frame_count)}
+        </span>
+      )}
+      {formatFPS(summary.fps) && (
+        <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-300">
+          {formatFPS(summary.fps)}
+        </span>
+      )}
+      {resText && (
+        <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/20 text-indigo-600 dark:text-indigo-300">
+          分辨率 {resText}
+        </span>
+      )}
+      {brText && (
+        <span className="px-1.5 py-0.5 rounded bg-teal-500/10 border border-teal-500/20 text-teal-600 dark:text-teal-300">
+          码率 {brText}
+        </span>
+      )}
+    </div>
+  );
 }
 
 export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
@@ -303,6 +426,9 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
       mediaDurationSec: managedTask.media_duration_sec || task?.media_duration_sec,
       frameCount: managedTask.frame_count || task?.frame_count,
       fps: managedTask.fps || task?.fps,
+      videoWidth: managedTask.video_width || task?.video_width,
+      videoHeight: managedTask.video_height || task?.video_height,
+      bitrateBps: managedTask.bitrate_bps || task?.bitrate_bps,
       inputItem: managedTask.input_item,
       inputItems: managedTask.input_items,
       items:
@@ -311,7 +437,15 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
           : task?.items,
       totalItems: managedTask.total_items || task?.total_items,
     });
-    const managedMediaParts = formatMediaSummaryParts(managedMediaSummary);
+    const managedOutputMediaSummary = resolveOutputMediaSummary({
+      inputSource: managedTask.input_source,
+      outputMedia: managedTask.output_media || task?.output_media,
+      items:
+        managedTask.items && managedTask.items.length > 0
+          ? managedTask.items
+          : task?.items,
+    });
+    const hasManagedOutputMedia = formatMediaSummaryParts(managedOutputMediaSummary).length > 0;
     const resolvedOutputPath = task?.output_path || managedTask.output_path || task?.output_dir || '';
     const resolvedRemotePath = task?.remote_path || managedTask.remote_path || '';
     const effectiveUploadMode = (
@@ -374,8 +508,6 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
       assignedNodeCand.colab_remaining_hours !== null
         ? assignedNodeCand.colab_remaining_hours * 3600
         : undefined;
-    const assignedKeyLabel = (managedTask.assigned_key_name || managedTask.assigned_key_id || '').trim();
-    const targetKeyLabel = (assignedKeyLabel || managedTask.dispatch.target_key_id || '').trim();
 
     return (
       <Modal
@@ -421,12 +553,6 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
             {managedTask.assigned_gpu && (
               <span className="inline-flex items-center justify-center h-5 px-1.5 rounded-md bg-violet-500/15 text-violet-700 dark:text-violet-400 text-[10px] leading-none font-mono font-semibold border border-violet-500/30 whitespace-nowrap">
                 GPU #{managedTask.assigned_gpu}
-              </span>
-            )}
-            {assignedKeyLabel && (
-              <span className="inline-flex items-center justify-center gap-1 h-5 px-1.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] leading-none font-mono font-medium border border-amber-500/30 whitespace-nowrap">
-                <KeyRound className="w-2.5 h-2.5 shrink-0" />
-                Key: {assignedKeyLabel}
               </span>
             )}
             {managedTask.external && (
@@ -663,37 +789,13 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   <span className="text-slate-500">输入来源: </span>
                   {sourceDisplay}
                 </div>
-                {managedMediaParts.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-slate-500">
-                      {managedMediaSummary.isMulti ? '视频统计: ' : '视频信息: '}
-                    </span>
-                    {managedMediaSummary.isMulti && managedMediaSummary.videoCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
-                        共 {managedMediaSummary.videoCount} 部
-                      </span>
-                    )}
-                    {formatBytes(managedMediaSummary.file_size_bytes) && (
-                      <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20 text-sky-600 dark:text-sky-300">
-                        大小 {formatBytes(managedMediaSummary.file_size_bytes)}
-                      </span>
-                    )}
-                    {formatMediaDuration(managedMediaSummary.media_duration_sec) && (
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-300">
-                        时长 {formatMediaDuration(managedMediaSummary.media_duration_sec)}
-                      </span>
-                    )}
-                    {formatFrameCount(managedMediaSummary.frame_count) && (
-                      <span className="px-1.5 py-0.5 rounded bg-violet-500/10 border border-violet-500/20 text-violet-600 dark:text-violet-300">
-                        帧数 {formatFrameCount(managedMediaSummary.frame_count)}
-                      </span>
-                    )}
-                    {formatFPS(managedMediaSummary.fps) && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-300">
-                        {formatFPS(managedMediaSummary.fps)}
-                      </span>
-                    )}
-                  </div>
+                {renderMediaBadgeStrip(
+                  `${hasManagedOutputMedia ? '源' : ''}${managedMediaSummary.isMulti ? '视频统计: ' : '视频信息: '}`,
+                  managedMediaSummary,
+                )}
+                {renderMediaBadgeStrip(
+                  managedOutputMediaSummary.isMulti ? '编码后统计: ' : '编码后视频: ',
+                  managedOutputMediaSummary,
                 )}
                 {task?.input_path && task.input_source !== 'dir' && task.input_path !== sourceDisplay && (
                   <div>
@@ -750,12 +852,6 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                     {gpuIdxStr
                       ? `GPU #${gpuIdxStr}${matchedGPU ? ` (${matchedGPU.name})` : ''}`
                       : '自动选择空闲 GPU'}
-                  </div>
-                )}
-                {targetKeyLabel && (
-                  <div>
-                    <span className="text-slate-500">授权 Key: </span>
-                    <span className="text-amber-600 dark:text-amber-300">{targetKeyLabel}</span>
                   </div>
                 )}
                 {managedTask.remote_task_id && (
@@ -877,7 +973,11 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                       media_duration_sec: it.media_duration_sec || fallbackInput?.media_duration_sec,
                       frame_count: it.frame_count || fallbackInput?.frame_count,
                       fps: it.fps || fallbackInput?.fps,
+                      video_width: it.video_width || fallbackInput?.video_width,
+                      video_height: it.video_height || fallbackInput?.video_height,
+                      bitrate_bps: it.bitrate_bps || fallbackInput?.bitrate_bps,
                     });
+                    const itemOutputParts = it.output_media ? formatMediaSummaryParts(it.output_media) : [];
                     return (
                       <div key={`${managedTask.id}-it-${it.index}`} className="py-2 space-y-0.5 text-[11px]">
                         <div className="flex items-center justify-between gap-2">
@@ -896,7 +996,13 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                         </div>
                         {itemMetaParts.length > 0 && (
                           <div className="font-mono text-[10px] text-cyan-600 dark:text-cyan-400">
+                            {itemOutputParts.length > 0 ? '源: ' : ''}
                             {itemMetaParts.join(' · ')}
+                          </div>
+                        )}
+                        {itemOutputParts.length > 0 && (
+                          <div className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                            编码后: {itemOutputParts.join(' · ')}
                           </div>
                         )}
                         {(it.remote_path || it.error || it.detail) && (
@@ -1272,42 +1378,29 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   mediaDurationSec: task.media_duration_sec,
                   frameCount: task.frame_count,
                   fps: task.fps,
+                  videoWidth: task.video_width,
+                  videoHeight: task.video_height,
+                  bitrateBps: task.bitrate_bps,
                   items: task.items,
                   totalItems: task.total_items,
                 });
-                const parts = formatMediaSummaryParts(taskMediaSummary);
-                if (parts.length === 0) return null;
+                const taskOutputSummary = resolveOutputMediaSummary({
+                  inputSource: task.input_source,
+                  outputMedia: task.output_media,
+                  items: task.items,
+                });
+                const hasOutputMedia = formatMediaSummaryParts(taskOutputSummary).length > 0;
                 return (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-slate-500">
-                      {taskMediaSummary.isMulti ? '视频统计: ' : '视频信息: '}
-                    </span>
-                    {taskMediaSummary.isMulti && taskMediaSummary.videoCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
-                        共 {taskMediaSummary.videoCount} 部
-                      </span>
+                  <>
+                    {renderMediaBadgeStrip(
+                      `${hasOutputMedia ? '源' : ''}${taskMediaSummary.isMulti ? '视频统计: ' : '视频信息: '}`,
+                      taskMediaSummary,
                     )}
-                    {formatBytes(taskMediaSummary.file_size_bytes) && (
-                      <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20 text-sky-600 dark:text-sky-300">
-                        大小 {formatBytes(taskMediaSummary.file_size_bytes)}
-                      </span>
+                    {renderMediaBadgeStrip(
+                      taskOutputSummary.isMulti ? '编码后统计: ' : '编码后视频: ',
+                      taskOutputSummary,
                     )}
-                    {formatMediaDuration(taskMediaSummary.media_duration_sec) && (
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-300">
-                        时长 {formatMediaDuration(taskMediaSummary.media_duration_sec)}
-                      </span>
-                    )}
-                    {formatFrameCount(taskMediaSummary.frame_count) && (
-                      <span className="px-1.5 py-0.5 rounded bg-violet-500/10 border border-violet-500/20 text-violet-600 dark:text-violet-300">
-                        帧数 {formatFrameCount(taskMediaSummary.frame_count)}
-                      </span>
-                    )}
-                    {formatFPS(taskMediaSummary.fps) && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-300">
-                        {formatFPS(taskMediaSummary.fps)}
-                      </span>
-                    )}
-                  </div>
+                  </>
                 );
               })()}
               {(task.output_dir || task.output_path) && (
@@ -1454,6 +1547,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   const itemLabel = getTaskItemStageBadge(it.stage, task.model);
                   const baseName = it.input_path.split('/').pop() || it.input_path;
                   const itemMetaParts = formatMediaSummaryParts(it);
+                  const itemOutputParts = it.output_media ? formatMediaSummaryParts(it.output_media) : [];
                   return (
                     <div key={`${task.id}-detail-it-${it.index}`} className="py-2 space-y-0.5 text-[11px]">
                       <div className="flex items-center justify-between gap-2">
@@ -1472,7 +1566,13 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                       </div>
                       {itemMetaParts.length > 0 && (
                         <div className="font-mono text-[10px] text-cyan-600 dark:text-cyan-400">
+                          {itemOutputParts.length > 0 ? '源: ' : ''}
                           {itemMetaParts.join(' · ')}
+                        </div>
+                      )}
+                      {itemOutputParts.length > 0 && (
+                        <div className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                          编码后: {itemOutputParts.join(' · ')}
                         </div>
                       )}
                       {(it.remote_path || it.error || it.detail) && (

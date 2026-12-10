@@ -470,12 +470,21 @@ struct JasnaTaskDetailSheet: View {
                 sizeBytes: item.fileSizeBytes,
                 durationSec: item.mediaDurationSec,
                 frameCount: item.frameCount,
-                fps: item.fps
+                fps: item.fps,
+                videoWidth: item.videoWidth,
+                videoHeight: item.videoHeight,
+                bitrateBps: item.bitrateBps
             )
+            let itemOutMedia = item.outputMedia.map { JasnaHelpers.formatOutputMediaSummary($0) } ?? ""
             if !itemMedia.isEmpty {
-                Text(itemMedia)
+                Text((itemOutMedia.isEmpty ? "" : "源: ") + itemMedia)
                     .font(.caption2.monospaced())
                     .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+            }
+            if !itemOutMedia.isEmpty {
+                Text("编码后: " + itemOutMedia)
+                    .font(.caption2.monospaced())
+                    .foregroundColor(AppTheme.readableTint(.green, for: colorScheme))
             }
 
             if let err = item.error, !err.isEmpty {
@@ -532,40 +541,49 @@ struct JasnaTaskDetailSheet: View {
         return ("当前上传路径", destText, .blue)
     }
 
+    private var taskOutputMediaSummaryText: (label: String, value: String)? {
+        guard let outMedia = JasnaHelpers.resolveOutputMediaSummary(items: task.items ?? [], fallback: task.outputMedia) else {
+            return nil
+        }
+        let summary = JasnaHelpers.formatOutputMediaSummary(outMedia)
+        guard !summary.isEmpty else { return nil }
+        let isMulti = task.inputSource == "batch" || task.inputSource == "dir"
+        return (isMulti ? "编码后统计" : "编码后视频", summary)
+    }
+
     private var taskMediaSummaryText: (label: String, value: String)? {
         let isMulti = task.inputSource == "batch" || task.inputSource == "dir"
         let items = task.items ?? []
-        var sumSize: Int64 = 0
-        var sumDur: Double = 0
-        var sumFrames: Int64 = 0
-        var commonFPS: Double = 0
-        var fpsUniform = true
-        for it in items {
-            if it.fileSizeBytes > 0 { sumSize += it.fileSizeBytes }
-            if it.mediaDurationSec > 0 { sumDur += it.mediaDurationSec }
-            if it.frameCount > 0 { sumFrames += it.frameCount }
-            if it.fps > 0 {
-                if commonFPS == 0 { commonFPS = it.fps }
-                else if abs(it.fps - commonFPS) > 0.01 { fpsUniform = false }
-            }
+        let snapshots = items.map {
+            OutputMediaInfo(
+                fileSizeBytes: $0.fileSizeBytes,
+                mediaDurationSec: $0.mediaDurationSec,
+                frameCount: $0.frameCount,
+                fps: $0.fps,
+                videoWidth: $0.videoWidth,
+                videoHeight: $0.videoHeight,
+                bitrateBps: $0.bitrateBps
+            )
         }
-        let size = sumSize > 0 ? sumSize : task.fileSizeBytes
-        let dur = sumDur > 0 ? sumDur : task.mediaDurationSec
-        let frames = sumFrames > 0 ? sumFrames : task.frameCount
-        let fpsVal = items.isEmpty ? task.fps : (fpsUniform ? commonFPS : 0)
-        let summary = JasnaHelpers.formatMediaSummary(
-            sizeBytes: size,
-            durationSec: dur,
-            frameCount: frames,
-            fps: fpsVal
+        let agg = JasnaHelpers.aggregateMediaSnapshots(
+            snapshots,
+            fallbackSize: task.fileSizeBytes,
+            fallbackDuration: task.mediaDurationSec,
+            fallbackFrames: task.frameCount,
+            fallbackFPS: task.fps,
+            fallbackWidth: task.videoWidth,
+            fallbackHeight: task.videoHeight,
+            fallbackBitrate: task.bitrateBps
         )
+        let summary = JasnaHelpers.formatOutputMediaSummary(agg)
         guard !summary.isEmpty else { return nil }
+        let hasOutput = taskOutputMediaSummaryText != nil
         let count = max(task.totalItems, items.count)
         if isMulti {
             let prefix = count > 0 ? "共 \(count) 部 · " : ""
-            return ("视频统计", prefix + summary)
+            return ("\(hasOutput ? "源" : "")视频统计", prefix + summary)
         }
-        return ("视频信息", summary)
+        return ("\(hasOutput ? "源" : "")视频信息", summary)
     }
 
     private var timingAndPathsCard: some View {
@@ -612,6 +630,9 @@ struct JasnaTaskDetailSheet: View {
                 }
                 if let mediaSummary = taskMediaSummaryText {
                     pathRow(label: mediaSummary.label, value: mediaSummary.value, valueColor: AppTheme.readableTint(.cyan, for: colorScheme))
+                }
+                if let outputSummary = taskOutputMediaSummaryText {
+                    pathRow(label: outputSummary.label, value: outputSummary.value, valueColor: AppTheme.readableTint(.green, for: colorScheme))
                 }
                 if let out = (task.outputPath?.isEmpty == false ? task.outputPath : task.outputDir), !out.isEmpty {
                     pathRow(label: "输出路径", value: out)

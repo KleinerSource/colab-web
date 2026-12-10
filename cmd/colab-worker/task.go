@@ -125,21 +125,35 @@ type StageStep struct {
 	Detail   string  `json:"detail,omitempty"`
 }
 
-type TaskItemStatus struct {
-	Index            int     `json:"index"`
-	InputPath        string  `json:"input_path"`
-	OutputPath       string  `json:"output_path,omitempty"`
-	RemotePath       string  `json:"remote_path,omitempty"`
+type OutputMediaInfo struct {
 	FileSizeBytes    int64   `json:"file_size_bytes,omitempty"`
 	MediaDurationSec float64 `json:"media_duration_sec,omitempty"`
 	FrameCount       int64   `json:"frame_count,omitempty"`
 	FPS              float64 `json:"fps,omitempty"`
-	Stage            string  `json:"stage"`
-	Progress         float64 `json:"progress"`
-	Detail           string  `json:"detail,omitempty"`
-	Error            string  `json:"error,omitempty"`
-	StartedAt        string  `json:"started_at,omitempty"`
-	FinishedAt       string  `json:"finished_at,omitempty"`
+	VideoWidth       int     `json:"video_width,omitempty"`
+	VideoHeight      int     `json:"video_height,omitempty"`
+	BitrateBps       int64   `json:"bitrate_bps,omitempty"`
+}
+
+type TaskItemStatus struct {
+	Index            int              `json:"index"`
+	InputPath        string           `json:"input_path"`
+	OutputPath       string           `json:"output_path,omitempty"`
+	RemotePath       string           `json:"remote_path,omitempty"`
+	FileSizeBytes    int64            `json:"file_size_bytes,omitempty"`
+	MediaDurationSec float64          `json:"media_duration_sec,omitempty"`
+	FrameCount       int64            `json:"frame_count,omitempty"`
+	FPS              float64          `json:"fps,omitempty"`
+	VideoWidth       int              `json:"video_width,omitempty"`
+	VideoHeight      int              `json:"video_height,omitempty"`
+	BitrateBps       int64            `json:"bitrate_bps,omitempty"`
+	OutputMedia      *OutputMediaInfo `json:"output_media,omitempty"`
+	Stage            string           `json:"stage"`
+	Progress         float64          `json:"progress"`
+	Detail           string           `json:"detail,omitempty"`
+	Error            string           `json:"error,omitempty"`
+	StartedAt        string           `json:"started_at,omitempty"`
+	FinishedAt       string           `json:"finished_at,omitempty"`
 }
 
 type TaskStatus struct {
@@ -162,6 +176,10 @@ type TaskStatus struct {
 	MediaDurationSec float64          `json:"media_duration_sec,omitempty"`
 	FrameCount       int64            `json:"frame_count,omitempty"`
 	FPS              float64          `json:"fps,omitempty"`
+	VideoWidth       int              `json:"video_width,omitempty"`
+	VideoHeight      int              `json:"video_height,omitempty"`
+	BitrateBps       int64            `json:"bitrate_bps,omitempty"`
+	OutputMedia      *OutputMediaInfo `json:"output_media,omitempty"`
 	OutputPath       string           `json:"output_path,omitempty"`
 	OutputDir        string           `json:"output_dir,omitempty"`
 	OutputPattern    string           `json:"output_pattern,omitempty"`
@@ -2699,11 +2717,13 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 			_ = saveJSONAtomic(stPath, st)
 		} else {
 			_ = loadJSON(stPath, st)
-			if st.FileSizeBytes <= 0 || st.MediaDurationSec <= 0 || st.FrameCount <= 0 || st.FPS <= 0 {
+			if st.FileSizeBytes <= 0 || st.MediaDurationSec <= 0 || st.FrameCount <= 0 || st.FPS <= 0 ||
+				st.VideoWidth <= 0 || st.VideoHeight <= 0 || st.BitrateBps <= 0 {
 				probeCtx, probeCancel := context.WithTimeout(ctx, 15*time.Second)
 				populateTaskMediaInfo(probeCtx, st, m.JasnaRoot)
 				probeCancel()
-				if st.FileSizeBytes > 0 || st.MediaDurationSec > 0 || st.FrameCount > 0 || st.FPS > 0 {
+				if st.FileSizeBytes > 0 || st.MediaDurationSec > 0 || st.FrameCount > 0 || st.FPS > 0 ||
+					(st.VideoWidth > 0 && st.VideoHeight > 0) || st.BitrateBps > 0 {
 					st.UpdatedAt = utcNow()
 					_ = saveJSONAtomic(stPath, st)
 				}
@@ -2732,7 +2752,18 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 	}
 
 	reloadTaskUploadConfig(tdir, m, logBoth)
+	outputFile = expandHomeTilde(outputFile)
+	if !fileExists(outputFile) {
+		if loc := resolveLocalOutput(outputFile, m.UploadSuffix, ""); loc != "" {
+			outputFile = loc
+		}
+	}
 	if loadJSON(stPath, st) == nil {
+		if st.OutputMedia == nil && m.Mode == "run" && fileExists(outputFile) {
+			pCtx, pCancel := context.WithTimeout(ctx, 15*time.Second)
+			populateTaskOutputMediaInfo(pCtx, st, outputFile, m.JasnaRoot)
+			pCancel()
+		}
 		syncStatusUploadFields(st, m)
 		st.UpdatedAt = utcNow()
 		_ = saveJSONAtomic(stPath, st)
@@ -3090,7 +3121,8 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 					stagedSource = isStaged
 					stemName = filepath.Base(inPath)
 					var probedBatchItem MediaProbeItem
-					if st.Items[idx].FileSizeBytes <= 0 || st.Items[idx].FrameCount <= 0 {
+					if st.Items[idx].FileSizeBytes <= 0 || st.Items[idx].FrameCount <= 0 ||
+						st.Items[idx].VideoWidth <= 0 || st.Items[idx].BitrateBps <= 0 {
 						pCtx, pCancel := context.WithTimeout(ctx, 15*time.Second)
 						probedBatchItem = probeVideoMediaFn(pCtx, inPath, m.JasnaRoot)
 						pCancel()
@@ -3108,6 +3140,13 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 					}
 					if st.Items[idx].FPS <= 0 && probedBatchItem.FPS > 0 {
 						st.Items[idx].FPS = probedBatchItem.FPS
+					}
+					if (st.Items[idx].VideoWidth <= 0 || st.Items[idx].VideoHeight <= 0) && probedBatchItem.VideoWidth > 0 && probedBatchItem.VideoHeight > 0 {
+						st.Items[idx].VideoWidth = probedBatchItem.VideoWidth
+						st.Items[idx].VideoHeight = probedBatchItem.VideoHeight
+					}
+					if st.Items[idx].BitrateBps <= 0 && probedBatchItem.BitrateBps > 0 {
+						st.Items[idx].BitrateBps = probedBatchItem.BitrateBps
 					}
 					aggregateTaskMediaTotals(st)
 					st.CurrentItemName = stemName
@@ -3192,7 +3231,24 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 			cleanupStagedFileIfUnused(resolveTaskStageRoot(m, stageDir), inPath, m.ID, canonicalSource, remainingItems, safeLogBoth)
 		}
 
+		outPath = expandHomeTilde(outPath)
+		if !fileExists(outPath) {
+			if loc := resolveLocalOutput(outPath, m.UploadSuffix, ""); loc != "" {
+				outPath = loc
+			}
+		}
+		var probedOutOM *OutputMediaInfo
+		if m.Mode == "run" && fileExists(outPath) {
+			pCtx, pCancel := context.WithTimeout(ctx, 15*time.Second)
+			probedOutOM = mediaProbeItemToOutputMedia(probeVideoMediaFn(pCtx, outPath, m.JasnaRoot))
+			pCancel()
+		}
+
 		stMu.Lock()
+		if probedOutOM != nil && idx >= 0 && idx < len(st.Items) && st.Items[idx].OutputMedia == nil {
+			st.Items[idx].OutputMedia = probedOutOM
+			aggregateTaskOutputMediaTotals(st)
+		}
 		reloadTaskUploadConfig(tdir, m, safeLogBoth)
 		syncStatusUploadFields(st, m)
 		autoUpload := m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none"
@@ -3530,6 +3586,18 @@ func runDirMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, stPa
 			st.Items[idx].OutputPath = outFile
 		} else {
 			outFile = expandHomeTilde(st.Items[idx].OutputPath)
+		}
+		needOutProbe := st.Items[idx].OutputMedia == nil && m.Mode == "run" && outFile != "" && fileExists(outFile)
+		if needOutProbe {
+			stMu.Unlock()
+			pCtx, pCancel := context.WithTimeout(ctx, 15*time.Second)
+			probedDirOM := mediaProbeItemToOutputMedia(probeVideoMediaFn(pCtx, outFile, m.JasnaRoot))
+			pCancel()
+			stMu.Lock()
+			if probedDirOM != nil && idx >= 0 && idx < len(st.Items) && st.Items[idx].OutputMedia == nil {
+				st.Items[idx].OutputMedia = probedDirOM
+				aggregateTaskOutputMediaTotals(st)
+			}
 		}
 
 		if autoUpload {

@@ -16,6 +16,7 @@
 
 ### 功能与体验优化
 
+- **重排 iOS 任务详情「路径与时间」与「本地持久化参数」卡片布局（[`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)、[`JasnaTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskDetailSheet.swift)）**：将「路径与时间」重排为「2 列时间概览瓦片（格式化本地短时间与可读耗时）→ 源/编码后 6 项视频指标流式胶囊（`JasnaMediaMetricPills`）→ 带一键复制按钮的独立路径区块」，并将「本地持久化参数」升级为 2 列内嵌参数瓦片网格与紧凑底栏。
 - **统一 Jasna 任务断点恢复操作命名（Web + iOS + 服务端）**：将所有推理/编码任务恢复相关的「续传 / 断点续传 / 原节点续传」按钮及提示文案统一更名为语义更清晰的「**恢复编码**」（队列图标提示同步调整为「原节点恢复编码」，计数徽章调整为「已恢复 N 次」），彻底避免与文件上传（`传GD / 重试上传`）混淆；直链下载与模型权重传输场景的「断点续传」表述保持不变。
 - **收紧历史与详情页「传GD / 重试上传」按钮展示条件（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaTaskDetailModal.tsx`](web/src/components/JasnaTaskDetailModal.tsx)、[`JasnaTaskCardView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCardView.swift)、[`JasnaTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskDetailSheet.swift)、[`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)）**：仅对已完成（`succeeded`）或在上传阶段失败/重试中（`uploading`）的正式任务展示「传GD / 重试上传」入口，避免已取消或在推理阶段失败的未完成任务误显上传按钮。
 - **Jasna 推理与文件上传/归档流水线解耦（Worker `2.7.2` + 服务端调度器 + 进度聚合）**：

@@ -540,17 +540,15 @@ struct JasnaTaskDetailSheet: View {
         return ("当前上传路径", destText, .blue)
     }
 
-    private var taskOutputMediaSummaryText: (label: String, value: String)? {
+    private var taskOutputMediaSummary: (title: String, summary: OutputMediaInfo)? {
         guard let outMedia = JasnaHelpers.resolveOutputMediaSummary(items: task.items ?? [], fallback: task.outputMedia) else {
             return nil
         }
-        let summary = JasnaHelpers.formatOutputMediaSummary(outMedia)
-        guard !summary.isEmpty else { return nil }
         let isMulti = task.inputSource == "batch" || task.inputSource == "dir"
-        return (isMulti ? "编码后统计" : "编码后视频", summary)
+        return (isMulti ? "编码后统计" : "编码后视频", outMedia)
     }
 
-    private var taskMediaSummaryText: (label: String, value: String)? {
+    private var taskMediaSummary: (title: String, summary: OutputMediaInfo, videoCount: Int)? {
         let isMulti = task.inputSource == "batch" || task.inputSource == "dir"
         let items = task.items ?? []
         let snapshots = items.map {
@@ -574,15 +572,11 @@ struct JasnaTaskDetailSheet: View {
             fallbackHeight: task.videoHeight,
             fallbackBitrate: task.bitrateBps
         )
-        let summary = JasnaHelpers.formatOutputMediaSummary(agg)
-        guard !summary.isEmpty else { return nil }
-        let hasOutput = taskOutputMediaSummaryText != nil
-        let count = max(task.totalItems, items.count)
-        if isMulti {
-            let prefix = count > 0 ? "共 \(count) 部 · " : ""
-            return ("\(hasOutput ? "源" : "")视频统计", prefix + summary)
-        }
-        return ("\(hasOutput ? "源" : "")视频信息", summary)
+        guard agg.hasData else { return nil }
+        let hasOutput = taskOutputMediaSummary != nil
+        let count = isMulti ? max(task.totalItems, items.count) : 0
+        let title = isMulti ? "\(hasOutput ? "源" : "")视频统计" : "\(hasOutput ? "源" : "")视频信息"
+        return (title, agg, count)
     }
 
     private var timingAndPathsCard: some View {
@@ -627,11 +621,23 @@ struct JasnaTaskDetailSheet: View {
                 if let videoURL = task.videoURL, !videoURL.isEmpty {
                     pathRow(label: "视频来源", value: videoURL)
                 }
-                if let mediaSummary = taskMediaSummaryText {
-                    pathRow(label: mediaSummary.label, value: mediaSummary.value, valueColor: AppTheme.readableTint(.cyan, for: colorScheme))
+                if let mediaSummary = taskMediaSummary {
+                    JasnaMediaMetricPills(
+                        title: mediaSummary.title,
+                        icon: "film",
+                        accent: .cyan,
+                        summary: mediaSummary.summary,
+                        videoCount: mediaSummary.videoCount
+                    )
                 }
-                if let outputSummary = taskOutputMediaSummaryText {
-                    pathRow(label: outputSummary.label, value: outputSummary.value, valueColor: AppTheme.readableTint(.green, for: colorScheme))
+                if let outputSummary = taskOutputMediaSummary {
+                    JasnaMediaMetricPills(
+                        title: outputSummary.title,
+                        icon: "checkmark.seal",
+                        accent: .green,
+                        summary: outputSummary.summary,
+                        videoCount: 0
+                    )
                 }
                 if let out = (task.outputPath?.isEmpty == false ? task.outputPath : task.outputDir), !out.isEmpty {
                     pathRow(label: "输出路径", value: out)

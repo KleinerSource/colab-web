@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct JasnaManagedTaskDetailSheet: View {
     @EnvironmentObject private var store: AppStore
@@ -215,9 +216,9 @@ struct JasnaManagedTaskDetailSheet: View {
         .appCard()
     }
 
-    private var uploadPathDisplay: (text: String, isActiveTarget: Bool, isUploaded: Bool, isLocalOnly: Bool)? {
+    private var uploadPathDisplay: (label: String, value: String, color: Color, isBold: Bool, copyValue: String?)? {
         if let remote = liveTask.remotePath, !remote.isEmpty {
-            return ("上传目录 (已上传): \(remote)", false, true, false)
+            return ("上传目录 (已上传)", remote, .indigo, false, remote)
         }
         guard liveTask.spec.mode == "run" else {
             return nil
@@ -233,10 +234,10 @@ struct JasnaManagedTaskDetailSheet: View {
         }
         let effDest = rawDest.trimmingCharacters(in: .whitespacesAndNewlines)
         guard liveTask.spec.autoUpload && effMode != "none" && liveTask.state != .succeeded else {
-            return ("上传目录: 仅保留本地（未上传云端）", false, false, true)
+            return ("上传目录", "仅保留本地（未上传云端）", .red, true, nil)
         }
         if effMode.isEmpty && effDest.isEmpty && liveTask.assignedNode.isEmpty && liveTask.dispatch.mode != "pinned" {
-            return ("上传策略: 按执行节点配置（派发后随分配设备生效）", true, false, false)
+            return ("上传策略", "按执行节点配置（派发后随分配设备生效）", .blue, false, nil)
         }
         let modeLabel: String
         switch effMode {
@@ -255,7 +256,7 @@ struct JasnaManagedTaskDetailSheet: View {
         let destText = resolvedDest.isEmpty ? "未配置路径" : resolvedDest
         let suffix = modeLabel.isEmpty ? "" : " (\(modeLabel))"
         let pendingNote = (liveTask.assignedNode.isEmpty && liveTask.dispatch.mode != "pinned") ? " · 派发后按执行节点生效" : ""
-        return ("当前上传路径: \(destText)\(suffix)\(pendingNote)", true, false, false)
+        return ("当前上传路径", "\(destText)\(suffix)\(pendingNote)", .blue, false, resolvedDest.isEmpty ? nil : resolvedDest)
     }
 
     private var managedMediaSummary: (summary: OutputMediaInfo, videoCount: Int, isMulti: Bool) {
@@ -302,117 +303,296 @@ struct JasnaManagedTaskDetailSheet: View {
         return (agg, max(liveTask.totalItems, snapshots.count), isMulti)
     }
 
+    private let twoColGrid = [
+        GridItem(.flexible(), spacing: 8, alignment: .top),
+        GridItem(.flexible(), spacing: 8, alignment: .top),
+    ]
+
     private var pathsAndTimingCard: some View {
         let media = managedMediaSummary
-        let mediaText = JasnaHelpers.formatOutputMediaSummary(media.summary)
         let outputMedia = JasnaHelpers.resolveOutputMediaSummary(items: liveTask.items, fallback: liveTask.outputMedia)
-        let outputMediaText = outputMedia.map { JasnaHelpers.formatOutputMediaSummary($0) } ?? ""
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("路径与时间")
-                .font(.caption.weight(.semibold))
-                .foregroundColor(.secondary)
-            Group {
-                if let item = liveTask.inputItem {
-                    Text("输入源: \(item.displayValue)")
-                } else if !liveTask.inputDir.isEmpty {
-                    Text("输入目录: \(liveTask.inputDir)")
+        let hasOutput = outputMedia?.hasData == true
+        let hasSourceMedia = media.summary.hasData
+        let isQueuedState = liveTask.state == .pending || liveTask.state == .paused
+        let startRaw = (liveTask.startedAt ?? "").isEmpty ? liveTask.dispatchedAt : liveTask.startedAt
+        let hasStart = !(startRaw ?? "").isEmpty
+        let hasFinish = !(liveTask.finishedAt ?? "").isEmpty
+        let hasPaths = liveTask.inputItem != nil ||
+            !liveTask.inputDir.isEmpty ||
+            !(liveTask.outputPath ?? "").isEmpty ||
+            uploadPathDisplay != nil
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Text("路径与时间")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+            }
+
+            // Zone 1: Compact 2-column timing tiles
+            LazyVGrid(columns: twoColGrid, spacing: 8) {
+                timingTile(label: "创建", value: DateFormatters.formatShort(liveTask.createdAt))
+                if hasStart {
+                    timingTile(label: "开始", value: DateFormatters.formatShort(startRaw))
                 }
-                if !mediaText.isEmpty {
-                    let hasOutput = !outputMediaText.isEmpty
-                    let prefix = media.isMulti
-                        ? "\(hasOutput ? "源" : "")视频统计: \(media.videoCount > 0 ? "共 \(media.videoCount) 部 · " : "")"
-                        : "\(hasOutput ? "源" : "")视频信息: "
-                    Text(prefix + mediaText)
-                        .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                if hasFinish {
+                    timingTile(label: "结束", value: DateFormatters.formatShort(liveTask.finishedAt))
                 }
-                if !outputMediaText.isEmpty {
-                    let outPrefix = media.isMulti ? "编码后统计: " : "编码后视频: "
-                    Text(outPrefix + outputMediaText)
-                        .foregroundColor(AppTheme.readableTint(.green, for: colorScheme))
-                }
-                if let out = liveTask.outputPath, !out.isEmpty {
-                    Text("输出路径: \(out)")
-                }
-                if let uploadInfo = uploadPathDisplay {
-                    if uploadInfo.isUploaded {
-                        Text(uploadInfo.text)
-                            .foregroundColor(AppTheme.readableTint(.indigo, for: colorScheme))
-                    } else if uploadInfo.isActiveTarget {
-                        Text(uploadInfo.text)
-                            .foregroundColor(AppTheme.readableTint(.blue, for: colorScheme))
-                    } else if uploadInfo.isLocalOnly {
-                        Text(uploadInfo.text)
-                            .foregroundColor(.red)
-                            .fontWeight(.semibold)
-                    } else {
-                        Text(uploadInfo.text)
-                    }
-                }
-                Text("创建: \(liveTask.createdAt)")
-                if let fin = liveTask.finishedAt, !fin.isEmpty {
-                    Text("结束: \(fin) | 耗时 \(Int(liveTask.durationSec))s")
+                if isQueuedState {
+                    timingTile(label: "耗时", value: "待调度", tint: .secondary)
+                } else {
+                    timingTile(
+                        label: liveTask.state.isActive ? "已耗时" : "总耗时",
+                        value: DateFormatters.formatDuration(liveTask.durationSec),
+                        tint: AppTheme.readableTint(.green, for: colorScheme)
+                    )
                 }
             }
-            .font(.caption2.monospaced())
-            .foregroundColor(colorScheme == .dark ? .secondary : Color.primary.opacity(0.75))
-            .textSelection(.enabled)
+
+            // Zone 2: Video metadata pills
+            if hasSourceMedia || hasOutput {
+                Divider().opacity(0.45)
+                VStack(alignment: .leading, spacing: 8) {
+                    if hasSourceMedia {
+                        JasnaMediaMetricPills(
+                            title: hasOutput
+                                ? (media.isMulti ? "源视频统计" : "源视频信息")
+                                : (media.isMulti ? "视频统计" : "视频信息"),
+                            icon: "film",
+                            accent: .cyan,
+                            summary: media.summary,
+                            videoCount: media.isMulti ? media.videoCount : 0
+                        )
+                    }
+                    if let outM = outputMedia, outM.hasData {
+                        JasnaMediaMetricPills(
+                            title: media.isMulti ? "编码后统计" : "编码后视频",
+                            icon: "checkmark.seal",
+                            accent: .green,
+                            summary: outM,
+                            videoCount: 0
+                        )
+                    }
+                }
+            }
+
+            // Zone 3: Structured path blocks
+            if hasPaths {
+                Divider().opacity(0.45)
+                VStack(alignment: .leading, spacing: 8) {
+                    if let item = liveTask.inputItem {
+                        pathRowBlock(
+                            icon: "arrow.down.doc",
+                            label: "输入源",
+                            value: item.displayValue,
+                            copyValue: item.displayValue == "-" ? nil : item.displayValue
+                        )
+                    } else if !liveTask.inputDir.isEmpty {
+                        pathRowBlock(
+                            icon: "folder",
+                            label: "输入目录",
+                            value: liveTask.inputDir,
+                            copyValue: liveTask.inputDir
+                        )
+                    }
+                    if let out = liveTask.outputPath, !out.isEmpty {
+                        pathRowBlock(
+                            icon: "arrow.up.doc",
+                            label: "输出路径",
+                            value: out,
+                            copyValue: out
+                        )
+                    }
+                    if let uploadInfo = uploadPathDisplay {
+                        pathRowBlock(
+                            icon: "icloud.and.arrow.up",
+                            label: uploadInfo.label,
+                            value: uploadInfo.value,
+                            tint: uploadInfo.color,
+                            isBold: uploadInfo.isBold,
+                            copyValue: uploadInfo.copyValue
+                        )
+                    }
+                }
+            }
         }
-        .appCard()
+        .appCard(padding: 14)
+    }
+
+    private func timingTile(label: String, value: String, tint: Color = .primary) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+            Text(value)
+                .font(.caption.monospaced().weight(.medium))
+                .foregroundColor(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.insetBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
+        )
+    }
+
+    private func pathRowBlock(
+        icon: String,
+        label: String,
+        value: String,
+        tint: Color? = nil,
+        isBold: Bool = false,
+        copyValue: String? = nil
+    ) -> some View {
+        let resolvedTint = tint.map { AppTheme.readableTint($0, for: colorScheme) } ?? .primary
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                Text(label)
+                    .font(.caption2.weight(.medium))
+                    .foregroundColor(.secondary)
+                Spacer(minLength: 8)
+                if let copyVal = copyValue, !copyVal.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = copyVal
+                        store.showToast(.info, title: "已复制路径")
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Text(value)
+                .font(.caption2.monospaced())
+                .fontWeight(isBold ? .semibold : .regular)
+                .foregroundColor(resolvedTint)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppTheme.insetBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
+                )
+        }
     }
 
     private var specCard: some View {
         let s = liveTask.spec
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("本地持久化参数 (TaskSpec)")
-                .font(.caption.weight(.semibold))
-                .foregroundColor(.secondary)
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                GridRow {
-                    Text("模型").foregroundColor(.secondary)
-                    Text(s.model).font(.caption.monospaced())
-                }
-                GridRow {
-                    Text("编码").foregroundColor(.secondary)
-                    Text("\(s.outputFormat) / \(s.codec) / CQ \(s.cq)").font(.caption.monospaced())
-                }
-                GridRow {
-                    Text("超分").foregroundColor(.secondary)
-                    let upscaleMode = s.upscale.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    if upscaleMode.isEmpty || upscaleMode == "none" {
-                        Text("none (原分辨率)").font(.caption.monospaced())
-                    } else {
-                        Text("\(s.upscale)\(s.upscaleHeight > 0 ? " (\(s.upscaleHeight)p)" : "")").font(.caption.monospaced())
-                    }
-                }
-                GridRow {
-                    Text("LTX 参数").foregroundColor(.secondary)
-                    Text("fast=\(s.ltxFast ? "Y" : "N") large=\(s.ltxLargeCanvas ? "Y" : "N") overlap=\(s.ltxOverlap)").font(.caption.monospaced())
-                }
-                GridRow {
-                    Text("上传与清理").foregroundColor(.secondary)
-                    let effModeLow = (liveTask.effectiveUploadMode ?? s.uploadMode).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    let cleanupLabel = s.cleanupStagedInput ? "自动清理暂存" : "保留暂存"
-                    if !s.autoUpload || effModeLow == "none" {
-                        HStack(spacing: 0) {
-                            Text("仅保留本地")
-                                .foregroundColor(.red)
-                                .fontWeight(.semibold)
-                            Text(" | \(cleanupLabel)")
-                        }
-                        .font(.caption.monospaced())
-                    } else {
-                        let uploadLabel = s.uploadMode.isEmpty ? "按节点配置" : s.uploadMode
-                        Text("\(uploadLabel) | \(cleanupLabel)").font(.caption.monospaced())
-                    }
-                }
-                GridRow {
-                    Text("路径策略").foregroundColor(.secondary)
-                    Text("由执行节点配置决定").font(.caption).foregroundColor(.secondary)
-                }
+        let fmt = s.outputFormat.isEmpty ? "mp4" : s.outputFormat
+        let cdc = s.codec.isEmpty ? "hevc" : s.codec
+        let upscaleMode = s.upscale.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let upscaleDisplay = (upscaleMode.isEmpty || upscaleMode == "none")
+            ? "原分辨率"
+            : "\(s.upscale)\(s.upscaleHeight > 0 ? " (\(s.upscaleHeight)p)" : "")"
+        var ltxParts: [String] = ["ovlp=\(s.ltxOverlap)"]
+        if s.ltxFast { ltxParts.append("fast") }
+        if s.ltxLargeCanvas { ltxParts.append("large") }
+        if s.ltxSeed > 0 { ltxParts.append("seed=\(s.ltxSeed)") }
+        let vaeEnc = s.ltxVaeEncoder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "auto" : s.ltxVaeEncoder
+        let vaeDec = s.ltxVaeDecoder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "auto" : s.ltxVaeDecoder
+        let effModeLow = (liveTask.effectiveUploadMode ?? s.uploadMode).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanupLabel = s.cleanupStagedInput ? "清理暂存" : "保留暂存"
+        let localOnlyUpload = !s.autoUpload || effModeLow == "none"
+        let uploadModeFriendly: String = {
+            switch s.uploadMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "": return "按节点配置"
+            case "drive_mount": return "Drive 挂载"
+            case "local_dir": return "本机归档"
+            default: return s.uploadMode
             }
-            .font(.caption)
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Text("本地持久化参数 (TaskSpec)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+            }
+
+            LazyVGrid(columns: twoColGrid, spacing: 8) {
+                paramTile(label: "模型", value: s.model)
+                paramTile(label: "封装 / 编码 / CQ", value: "\(fmt) · \(cdc) · CQ \(s.cq)")
+                paramTile(label: "超分设定", value: upscaleDisplay)
+                paramTile(label: "LTX 参数", value: ltxParts.joined(separator: " · "))
+                paramTile(label: "VAE (Enc / Dec)", value: "\(vaeEnc) / \(vaeDec)")
+                paramTile(
+                    label: "上传与清理",
+                    value: localOnlyUpload ? "仅保留本地 · \(cleanupLabel)" : "\(uploadModeFriendly) · \(cleanupLabel)",
+                    valueColor: localOnlyUpload ? .red : .primary,
+                    isBold: localOnlyUpload
+                )
+            }
+
+            Divider().opacity(0.35)
+
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    Text("故障重派:")
+                        .foregroundColor(.secondary)
+                    Text(liveTask.dispatch.allowAutoReassign ? "允许" : "禁止")
+                        .fontWeight(.medium)
+                        .foregroundColor(
+                            liveTask.dispatch.allowAutoReassign
+                                ? AppTheme.readableTint(.green, for: colorScheme)
+                                : .secondary
+                        )
+                }
+                Spacer(minLength: 8)
+                Text("路径策略: 随执行节点")
+                    .foregroundColor(.secondary)
+            }
+            .font(.caption2)
         }
-        .appCard()
+        .appCard(padding: 14)
+    }
+
+    private func paramTile(
+        label: String,
+        value: String,
+        valueColor: Color = .primary,
+        isBold: Bool = false
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+            Text(value)
+                .font(.caption2.monospaced())
+                .fontWeight(isBold ? .semibold : .regular)
+                .foregroundColor(valueColor)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, minHeight: 46, alignment: .topLeading)
+        .background(AppTheme.insetBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(AppTheme.hairlineBorder(for: colorScheme), lineWidth: 0.5)
+        )
     }
 
     private var itemsCard: some View {
@@ -775,5 +955,80 @@ struct JasnaManagedTaskDetailSheet: View {
         } catch {
             store.showToast(.error, title: "删除失败", detail: error.localizedDescription)
         }
+    }
+}
+
+struct JasnaMediaMetricPills: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let title: String
+    let icon: String
+    let accent: Color
+    let summary: OutputMediaInfo
+    var videoCount: Int = 0
+
+    var body: some View {
+        let sizeText = JasnaHelpers.formatFileSize(summary.fileSizeBytes)
+        let durText = JasnaHelpers.formatMediaDuration(summary.mediaDurationSec)
+        let frameText = JasnaHelpers.formatFrameCount(summary.frameCount)
+        let fpsText = JasnaHelpers.formatFPS(summary.fps)
+        let resText = JasnaHelpers.formatResolution(width: summary.videoWidth, height: summary.videoHeight)
+        let brText = JasnaHelpers.formatBitrate(summary.bitrateBps)
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption2)
+                    .foregroundColor(AppTheme.readableTint(accent, for: colorScheme))
+                Text(title)
+                    .font(.caption2.weight(.medium))
+                    .foregroundColor(.secondary)
+                if videoCount > 0 {
+                    Text("共 \(videoCount) 部")
+                        .font(.caption2.monospaced())
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(AppTheme.insetBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+            }
+
+            FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                if !sizeText.isEmpty {
+                    metricPill("大小 \(sizeText)", tint: .blue)
+                }
+                if !durText.isEmpty {
+                    metricPill("时长 \(durText)", tint: .green)
+                }
+                if !frameText.isEmpty {
+                    metricPill("帧数 \(frameText)", tint: .purple)
+                }
+                if !fpsText.isEmpty {
+                    metricPill(fpsText, tint: .orange)
+                }
+                if !resText.isEmpty {
+                    metricPill("分辨率 \(resText)", tint: .indigo)
+                }
+                if !brText.isEmpty {
+                    metricPill("码率 \(brText)", tint: .teal)
+                }
+            }
+        }
+    }
+
+    private func metricPill(_ text: String, tint: Color) -> some View {
+        let readable = AppTheme.readableTint(tint, for: colorScheme)
+        return Text(text)
+            .font(.caption2.monospaced().weight(.medium))
+            .foregroundColor(readable)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(tint.opacity(colorScheme == .dark ? 0.14 : 0.10))
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(tint.opacity(0.28), lineWidth: 0.6)
+            )
+            .fixedSize(horizontal: true, vertical: false)
     }
 }

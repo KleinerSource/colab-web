@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -18,6 +19,16 @@ import (
 )
 
 func copyToDriveMount(src, dst string, logFn func(string)) error {
+	return copyToDriveMountCtx(context.Background(), src, dst, logFn)
+}
+
+func copyToDriveMountCtx(ctx context.Context, src, dst string, logFn func(string)) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cancelRequested.Load() || ctx.Err() != nil {
+		return errors.New("用户手动取消")
+	}
 	src = expandHomeTilde(src)
 	dst = expandHomeTilde(dst)
 	info, err := os.Stat(src)
@@ -90,6 +101,9 @@ func copyToDriveMount(src, dst string, logFn func(string)) error {
 	}
 
 	for {
+		if cancelRequested.Load() || ctx.Err() != nil {
+			return errors.New("用户手动取消")
+		}
 		n, readErr := rf.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
@@ -120,11 +134,24 @@ func copyToDriveMount(src, dst string, logFn func(string)) error {
 		return err
 	}
 	hDst := sha256.New()
-	_, copyErr := io.CopyBuffer(hDst, vf, buf)
-	_ = vf.Close()
-	if copyErr != nil {
-		return copyErr
+	for {
+		if cancelRequested.Load() || ctx.Err() != nil {
+			_ = vf.Close()
+			return errors.New("用户手动取消")
+		}
+		n, readErr := vf.Read(buf)
+		if n > 0 {
+			_, _ = hDst.Write(buf[:n])
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			_ = vf.Close()
+			return readErr
+		}
 	}
+	_ = vf.Close()
 	if hex.EncodeToString(hSrc.Sum(nil)) != hex.EncodeToString(hDst.Sum(nil)) {
 		return errors.New("Drive 拷贝 SHA256 校验失败")
 	}
@@ -214,6 +241,16 @@ func findRcloneConfigPath(jasnaRoot string) string {
 }
 
 func rcloneUpload(filePath, driveDest, jasnaRoot, chunkSize string, transfers int, logFn func(string)) (string, error) {
+	return rcloneUploadCtx(context.Background(), filePath, driveDest, jasnaRoot, chunkSize, transfers, logFn)
+}
+
+func rcloneUploadCtx(ctx context.Context, filePath, driveDest, jasnaRoot, chunkSize string, transfers int, logFn func(string)) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cancelRequested.Load() || ctx.Err() != nil {
+		return "", errors.New("用户手动取消")
+	}
 	filePath = expandHomeTilde(filePath)
 	rcloneBin, _, rcErr := ensureRcloneInstalled(jasnaRoot, "", "", "", "", logFn)
 	if rcErr != nil {
@@ -278,7 +315,7 @@ func rcloneUpload(filePath, driveDest, jasnaRoot, chunkSize string, transfers in
 	}
 	copyArgs = append(copyArgs, rcloneChunkFlags(remoteType, chunkSize)...)
 
-	cmd := exec.Command(rcloneBin, copyArgs...)
+	cmd := exec.CommandContext(ctx, rcloneBin, copyArgs...)
 	if env != nil {
 		cmd.Env = env
 	}
@@ -287,11 +324,14 @@ func rcloneUpload(filePath, driveDest, jasnaRoot, chunkSize string, transfers in
 			logFn(line)
 		}
 	})
+	if cancelRequested.Load() || ctx.Err() != nil {
+		return "", errors.New("用户手动取消")
+	}
 	if runErr != nil || rc != 0 {
 		return "", fmt.Errorf("rclone 上传失败 (退出码 %d)", rc)
 	}
 
-	statCmd := exec.Command(rcloneBin, "lsjson", remote, "--stat", "--hash")
+	statCmd := exec.CommandContext(ctx, rcloneBin, "lsjson", remote, "--stat", "--hash")
 	if env != nil {
 		statCmd.Env = env
 	}
@@ -362,6 +402,20 @@ func uploadOneFile(
 	filePath, uploadMode, uploadSuffix, driveDest, jasnaRoot, chunkSize string,
 	transfers int, stageInDir string, logFn func(string), onRenamed func(string),
 ) (string, error) {
+	return uploadOneFileCtx(context.Background(), filePath, uploadMode, uploadSuffix, driveDest, jasnaRoot, chunkSize, transfers, stageInDir, logFn, onRenamed)
+}
+
+func uploadOneFileCtx(
+	ctx context.Context,
+	filePath, uploadMode, uploadSuffix, driveDest, jasnaRoot, chunkSize string,
+	transfers int, stageInDir string, logFn func(string), onRenamed func(string),
+) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cancelRequested.Load() || ctx.Err() != nil {
+		return "", errors.New("用户手动取消")
+	}
 	filePath = expandHomeTilde(filePath)
 	stageInDir = expandHomeTilde(stageInDir)
 	mode := strings.ToLower(strings.TrimSpace(uploadMode))
@@ -432,7 +486,7 @@ func uploadOneFile(
 
 	if mode == "drive_mount" || mode == "local_dir" {
 		dstTarget := filepath.Join(driveDest, filepath.Base(srcForUpload))
-		if err := copyToDriveMount(srcForUpload, dstTarget, logFn); err != nil {
+		if err := copyToDriveMountCtx(ctx, srcForUpload, dstTarget, logFn); err != nil {
 			return "", err
 		}
 		if logFn != nil {
@@ -445,7 +499,7 @@ func uploadOneFile(
 		return dstTarget, nil
 	}
 
-	remotePath, err := rcloneUpload(srcForUpload, driveDest, jasnaRoot, chunkSize, transfers, logFn)
+	remotePath, err := rcloneUploadCtx(ctx, srcForUpload, driveDest, jasnaRoot, chunkSize, transfers, logFn)
 	if err != nil {
 		return "", err
 	}

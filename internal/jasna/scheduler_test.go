@@ -6808,3 +6808,136 @@ func TestLegacyNodeRuntimeLicenseLimitEnforces15MinNodeProtection(t *testing.T) 
 		t.Fatalf("expected legacy node hitting license limit to enforce 15m node block (FreeSlots=0, EligibleForRun=false), got %+v", cands)
 	}
 }
+
+func TestSchedulerFreesComputeSlotForDirAndBatchUploadOnlyAndMultiGPU(t *testing.T) {
+	tmp := t.TempDir()
+	sessionsPath := filepath.Join(tmp, "sessions.json")
+	_ = os.WriteFile(sessionsPath, []byte(`{"ssh::multi":{"name":"multi-gpu","endpoint":"ep-m"}}`), 0o600)
+	store, err := config.NewStore(filepath.Join(tmp, "cfg.json"), config.AppOverrides{SessionConfigPath: sessionsPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Update(func(c *config.AppConfig) {
+		c.Jasna.MaxConcurrent = 2
+		c.Jasna.AutoUpload = false
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.mu.Lock()
+	mgr.workerReady["ssh::multi"] = workerbin.SHA256()
+	mgr.mu.Unlock()
+	defer mgr.Shutdown()
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	// ManagedTask still has stale Stage="exporting" while remote overview already transitioned to dir upload-only on GPU 0.
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:               "mt_dir_up",
+			Title:            "dir-job",
+			InputSource:      "dir",
+			InputDir:         "/in",
+			Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", AutoUpload: true, UploadMode: "local_dir"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModeAuto},
+			State:            StateRunning,
+			AssignedNode:     "ssh::multi",
+			AssignedNodeName: "multi-gpu",
+			AssignedGPU:      "0",
+			RemoteTaskID:     "jasna_dir_up1",
+			Stage:            "exporting",
+			TmuxAlive:        true,
+			StartedAt:        nowISO,
+			CreatedAt:        nowISO,
+			UpdatedAt:        nowISO,
+		},
+		{
+			ID:               "mt_batch_up",
+			Title:            "batch-job",
+			InputSource:      "batch",
+			Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", AutoUpload: true, UploadMode: "local_dir"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModeAuto},
+			State:            StateRunning,
+			AssignedNode:     "ssh::multi",
+			AssignedNodeName: "multi-gpu",
+			AssignedGPU:      "1",
+			RemoteTaskID:     "jasna_batch_up1",
+			Stage:            "uploading",
+			CurrentItemIndex: 1,
+			Items: []TaskItemStatus{
+				{Index: 0, Stage: "succeeded"},
+				{Index: 1, Stage: "uploading"},
+			},
+			TmuxAlive: true,
+			StartedAt: nowISO,
+			CreatedAt: nowISO,
+			UpdatedAt: nowISO,
+		},
+	})
+
+	ov := &DeviceOverview{
+		Session:       "ssh::multi",
+		MaxConcurrent: 2,
+		GPUs: []GPUStatus{
+			{Index: 0, Name: "RTX 4090", MemTotalMB: 24576},
+			{Index: 1, Name: "RTX 4090", MemTotalMB: 24576},
+		},
+		Env: EnvStatus{
+			JasnaInstalled: true,
+			Activated:      true,
+			WorkerReady:    true,
+			WorkerVersion:  "2.7.2",
+			DiskFreeGB:     100,
+			ActiveSlots:    0,
+		},
+		Tasks: []TaskStatus{
+			{
+				ID:          "jasna_dir_up1",
+				PoolTaskID:  "mt_dir_up",
+				Mode:        "run",
+				InputSource: "dir",
+				GPUIndex:    "0",
+				Stage:       "uploading",
+				LastStage:   "uploading",
+				TmuxAlive:   true,
+				Items: []TaskItemStatus{
+					{Index: 0, Stage: "succeeded"},
+					{Index: 1, Stage: "uploading"},
+				},
+				StartedAt: nowISO,
+				UpdatedAt: nowISO,
+			},
+			{
+				ID:               "jasna_batch_up1",
+				PoolTaskID:       "mt_batch_up",
+				Mode:             "run",
+				InputSource:      "batch",
+				GPUIndex:         "1",
+				Stage:            "uploading",
+				LastStage:        "uploading",
+				CurrentItemIndex: 1,
+				TmuxAlive:        true,
+				Items: []TaskItemStatus{
+					{Index: 0, Stage: "succeeded"},
+					{Index: 1, Stage: "uploading"},
+				},
+				StartedAt: nowISO,
+				UpdatedAt: nowISO,
+			},
+		},
+	}
+	recomputeOverviewTaskStats(ov, 2)
+
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::multi"] = overviewCacheEntry{fetchedAt: time.Now(), data: ov}
+	mgr.mu.Unlock()
+
+	cands := mgr.scheduler.EvaluateNodes(context.Background())
+	if len(cands) != 1 {
+		t.Fatalf("expected 1 candidate, got %d", len(cands))
+	}
+	if cands[0].ActiveSlots != 0 || cands[0].FreeSlots != 2 || len(cands[0].BusyGPUs) != 0 || !cands[0].EligibleForRun {
+		t.Fatalf("expected both GPUs & slots freed during dir/batch upload-only, got %+v", cands[0])
+	}
+}

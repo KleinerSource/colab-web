@@ -2,6 +2,15 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.36] - 2026-12-10
+
+### 功能与体验优化
+
+- **Jasna 推理与文件上传/归档流水线解耦（Worker `2.7.2` + 服务端调度器 + 进度聚合）**：
+  - **批量模式（`batch`）与目录模式（`dir`）后台异步上传/归档（[`task.go`](cmd/colab-worker/task.go)、[`upload.go`](cmd/colab-worker/upload.go)、[`main.go`](cmd/colab-worker/main.go)）**：`colab-worker` 升级至 `2.7.2`；`post-export-hook` 新增 `--async-upload` 与 `--dir-exports` 异步上报，rclone 上传、Google Drive 挂载拷贝与本地归档全部转入后台 FIFO 协程执行，不再阻塞下一部视频的下载与 Jasna 编码；当批量/目录任务全部推理完成后立即切换为纯上传态并提前释放算力与 Key 并发槽位，节点等待队列及多节点任务池调度器可在上传未结束前立即启动下一个任务。
+  - **单任务源视频提前清理与多子进程可中断取消（[`task.go`](cmd/colab-worker/task.go)、[`upload.go`](cmd/colab-worker/upload.go)）**：单任务在 Jasna 推理完成后立即释放租约并清理临时拉取的源视频，尽早腾出磁盘空间；上传重试退避期始终保留 `last_stage=uploading` 防止误占算力槽位；支持并发子进程统一中断及上下文取消。
+  - **服务端多卡调度与流水线进度聚合适配（[`scheduler.go`](internal/jasna/scheduler.go)、[`parser.go`](internal/jasna/parser.go)）**：修复多卡节点在任务池状态同步前误计纯上传任务 GPU 占用的竞态，完善外部任务进入纯上传态后的即时唤醒调度，并优化 `ComputeBatchProgress` 在后台上传与前台推理并行时准确追踪当前计算项并保留后台上传项进度贡献，同步补充单元测试。
+
 ## [0.9.35] - 2026-12-09
 
 ### 新增特性

@@ -3716,3 +3716,506 @@ func TestWorkerDetectsLicenseLimitAndEnforcesFull15MinSleep(t *testing.T) {
 		t.Fatalf("expected retrying error tagged with 15m license limit message, got %q", errSeen)
 	}
 }
+
+func TestRunBatchModePipelinesUploadWithNextItemAndReleasesSlotBeforeFinalDrain(t *testing.T) {
+	prevState := stateBase
+	prevEnsure := workerEnsureWeightsFn
+	prevRun := workerRunJasnaFn
+	prevUpload := workerUploadOneFileFn
+	defer func() {
+		stateBase = prevState
+		workerEnsureWeightsFn = prevEnsure
+		workerRunJasnaFn = prevRun
+		workerUploadOneFileFn = prevUpload
+		cancelRequested.Store(false)
+	}()
+	cancelRequested.Store(false)
+	workerEnsureWeightsFn = func(ctx context.Context, m *TaskManifest, logBoth func(string)) error { return nil }
+
+	tmp := t.TempDir()
+	stateBase = filepath.Join(tmp, "state")
+	tid := "jasna_pipe1111"
+	tdir := filepath.Join(stateBase, tid)
+	archiveDir := filepath.Join(tmp, "archive")
+
+	in1 := filepath.Join(tmp, "v1.mp4")
+	in2 := filepath.Join(tmp, "v2.mp4")
+	out1 := filepath.Join(tmp, "out", "v1-LTX.mp4")
+	out2 := filepath.Join(tmp, "out", "v2-LTX.mp4")
+	_ = os.WriteFile(in1, []byte("v1"), 0o600)
+	_ = os.WriteFile(in2, []byte("v2"), 0o600)
+
+	m := TaskManifest{
+		ID:           tid,
+		Mode:         "run",
+		Model:        "ltx-undistilled",
+		InputSource:  "batch",
+		WorkDir:      filepath.Join(tmp, "work"),
+		OutputDir:    filepath.Join(tmp, "out"),
+		JasnaRoot:    filepath.Join(tmp, "jasna"),
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: archiveDir,
+	}
+	st := TaskStatus{
+		ID:           tid,
+		Mode:         "run",
+		InputSource:  "batch",
+		Stage:        "processing",
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: archiveDir,
+		TotalItems:   2,
+		Items: []TaskItemStatus{
+			{Index: 0, InputPath: in1, OutputPath: out1, Stage: "pending"},
+			{Index: 1, InputPath: in2, OutputPath: out2, Stage: "pending"},
+		},
+	}
+	stPath := filepath.Join(tdir, "status.json")
+	_ = saveJSONAtomic(filepath.Join(tdir, "manifest.json"), m)
+	_ = saveJSONAtomic(stPath, st)
+
+	upload1Started := make(chan struct{})
+	upload2Started := make(chan struct{})
+	unblockUpload1 := make(chan struct{})
+	unblockUpload2 := make(chan struct{})
+	var uploadCallCount atomic.Int32
+	workerUploadOneFileFn = func(ctx context.Context, filePath, uploadMode, uploadSuffix, driveDest, jasnaRoot, chunkSize string, transfers int, stageInDir string, logFn func(string), onRenamed func(string)) (string, error) {
+		n := uploadCallCount.Add(1)
+		if n == 1 {
+			close(upload1Started)
+			<-unblockUpload1
+		} else {
+			if n == 2 {
+				close(upload2Started)
+			}
+			<-unblockUpload2
+		}
+		return filepath.Join(driveDest, filepath.Base(filePath)), nil
+	}
+
+	item2StartedWhileUpload1Blocked := make(chan bool, 1)
+	var runCount atomic.Int32
+	workerRunJasnaFn = func(curM *TaskManifest, taskID, inputPath, outputPath string, isDir bool, logBoth func(string), logRaw func(string, byte), onLaunch func(time.Time)) ([]string, string, int, error) {
+		n := runCount.Add(1)
+		if n == 2 {
+			select {
+			case <-upload1Started:
+				item2StartedWhileUpload1Blocked <- true
+			case <-time.After(2 * time.Second):
+				item2StartedWhileUpload1Blocked <- false
+			}
+		}
+		if err := os.WriteFile(outputPath, []byte("video-"+filepath.Base(outputPath)), 0o600); err != nil {
+			return nil, "", 1, err
+		}
+		return nil, "", 0, nil
+	}
+
+	var stMuTest sync.Mutex
+	setStage := func(stage string, rc int, errMsg, rpath, outp string) {
+		stMuTest.Lock()
+		defer stMuTest.Unlock()
+		_ = loadJSON(stPath, &st)
+		syncStatusUploadFields(&st, &m)
+		st.Stage = stage
+		if stage != "retrying" {
+			st.LastStage = stage
+		}
+		st.ExitCode = rc
+		st.Error = errMsg
+		if rpath != "" {
+			st.RemotePath = rpath
+		}
+		_ = saveJSONAtomic(stPath, st)
+	}
+
+	slotReleasedCh := make(chan bool, 1)
+	var releaseStatusOK atomic.Bool
+	releaseSlot := func(dispatchWaiting bool) {
+		var diskSt TaskStatus
+		_ = loadJSON(stPath, &diskSt)
+		if dispatchWaiting && diskSt.Stage == "uploading" && !isTaskOccupyingComputeSlot(diskSt) {
+			releaseStatusOK.Store(true)
+		}
+		slotReleasedCh <- dispatchWaiting
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runBatchMode(context.Background(), &m, &st, tdir, stPath, setStage, func(string) {}, nil, releaseSlot)
+	}()
+
+	select {
+	case ok := <-item2StartedWhileUpload1Blocked:
+		if !ok {
+			t.Fatal("expected item 2 inference to start while item 1 upload was still running")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for item 2 inference")
+	}
+
+	select {
+	case dw := <-slotReleasedCh:
+		if !dw {
+			t.Fatal("expected releaseComputeSlot(true) while uploads drain")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for releaseComputeSlot before upload drain")
+	}
+
+	if !releaseStatusOK.Load() {
+		t.Fatal("expected status.json to report upload-only (non-compute-occupying) when slot was released")
+	}
+
+	// Slot was released while upload 1 was still blocked; now let upload 1 finish and verify upload 2 runs.
+	close(unblockUpload1)
+	select {
+	case <-upload2Started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for item 2 upload to start")
+	}
+	close(unblockUpload2)
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("runBatchMode failed: %v", err)
+	}
+	var finalSt TaskStatus
+	if err := loadJSON(stPath, &finalSt); err != nil {
+		t.Fatal(err)
+	}
+	if finalSt.Stage != "succeeded" || finalSt.CompletedItems != 2 || finalSt.FailedItems != 0 {
+		t.Fatalf("expected final batch succeeded 2/2, got %+v", finalSt)
+	}
+}
+
+func TestRunDirModePipelinesPostExportUploadAndReleasesSlotBeforeDrain(t *testing.T) {
+	prevState := stateBase
+	prevEnsure := workerEnsureWeightsFn
+	prevRun := workerRunJasnaFn
+	prevUpload := workerUploadOneFileFn
+	defer func() {
+		stateBase = prevState
+		workerEnsureWeightsFn = prevEnsure
+		workerRunJasnaFn = prevRun
+		workerUploadOneFileFn = prevUpload
+		cancelRequested.Store(false)
+	}()
+	cancelRequested.Store(false)
+	workerEnsureWeightsFn = func(ctx context.Context, m *TaskManifest, logBoth func(string)) error { return nil }
+
+	tmp := t.TempDir()
+	stateBase = filepath.Join(tmp, "state")
+	tid := "jasna_dirp1111"
+	tdir := filepath.Join(stateBase, tid)
+	inDir := filepath.Join(tmp, "in")
+	outDir := filepath.Join(tmp, "out")
+	archiveDir := filepath.Join(tmp, "archive")
+	_ = os.MkdirAll(inDir, 0o755)
+	_ = os.MkdirAll(outDir, 0o755)
+	in1 := filepath.Join(inDir, "clip1.mp4")
+	in2 := filepath.Join(inDir, "clip2.mp4")
+	out1 := filepath.Join(outDir, "clip1-LTX.mp4")
+	out2 := filepath.Join(outDir, "clip2-LTX.mp4")
+	_ = os.WriteFile(in1, []byte("v1"), 0o600)
+	_ = os.WriteFile(in2, []byte("v2"), 0o600)
+
+	m := TaskManifest{
+		ID:           tid,
+		Mode:         "run",
+		Model:        "ltx-undistilled",
+		InputSource:  "dir",
+		InputDir:     inDir,
+		OutputDir:    outDir,
+		OutputFormat: "mp4",
+		WorkDir:      filepath.Join(tmp, "work"),
+		JasnaRoot:    filepath.Join(tmp, "jasna"),
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: archiveDir,
+	}
+	st := TaskStatus{
+		ID:           tid,
+		Mode:         "run",
+		InputSource:  "dir",
+		InputDir:     inDir,
+		OutputDir:    outDir,
+		AutoUpload:   true,
+		UploadMode:   "local_dir",
+		LocalCopyDir: archiveDir,
+	}
+	stPath := filepath.Join(tdir, "status.json")
+	_ = saveJSONAtomic(filepath.Join(tdir, "manifest.json"), m)
+	_ = saveJSONAtomic(stPath, st)
+
+	upload1Started := make(chan struct{})
+	unblockUploads := make(chan struct{})
+	var uploadCount atomic.Int32
+	workerUploadOneFileFn = func(ctx context.Context, filePath, uploadMode, uploadSuffix, driveDest, jasnaRoot, chunkSize string, transfers int, stageInDir string, logFn func(string), onRenamed func(string)) (string, error) {
+		n := uploadCount.Add(1)
+		if n == 1 {
+			close(upload1Started)
+		}
+		<-unblockUploads
+		return filepath.Join(driveDest, filepath.Base(filePath)), nil
+	}
+
+	exported2WhileUpload1Blocked := make(chan bool, 1)
+	dirExportsPath := filepath.Join(tdir, "dir_exports.tsv")
+	workerRunJasnaFn = func(curM *TaskManifest, taskID, inputPath, outputPath string, isDir bool, logBoth func(string), logRaw func(string, byte), onLaunch func(time.Time)) ([]string, string, int, error) {
+		if err := os.WriteFile(out1, []byte("out1"), 0o600); err != nil {
+			return nil, "", 1, err
+		}
+		if err := cmdPostExportHook([]string{
+			"--task-id", tid,
+			"--dir-exports", dirExportsPath,
+			"--async-upload",
+			"--input", in1,
+			"--output", out1,
+		}); err != nil {
+			return nil, "", 1, err
+		}
+		select {
+		case <-upload1Started:
+			exported2WhileUpload1Blocked <- true
+		case <-time.After(2 * time.Second):
+			exported2WhileUpload1Blocked <- false
+		}
+		if err := os.WriteFile(out2, []byte("out2"), 0o600); err != nil {
+			return nil, "", 1, err
+		}
+		if err := cmdPostExportHook([]string{
+			"--task-id", tid,
+			"--dir-exports", dirExportsPath,
+			"--async-upload",
+			"--input", in2,
+			"--output", out2,
+		}); err != nil {
+			return nil, "", 1, err
+		}
+		return nil, "", 0, nil
+	}
+
+	var stMuTest sync.Mutex
+	setStage := func(stage string, rc int, errMsg, rpath, outp string) {
+		stMuTest.Lock()
+		defer stMuTest.Unlock()
+		_ = loadJSON(stPath, &st)
+		syncStatusUploadFields(&st, &m)
+		st.Stage = stage
+		if stage != "retrying" {
+			st.LastStage = stage
+		}
+		st.ExitCode = rc
+		st.Error = errMsg
+		if rpath != "" {
+			st.RemotePath = rpath
+		}
+		_ = saveJSONAtomic(stPath, st)
+	}
+
+	slotReleasedCh := make(chan bool, 1)
+	var releaseStatusOK atomic.Bool
+	releaseSlot := func(dispatchWaiting bool) {
+		var diskSt TaskStatus
+		_ = loadJSON(stPath, &diskSt)
+		if dispatchWaiting && diskSt.Stage == "uploading" && !isTaskOccupyingComputeSlot(diskSt) {
+			releaseStatusOK.Store(true)
+		}
+		slotReleasedCh <- dispatchWaiting
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runDirMode(context.Background(), &m, &st, tdir, stPath, setStage, func(string) {}, nil, releaseSlot)
+	}()
+
+	select {
+	case ok := <-exported2WhileUpload1Blocked:
+		if !ok {
+			t.Fatal("expected dir mode video 2 to continue while video 1 upload ran in background")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for dir export pipeline")
+	}
+
+	select {
+	case dw := <-slotReleasedCh:
+		if !dw {
+			t.Fatal("expected releaseComputeSlot(true) before dir uploads drained")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for releaseComputeSlot in dir mode")
+	}
+
+	if !releaseStatusOK.Load() {
+		t.Fatal("expected status.json to be upload-only when dir compute slot released")
+	}
+
+	close(unblockUploads)
+	if err := <-errCh; err != nil {
+		t.Fatalf("runDirMode failed: %v", err)
+	}
+
+	var finalSt TaskStatus
+	if err := loadJSON(stPath, &finalSt); err != nil {
+		t.Fatal(err)
+	}
+	if finalSt.Stage != "succeeded" || finalSt.CompletedItems != 2 || finalSt.FailedItems != 0 {
+		t.Fatalf("expected dir mode succeeded 2/2, got %+v", finalSt)
+	}
+	for _, it := range finalSt.Items {
+		if it.RemotePath == "" {
+			t.Fatalf("expected remote path populated for dir item %+v", it)
+		}
+	}
+}
+
+func TestRunSingleModeCleansStagedInputBeforeUploadStarts(t *testing.T) {
+	prevState := stateBase
+	prevEnsure := workerEnsureWeightsFn
+	prevRun := workerRunJasnaFn
+	prevUpload := workerUploadOneFileFn
+	prevProbe := videoProbeFn
+	defer func() {
+		stateBase = prevState
+		workerEnsureWeightsFn = prevEnsure
+		workerRunJasnaFn = prevRun
+		workerUploadOneFileFn = prevUpload
+		videoProbeFn = prevProbe
+		cancelRequested.Store(false)
+	}()
+	cancelRequested.Store(false)
+	workerEnsureWeightsFn = func(ctx context.Context, m *TaskManifest, logBoth func(string)) error { return nil }
+	videoProbeFn = func(p string) bool { return fileExists(p) }
+
+	tmp := t.TempDir()
+	stateBase = filepath.Join(tmp, "state")
+	tid := "jasna_singlestage"
+	tdir := filepath.Join(stateBase, tid)
+	stageDir := filepath.Join(tmp, "work-root", ".jasna-stage")
+	outFile := filepath.Join(tmp, "out", "clip-LTX.mp4")
+	archiveDir := filepath.Join(tmp, "archive")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("fake-video-bytes"))
+	}))
+	defer srv.Close()
+
+	m := TaskManifest{
+		ID:                 tid,
+		Mode:               "run",
+		Model:              "ltx-undistilled",
+		InputSource:        "url",
+		InputURL:           srv.URL + "/clip.mp4",
+		InputFileName:      "clip.mp4",
+		StageDir:           stageDir,
+		OutputPath:         outFile,
+		WorkDir:            filepath.Join(tmp, "work-root", tid, ".jasna-work"),
+		JasnaRoot:          filepath.Join(tmp, "jasna"),
+		AutoUpload:         true,
+		UploadMode:         "local_dir",
+		LocalCopyDir:       archiveDir,
+		CleanupStagedInput: true,
+	}
+	st := TaskStatus{
+		ID:         tid,
+		Mode:       "run",
+		OutputPath: outFile,
+	}
+	stPath := filepath.Join(tdir, "status.json")
+	_ = saveJSONAtomic(filepath.Join(tdir, "manifest.json"), m)
+	_ = saveJSONAtomic(stPath, st)
+
+	var stagedPath string
+	workerRunJasnaFn = func(curM *TaskManifest, taskID, inputPath, outputPath string, isDir bool, logBoth func(string), logRaw func(string, byte), onLaunch func(time.Time)) ([]string, string, int, error) {
+		stagedPath = inputPath
+		if !fileExists(stagedPath) {
+			return nil, "", 1, errors.New("staged input missing during jasna")
+		}
+		if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
+			return nil, "", 1, err
+		}
+		if err := os.WriteFile(outputPath, []byte("encoded-video"), 0o600); err != nil {
+			return nil, "", 1, err
+		}
+		return nil, "", 0, nil
+	}
+
+	stagedExistsDuringUpload := true
+	workerUploadOneFileFn = func(ctx context.Context, filePath, uploadMode, uploadSuffix, driveDest, jasnaRoot, chunkSize string, transfers int, stageInDir string, logFn func(string), onRenamed func(string)) (string, error) {
+		stagedExistsDuringUpload = fileExists(stagedPath)
+		return filepath.Join(driveDest, filepath.Base(filePath)), nil
+	}
+
+	setStage := func(stage string, rc int, errMsg, rpath, outp string) {
+		_ = loadJSON(stPath, &st)
+		st.Stage = stage
+		if stage != "retrying" {
+			st.LastStage = stage
+		}
+		st.ExitCode = rc
+		st.Error = errMsg
+		if rpath != "" {
+			st.RemotePath = rpath
+		}
+		_ = saveJSONAtomic(stPath, st)
+	}
+
+	if err := runSingleMode(context.Background(), &m, &st, tdir, stPath, setStage, func(string) {}, nil, nil); err != nil {
+		t.Fatalf("runSingleMode failed: %v", err)
+	}
+	if stagedPath == "" {
+		t.Fatal("expected stagedPath to be recorded")
+	}
+	if stagedExistsDuringUpload {
+		t.Fatalf("expected staged input %q to be cleaned up before upload started", stagedPath)
+	}
+}
+
+func TestRunUploadWithRetryPreservesLastStageUploading(t *testing.T) {
+	prevSleep := workerRetrySleepFn
+	defer func() {
+		workerRetrySleepFn = prevSleep
+		cancelRequested.Store(false)
+	}()
+	cancelRequested.Store(false)
+
+	tmp := t.TempDir()
+	stPath := filepath.Join(tmp, "status.json")
+	st := TaskStatus{
+		ID:        "jasna_upretry",
+		Stage:     "uploading",
+		LastStage: "uploading",
+	}
+	_ = saveJSONAtomic(stPath, st)
+
+	var seenStage, seenLastStage string
+	var seenUploadOnly bool
+	workerRetrySleepFn = func(ctx context.Context, d time.Duration, onTick func(rem time.Duration)) bool {
+		if onTick != nil {
+			onTick(d)
+		}
+		var diskSt TaskStatus
+		_ = loadJSON(stPath, &diskSt)
+		seenStage = diskSt.Stage
+		seenLastStage = diskSt.LastStage
+		seenUploadOnly = isTaskUploadOnly(diskSt)
+		return true
+	}
+
+	attempts := 0
+	rpath, err := runUploadWithRetry(context.Background(), &st, stPath, "", nil, func() (string, error) {
+		attempts++
+		if attempts == 1 {
+			return "", errors.New("temporary network error")
+		}
+		return "gdrive:out/clip.mp4", nil
+	})
+	if err != nil || rpath != "gdrive:out/clip.mp4" {
+		t.Fatalf("expected retry upload success, got rpath=%q err=%v", rpath, err)
+	}
+	if seenStage != "retrying" || seenLastStage != "uploading" || !seenUploadOnly {
+		t.Fatalf("expected retrying+uploading to remain upload-only, got stage=%q last=%q uploadOnly=%v", seenStage, seenLastStage, seenUploadOnly)
+	}
+}

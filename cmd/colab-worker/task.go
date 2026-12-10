@@ -30,6 +30,7 @@ var (
 	workerRetrySleepFn    = sleepInterruptible
 	workerEnsureWeightsFn = ensureLTXModelWeights
 	workerRunJasnaFn      = runJasnaProcessWithHook
+	workerUploadOneFileFn = uploadOneFileCtx
 )
 
 var (
@@ -50,8 +51,13 @@ var (
 
 	cancelRequested atomic.Bool
 	activeChildMu   sync.Mutex
-	activeChildCmd  *exec.Cmd
+	activeChildren  []*activeChildEntry
 )
+
+type activeChildEntry struct {
+	cmd  *exec.Cmd
+	ptmx *os.File
+}
 
 type TaskInputManifestItem struct {
 	Source     string `json:"source"` // url | rclone | shared_path | remote
@@ -211,32 +217,48 @@ func recomputeTaskCounts(st *TaskStatus) {
 }
 
 var (
-	activeChildPTY  *os.File
-	ptyRelayOnce    sync.Once
+	ptyRelayOnce sync.Once
 )
 
-func setActiveChild(cmd *exec.Cmd) {
-	setActiveChildWithPTY(cmd, nil)
-}
-
-func setActiveChildWithPTY(cmd *exec.Cmd, ptmx *os.File) {
+func registerActiveChild(cmd *exec.Cmd, ptmx *os.File) func() {
+	if cmd == nil && ptmx == nil {
+		return func() {}
+	}
+	entry := &activeChildEntry{cmd: cmd, ptmx: ptmx}
 	activeChildMu.Lock()
-	activeChildCmd = cmd
-	activeChildPTY = ptmx
+	activeChildren = append(activeChildren, entry)
 	activeChildMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			activeChildMu.Lock()
+			for i, e := range activeChildren {
+				if e == entry {
+					activeChildren = append(activeChildren[:i], activeChildren[i+1:]...)
+					break
+				}
+			}
+			activeChildMu.Unlock()
+		})
+	}
 }
 
 func interruptActiveChild() {
 	activeChildMu.Lock()
-	c := activeChildCmd
-	ptmx := activeChildPTY
+	snapshot := make([]*activeChildEntry, len(activeChildren))
+	copy(snapshot, activeChildren)
 	activeChildMu.Unlock()
-	if ptmx != nil {
-		_, _ = ptmx.Write([]byte{3})
-	}
-	if c != nil && c.Process != nil {
-		interruptProcessGroup(c.Process.Pid)
-		_ = c.Process.Signal(os.Interrupt)
+	for _, entry := range snapshot {
+		if entry == nil {
+			continue
+		}
+		if entry.ptmx != nil {
+			_, _ = entry.ptmx.Write([]byte{3})
+		}
+		if entry.cmd != nil && entry.cmd.Process != nil {
+			interruptProcessGroup(entry.cmd.Process.Pid)
+			_ = entry.cmd.Process.Signal(os.Interrupt)
+		}
 	}
 }
 
@@ -251,7 +273,13 @@ func ensurePTYStdinRelay() {
 				n, err := os.Stdin.Read(buf)
 				if n > 0 {
 					activeChildMu.Lock()
-					ptmx := activeChildPTY
+					var ptmx *os.File
+					for i := len(activeChildren) - 1; i >= 0; i-- {
+						if activeChildren[i] != nil && activeChildren[i].ptmx != nil {
+							ptmx = activeChildren[i].ptmx
+							break
+						}
+					}
 					activeChildMu.Unlock()
 					if ptmx != nil {
 						_, _ = ptmx.Write(buf[:n])
@@ -322,9 +350,9 @@ func streamProcessWithPTYReply(cmd *exec.Cmd, autoReply string, onLine func(line
 		return nil, "", 1, err
 	}
 	ensurePTYStdinRelay()
-	setActiveChildWithPTY(cmd, ptmx)
+	unregisterChild := registerActiveChild(cmd, ptmx)
 	defer func() {
-		setActiveChildWithPTY(nil, nil)
+		unregisterChild()
 		_ = ptmx.Close()
 	}()
 
@@ -431,9 +459,9 @@ func streamProcess(cmd *exec.Cmd, onLine func(line string, sep byte)) ([]string,
 		return nil, "", 1, err
 	}
 	_ = pw.Close()
-	setActiveChild(cmd)
+	unregisterChild := registerActiveChild(cmd, nil)
 	defer func() {
-		setActiveChild(nil)
+		unregisterChild()
 		_ = pr.Close()
 	}()
 
@@ -779,8 +807,9 @@ func buildJasnaArgs(m *TaskManifest, taskID, inputPath, outputPath, jobWork, mar
 
 	if isDir {
 		tsvPath := filepath.Join(jobDir, "exported.tsv")
-		hookCmd := fmt.Sprintf("%s post-export-hook --task-id %s --marker %s --exported-tsv %s --input {input} --output {output}",
-			shellQuote(selfExe), shellQuote(taskID), shellQuote(markerPath), shellQuote(tsvPath))
+		dirExportsPath := filepath.Join(stateBase, taskID, "dir_exports.tsv")
+		hookCmd := fmt.Sprintf("%s post-export-hook --task-id %s --marker %s --exported-tsv %s --dir-exports %s --async-upload --input {input} --output {output}",
+			shellQuote(selfExe), shellQuote(taskID), shellQuote(markerPath), shellQuote(tsvPath), shellQuote(dirExportsPath))
 		jasnaArgs = append(jasnaArgs, "--post-export-video-command", hookCmd)
 	} else {
 		hookCmd := fmt.Sprintf("%s post-export-hook --marker %s", shellQuote(selfExe), shellQuote(markerPath))
@@ -1173,6 +1202,20 @@ func runJasnaWithInPlaceRetry(
 	logBoth func(string),
 	logRaw func(string, byte),
 ) ([]string, int, error) {
+	return runJasnaWithInPlaceRetryWithMu(ctx, m, st, stPath, taskID, inputPath, outputPath, isDir, nil, setStage, logBoth, logRaw)
+}
+
+func runJasnaWithInPlaceRetryWithMu(
+	ctx context.Context,
+	m *TaskManifest,
+	st *TaskStatus,
+	stPath, taskID, inputPath, outputPath string,
+	isDir bool,
+	stMu *sync.Mutex,
+	setStage func(string, int, string, string, string),
+	logBoth func(string),
+	logRaw func(string, byte),
+) ([]string, int, error) {
 	weightFailCount := 0
 	jasnaAttempt := 0
 	backoffSteps := []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}
@@ -1180,6 +1223,10 @@ func runJasnaWithInPlaceRetry(
 	updateProgressText := func(stageName, msg string) {
 		if st == nil || stPath == "" {
 			return
+		}
+		if stMu != nil {
+			stMu.Lock()
+			defer stMu.Unlock()
 		}
 		_ = loadJSON(stPath, st)
 		st.Stage = stageName
@@ -1228,6 +1275,10 @@ func runJasnaWithInPlaceRetry(
 		tail, combined, rc, runErr := workerRunJasnaFn(m, taskID, inputPath, outputPath, isDir, logBoth, logRaw, func(ts time.Time) {
 			launchedAt = ts
 			if st != nil && stPath != "" {
+				if stMu != nil {
+					stMu.Lock()
+					defer stMu.Unlock()
+				}
 				_ = loadJSON(stPath, st)
 				st.JasnaStartedAt = ts.UTC().Format(time.RFC3339)
 				st.UpdatedAt = utcNow()
@@ -1479,6 +1530,7 @@ func runUploadWithRetry(
 			}
 			_ = loadJSON(stPath, st)
 			st.Stage = "retrying"
+			st.LastStage = "uploading"
 			st.Error = errSummary
 			st.ProgressText = fmt.Sprintf("上传出错，%s 后原地自动重试上传（第 %d 次）", formatShortDurationCN(rem), attempt)
 			st.UpdatedAt = utcNow()
@@ -1712,7 +1764,7 @@ func cmdTaskRun(args []string) error {
 	case "batch":
 		return runBatchMode(taskCtx, &m, &st, tdir, stPath, setStage, logBoth, logRaw, releaseComputeSlot)
 	case "dir":
-		return runDirMode(&m, &st, tdir, stPath, setStage, logBoth, logRaw)
+		return runDirMode(taskCtx, &m, &st, tdir, stPath, setStage, logBoth, logRaw, releaseComputeSlot)
 	default:
 		return runSingleMode(taskCtx, &m, &st, tdir, stPath, setStage, logBoth, logRaw, releaseComputeSlot)
 	}
@@ -2651,6 +2703,12 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 		}
 	}
 
+	releaseLease()
+	if m.CleanupStagedInput && stagedSource {
+		cleanupStagedFileIfUnused(resolveTaskStageRoot(m, stageDir), inputPath, m.ID, canonicalSource, nil, logBoth)
+		stagedSource = false
+	}
+
 	reloadTaskUploadConfig(tdir, m, logBoth)
 	if loadJSON(stPath, st) == nil {
 		syncStatusUploadFields(st, m)
@@ -2693,8 +2751,8 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 				setStage("uploading", 0, "", "", outputFile)
 			}
 			destTarget := effectiveUploadDest(m.UploadMode, m.DriveDest, m.LocalCopyDir)
-			return uploadOneFile(
-				outputFile, m.UploadMode, m.UploadSuffix, destTarget, m.JasnaRoot,
+			return workerUploadOneFileFn(
+				ctx, outputFile, m.UploadMode, m.UploadSuffix, destTarget, m.JasnaRoot,
 				m.DriveChunkSize, m.DriveTransfers, "", logBoth,
 				func(renamed string) {
 					outputFile = renamed
@@ -2718,11 +2776,6 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 		releaseComputeSlot(false)
 	}
 
-	releaseLease()
-	if m.CleanupStagedInput && stagedSource {
-		cleanupStagedFileIfUnused(resolveTaskStageRoot(m, stageDir), inputPath, m.ID, canonicalSource, nil, logBoth)
-	}
-
 	setStage("succeeded", 0, "", remotePath, outputFile)
 	if m.Mode == "trial" {
 		logBoth("[jasna-studio] Jasna 试用测速任务完成！（仅测速模式，未生成正式成品文件）")
@@ -2730,6 +2783,17 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 		logBoth("[jasna-studio] Jasna 任务完成！输出文件: " + outputFile)
 	}
 	return nil
+}
+
+type batchUploadJob struct {
+	idx            int
+	outPath        string
+	uploadMode     string
+	uploadSuffix   string
+	driveDest      string
+	localCopyDir   string
+	driveChunkSize string
+	driveTransfers int
 }
 
 func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte), releaseComputeSlot func(bool)) error {
@@ -2751,41 +2815,175 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 	}
 	stageDir := resolveTaskStageDir(m)
 
+	var stMu sync.Mutex
+	var logMu sync.Mutex
+	safeLogBoth := func(msg string) {
+		logMu.Lock()
+		logBoth(msg)
+		logMu.Unlock()
+	}
+	lockedSetStage := func(stage string, rc int, errMsg, rpath, outp string) {
+		stMu.Lock()
+		st.UpdatedAt = utcNow()
+		_ = saveJSONAtomic(stPath, st)
+		setStage(stage, rc, errMsg, rpath, outp)
+		stMu.Unlock()
+	}
+
 	total := len(st.Items)
-	logBoth(fmt.Sprintf("[jasna-studio] 开始顺序队列处理: 共 %d 部视频 (模型: %s, 模式: %s)", total, m.Model, m.Mode))
+	safeLogBoth(fmt.Sprintf("[jasna-studio] 开始顺序队列处理: 共 %d 部视频 (模型: %s, 模式: %s)", total, m.Model, m.Mode))
+
+	chSize := total
+	if chSize < 1 {
+		chSize = 1
+	}
+	uploadCh := make(chan batchUploadJob, chSize)
+	var uploadWg sync.WaitGroup
+	uploadWg.Add(1)
+	go func() {
+		defer uploadWg.Done()
+		for job := range uploadCh {
+			if cancelRequested.Load() || ctx.Err() != nil {
+				stMu.Lock()
+				if job.idx >= 0 && job.idx < len(st.Items) {
+					st.Items[job.idx].Stage = "cancelled"
+					st.Items[job.idx].Error = "用户手动取消"
+					st.Items[job.idx].FinishedAt = utcNow()
+				}
+				recomputeTaskCounts(st)
+				st.UpdatedAt = utcNow()
+				_ = saveJSONAtomic(stPath, st)
+				stMu.Unlock()
+				continue
+			}
+
+			stMu.Lock()
+			if job.idx >= 0 && job.idx < len(st.Items) {
+				st.Items[job.idx].Detail = "正在上传/归档输出..."
+				if st.Stage == "uploading" {
+					st.CurrentItemIndex = job.idx
+					st.CurrentItemName = filepath.Base(job.outPath)
+				}
+			}
+			st.UpdatedAt = utcNow()
+			_ = saveJSONAtomic(stPath, st)
+			stMu.Unlock()
+
+			destTarget := effectiveUploadDest(job.uploadMode, job.driveDest, job.localCopyDir)
+			rpath, upErr := workerUploadOneFileFn(
+				ctx, job.outPath, job.uploadMode, job.uploadSuffix, destTarget, m.JasnaRoot,
+				job.driveChunkSize, job.driveTransfers, "", safeLogBoth,
+				func(renamed string) {
+					stMu.Lock()
+					job.outPath = renamed
+					if job.idx >= 0 && job.idx < len(st.Items) {
+						st.Items[job.idx].OutputPath = renamed
+					}
+					st.UpdatedAt = utcNow()
+					_ = saveJSONAtomic(stPath, st)
+					stMu.Unlock()
+				},
+			)
+
+			stMu.Lock()
+			if cancelRequested.Load() || ctx.Err() != nil {
+				if job.idx >= 0 && job.idx < len(st.Items) {
+					st.Items[job.idx].Stage = "cancelled"
+					st.Items[job.idx].Error = "用户手动取消"
+					st.Items[job.idx].FinishedAt = utcNow()
+				}
+				recomputeTaskCounts(st)
+				st.UpdatedAt = utcNow()
+				_ = saveJSONAtomic(stPath, st)
+				stMu.Unlock()
+				continue
+			}
+			if upErr != nil {
+				if job.idx >= 0 && job.idx < len(st.Items) {
+					st.Items[job.idx].Stage = "failed"
+					st.Items[job.idx].Error = truncateStr(upErr.Error(), 400)
+					st.Items[job.idx].Detail = st.Items[job.idx].Error
+					st.Items[job.idx].FinishedAt = utcNow()
+				}
+				recomputeTaskCounts(st)
+				st.UpdatedAt = utcNow()
+				_ = saveJSONAtomic(stPath, st)
+				stMu.Unlock()
+				safeLogBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 上传失败: %v", job.idx+1, total, upErr))
+				continue
+			}
+			if job.idx >= 0 && job.idx < len(st.Items) {
+				st.Items[job.idx].RemotePath = rpath
+				if rpath != "" {
+					st.RemotePath = rpath
+				}
+				st.Items[job.idx].Stage = "succeeded"
+				st.Items[job.idx].Progress = 100
+				st.Items[job.idx].Error = ""
+				st.Items[job.idx].Detail = "已完成"
+				if rpath != "" {
+					st.Items[job.idx].Detail += " -> " + rpath
+				}
+				st.Items[job.idx].FinishedAt = utcNow()
+			}
+			recomputeTaskCounts(st)
+			st.UpdatedAt = utcNow()
+			_ = saveJSONAtomic(stPath, st)
+			var doneOutPath string
+			if job.idx >= 0 && job.idx < len(st.Items) {
+				doneOutPath = st.Items[job.idx].OutputPath
+			}
+			stMu.Unlock()
+			safeLogBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 完成: %s", job.idx+1, total, doneOutPath))
+		}
+	}()
+
+	var fatalErr error
+	var fatalRC int
 
 	for idx := 0; idx < total; idx++ {
-		if cancelRequested.Load() {
-			st.Items[idx].Stage = "cancelled"
-			st.Items[idx].Error = "用户手动取消"
-			st.Items[idx].FinishedAt = utcNow()
+		if cancelRequested.Load() || ctx.Err() != nil {
+			stMu.Lock()
+			if idx < len(st.Items) {
+				st.Items[idx].Stage = "cancelled"
+				st.Items[idx].Error = "用户手动取消"
+				st.Items[idx].FinishedAt = utcNow()
+			}
+			st.UpdatedAt = utcNow()
 			_ = saveJSONAtomic(stPath, st)
+			stMu.Unlock()
 			break
 		}
-		it := &st.Items[idx]
-		if it.Stage == "succeeded" {
-			logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 已完成，跳过: %s", idx+1, total, it.InputPath))
+
+		stMu.Lock()
+		alreadySucceeded := st.Items[idx].Stage == "succeeded"
+		inPath := expandHomeTilde(st.Items[idx].InputPath)
+		outPath := expandHomeTilde(st.Items[idx].OutputPath)
+		if alreadySucceeded {
+			stMu.Unlock()
+			safeLogBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 已完成，跳过: %s", idx+1, total, inPath))
 			continue
 		}
-
-		inPath := expandHomeTilde(it.InputPath)
-		outPath := expandHomeTilde(it.OutputPath)
-		it.InputPath = inPath
-		it.OutputPath = outPath
+		st.Items[idx].InputPath = inPath
+		st.Items[idx].OutputPath = outPath
 		stemName := filepath.Base(inPath)
 		if stemName == "" || stemName == "." {
 			stemName = fmt.Sprintf("item_%d", idx+1)
 		}
 		st.CurrentItemIndex = idx
 		st.CurrentItemName = stemName
-		if it.StartedAt == "" {
-			it.StartedAt = utcNow()
+		if st.Items[idx].StartedAt == "" {
+			st.Items[idx].StartedAt = utcNow()
 		}
-		it.FinishedAt = ""
+		st.Items[idx].FinishedAt = ""
 		outRef := m.OutputDir
 		if outRef == "" {
 			outRef = outPath
 		}
+		remotePathSnapshot := st.RemotePath
+		st.UpdatedAt = utcNow()
+		_ = saveJSONAtomic(stPath, st)
+		stMu.Unlock()
 
 		inferMarker := filepath.Join(tdir, fmt.Sprintf("infer_done_%d", idx))
 		var existingOut string
@@ -2798,8 +2996,12 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 		canonicalSource := ""
 		if existingOut != "" {
 			outPath = existingOut
-			it.OutputPath = outPath
-			logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 检测到已完成推理输出 (%s)，跳过推理直接进入后续阶段", idx+1, total, outPath))
+			stMu.Lock()
+			st.Items[idx].OutputPath = outPath
+			st.UpdatedAt = utcNow()
+			_ = saveJSONAtomic(stPath, st)
+			stMu.Unlock()
+			safeLogBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 检测到已完成推理输出 (%s)，跳过推理直接进入后续阶段", idx+1, total, outPath))
 		} else {
 			if idx < len(m.InputItems) {
 				itemCfg := m.InputItems[idx]
@@ -2810,59 +3012,87 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 						ctx, m, itemCfg, stageDir, idx+1,
 						func() {
 							if srcType == "url" || srcType == "rclone" {
-								it.Stage = "downloading"
-								it.Error = ""
-								it.Progress = 0
-								it.Detail = "正在拉取源视频 " + stemName
-								setStage("downloading", 0, "", st.RemotePath, outRef)
+								stMu.Lock()
+								st.Items[idx].Stage = "downloading"
+								st.Items[idx].Error = ""
+								st.Items[idx].Progress = 0
+								st.Items[idx].Detail = "正在拉取源视频 " + stemName
+								st.UpdatedAt = utcNow()
+								_ = saveJSONAtomic(stPath, st)
+								rem := st.RemotePath
+								setStage("downloading", 0, "", rem, outRef)
+								stMu.Unlock()
 							}
 						},
-						logBoth, logRaw,
+						safeLogBoth, logRaw,
 					)
 					releaseLease = rel
-					if cancelRequested.Load() {
+					if cancelRequested.Load() || ctx.Err() != nil {
 						releaseLease()
-						it.Stage = "cancelled"
-						it.Error = "用户手动取消"
-						it.FinishedAt = utcNow()
+						stMu.Lock()
+						st.Items[idx].Stage = "cancelled"
+						st.Items[idx].Error = "用户手动取消"
+						st.Items[idx].FinishedAt = utcNow()
+						st.UpdatedAt = utcNow()
+						_ = saveJSONAtomic(stPath, st)
 						setStage("cancelled", 130, "用户手动取消", "", "")
+						stMu.Unlock()
+						close(uploadCh)
+						uploadWg.Wait()
 						return errors.New("用户手动取消")
 					}
 					if stageErr != nil {
 						releaseLease()
 						errMsg := truncateStr(stageErr.Error(), 400)
-						it.Stage = "failed"
-						it.Error = errMsg
-						it.Detail = errMsg
-						it.FinishedAt = utcNow()
+						stMu.Lock()
+						st.Items[idx].Stage = "failed"
+						st.Items[idx].Error = errMsg
+						st.Items[idx].Detail = errMsg
+						st.Items[idx].FinishedAt = utcNow()
 						recomputeTaskCounts(st)
 						st.UpdatedAt = utcNow()
 						_ = saveJSONAtomic(stPath, st)
-						logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 拉取失败: %s", idx+1, total, errMsg))
+						stMu.Unlock()
+						safeLogBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 拉取失败: %s", idx+1, total, errMsg))
 						continue
 					}
 					inPath = resolvedIn
 					stagedSource = isStaged
-					it.InputPath = inPath
 					stemName = filepath.Base(inPath)
+					stMu.Lock()
+					st.Items[idx].InputPath = inPath
 					st.CurrentItemName = stemName
+					st.UpdatedAt = utcNow()
+					_ = saveJSONAtomic(stPath, st)
+					stMu.Unlock()
 				}
 			}
 
-			it.Stage = "processing"
-			it.Error = ""
-			it.Progress = 0
-			it.Detail = "准备处理 " + stemName
-			setStage("processing", 0, "", st.RemotePath, outRef)
-			logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 开始处理: %s -> %s", idx+1, total, inPath, outPath))
+			stMu.Lock()
+			st.Items[idx].Stage = "processing"
+			st.Items[idx].Error = ""
+			st.Items[idx].Progress = 0
+			st.Items[idx].Detail = "准备处理 " + stemName
+			st.UpdatedAt = utcNow()
+			_ = saveJSONAtomic(stPath, st)
+			remotePathSnapshot = st.RemotePath
+			setStage("processing", 0, "", remotePathSnapshot, outRef)
+			stMu.Unlock()
+			safeLogBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 开始处理: %s -> %s", idx+1, total, inPath, outPath))
 
-			tail, rc, runErr := runJasnaWithInPlaceRetry(ctx, m, st, stPath, m.ID, inPath, outPath, false, setStage, logBoth, logRaw)
-			if cancelRequested.Load() {
+			tail, rc, runErr := runJasnaWithInPlaceRetryWithMu(ctx, m, st, stPath, m.ID, inPath, outPath, false, &stMu, lockedSetStage, safeLogBoth, logRaw)
+			if cancelRequested.Load() || ctx.Err() != nil {
 				releaseLease()
-				it.Stage = "cancelled"
-				it.Error = "用户手动取消"
-				it.FinishedAt = utcNow()
+				stMu.Lock()
+				st.Items[idx].Stage = "cancelled"
+				st.Items[idx].Error = "用户手动取消"
+				st.Items[idx].FinishedAt = utcNow()
+				st.UpdatedAt = utcNow()
+				_ = saveJSONAtomic(stPath, st)
 				setStage("cancelled", 130, "用户手动取消", "", "")
+				stMu.Unlock()
+				close(uploadCh)
+				uploadWg.Wait()
 				return errors.New("用户手动取消")
 			}
 			if runErr != nil {
@@ -2875,75 +3105,32 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 					}
 					errMsg = strings.Join(tail[start:], " | ")
 				}
-				it.Stage = "failed"
-				it.Error = truncateStr(errMsg, 400)
-				it.Detail = it.Error
-				it.FinishedAt = utcNow()
+				stMu.Lock()
+				st.Items[idx].Stage = "failed"
+				st.Items[idx].Error = truncateStr(errMsg, 400)
+				st.Items[idx].Detail = st.Items[idx].Error
+				st.Items[idx].FinishedAt = utcNow()
 				recomputeTaskCounts(st)
 				st.UpdatedAt = utcNow()
 				_ = saveJSONAtomic(stPath, st)
-				logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 失败: %s", idx+1, total, errMsg))
+				stMu.Unlock()
+				safeLogBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 失败: %s", idx+1, total, errMsg))
+				matchedFatal := false
 				for _, pat := range fatalBatchPatterns {
 					if strings.Contains(errMsg, pat) {
-						setStage("failed", rc, fmt.Sprintf("致命环境错误 (%s): %s", stemName, errMsg), "", "")
-						return fmt.Errorf("致命环境错误: %s", errMsg)
+						matchedFatal = true
+						fatalRC = rc
+						fatalErr = fmt.Errorf("致命环境错误 (%s): %s", stemName, errMsg)
+						break
 					}
+				}
+				if matchedFatal {
+					break
 				}
 				continue
 			}
 			if m.Mode == "run" {
 				_ = writeFileAtomic(inferMarker, []byte("ok\n"), 0o600)
-			}
-		}
-
-		reloadTaskUploadConfig(tdir, m, logBoth)
-		syncStatusUploadFields(st, m)
-		autoUpload := m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none"
-		if autoUpload {
-			hasMoreInferenceItems := false
-			for j := idx + 1; j < total; j++ {
-				if st.Items[j].Stage != "succeeded" {
-					hasMoreInferenceItems = true
-					break
-				}
-			}
-			outPath = expandHomeTilde(outPath)
-			if !fileExists(outPath) {
-				if loc := resolveLocalOutput(outPath, m.UploadSuffix, ""); loc != "" {
-					outPath = loc
-				}
-			}
-			it.Stage = "uploading"
-			it.Detail = "正在上传/归档输出..."
-			setStage("uploading", 0, "", st.RemotePath, outRef)
-			if !hasMoreInferenceItems && releaseComputeSlot != nil {
-				releaseComputeSlot(true)
-			}
-			destTarget := effectiveUploadDest(m.UploadMode, m.DriveDest, m.LocalCopyDir)
-			rpath, upErr := uploadOneFile(
-				outPath, m.UploadMode, m.UploadSuffix, destTarget, m.JasnaRoot,
-				m.DriveChunkSize, m.DriveTransfers, "", logBoth,
-				func(renamed string) {
-					outPath = renamed
-					it.OutputPath = renamed
-					_ = saveJSONAtomic(stPath, st)
-				},
-			)
-			if upErr != nil {
-				releaseLease()
-				it.Stage = "failed"
-				it.Error = truncateStr(upErr.Error(), 400)
-				it.Detail = it.Error
-				it.FinishedAt = utcNow()
-				recomputeTaskCounts(st)
-				st.UpdatedAt = utcNow()
-				_ = saveJSONAtomic(stPath, st)
-				logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 上传失败: %v", idx+1, total, upErr))
-				continue
-			}
-			it.RemotePath = rpath
-			if rpath != "" {
-				st.RemotePath = rpath
 			}
 		}
 
@@ -2953,40 +3140,146 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 			if idx+1 < len(m.InputItems) {
 				remainingItems = m.InputItems[idx+1:]
 			}
-			cleanupStagedFileIfUnused(resolveTaskStageRoot(m, stageDir), inPath, m.ID, canonicalSource, remainingItems, logBoth)
+			cleanupStagedFileIfUnused(resolveTaskStageRoot(m, stageDir), inPath, m.ID, canonicalSource, remainingItems, safeLogBoth)
 		}
 
-		it.Stage = "succeeded"
-		it.Progress = 100
-		it.Error = ""
-		it.Detail = "已完成"
-		if it.RemotePath != "" {
-			it.Detail += " -> " + it.RemotePath
+		stMu.Lock()
+		reloadTaskUploadConfig(tdir, m, safeLogBoth)
+		syncStatusUploadFields(st, m)
+		autoUpload := m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none"
+		var job batchUploadJob
+		if autoUpload {
+			outPath = expandHomeTilde(outPath)
+			if !fileExists(outPath) {
+				if loc := resolveLocalOutput(outPath, m.UploadSuffix, ""); loc != "" {
+					outPath = loc
+				}
+			}
+			st.Items[idx].OutputPath = outPath
+			st.Items[idx].Stage = "uploading"
+			if st.Items[idx].Progress < 90 {
+				st.Items[idx].Progress = 90
+			}
+			st.Items[idx].Detail = "等待后台上传/归档..."
+			st.UpdatedAt = utcNow()
+			_ = saveJSONAtomic(stPath, st)
+			job = batchUploadJob{
+				idx:            idx,
+				outPath:        outPath,
+				uploadMode:     m.UploadMode,
+				uploadSuffix:   m.UploadSuffix,
+				driveDest:      m.DriveDest,
+				localCopyDir:   m.LocalCopyDir,
+				driveChunkSize: m.DriveChunkSize,
+				driveTransfers: m.DriveTransfers,
+			}
+		} else {
+			st.Items[idx].Stage = "succeeded"
+			st.Items[idx].Progress = 100
+			st.Items[idx].Error = ""
+			st.Items[idx].Detail = "已完成"
+			st.Items[idx].FinishedAt = utcNow()
+			recomputeTaskCounts(st)
+			st.UpdatedAt = utcNow()
+			_ = saveJSONAtomic(stPath, st)
 		}
-		it.FinishedAt = utcNow()
-		recomputeTaskCounts(st)
+		stMu.Unlock()
+
+		if autoUpload {
+			uploadCh <- job
+			if idx+1 < total {
+				safeLogBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 推理完成，已转入后台上传/归档，继续处理下一项...", idx+1, total))
+			}
+		} else {
+			safeLogBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 完成: %s", idx+1, total, outPath))
+		}
+	}
+
+	close(uploadCh)
+
+	hasRemainingUploads := false
+	firstUploadIdx := -1
+	var firstUploadName string
+	stMu.Lock()
+	for i := range st.Items {
+		if st.Items[i].Stage == "uploading" {
+			hasRemainingUploads = true
+			if firstUploadIdx < 0 {
+				firstUploadIdx = i
+				firstUploadName = filepath.Base(st.Items[i].OutputPath)
+			}
+		}
+	}
+	if hasRemainingUploads && !cancelRequested.Load() && ctx.Err() == nil && fatalErr == nil {
+		if firstUploadIdx >= 0 {
+			st.CurrentItemIndex = firstUploadIdx
+			st.CurrentItemName = firstUploadName
+		}
+		outRef := m.OutputDir
+		if outRef == "" && firstUploadIdx >= 0 {
+			outRef = st.Items[firstUploadIdx].OutputPath
+		}
 		st.UpdatedAt = utcNow()
 		_ = saveJSONAtomic(stPath, st)
-		logBoth(fmt.Sprintf("[jasna-studio] [%d/%d] 完成: %s", idx+1, total, it.OutputPath))
+		setStage("uploading", 0, "", st.RemotePath, outRef)
+	}
+	stMu.Unlock()
+
+	if hasRemainingUploads && !cancelRequested.Load() && ctx.Err() == nil {
+		safeLogBoth("[jasna-studio] 批量推理已全部完成，正在后台上传/归档剩余成品，已释放算力槽位供下一任务启动...")
+		if releaseComputeSlot != nil {
+			releaseComputeSlot(true)
+		}
+	} else if releaseComputeSlot != nil {
+		releaseComputeSlot(false)
 	}
 
+	uploadWg.Wait()
+
+	stMu.Lock()
 	recomputeTaskCounts(st)
-	if cancelRequested.Load() {
-		setStage("cancelled", 130, fmt.Sprintf("用户手动取消（已完成 %d/%d）", st.CompletedItems, total), "", "")
+	st.UpdatedAt = utcNow()
+	_ = saveJSONAtomic(stPath, st)
+	completedCnt := st.CompletedItems
+	failedCnt := st.FailedItems
+	remotePathFinal := st.RemotePath
+	stMu.Unlock()
+
+	if cancelRequested.Load() || ctx.Err() != nil {
+		lockedSetStage("cancelled", 130, fmt.Sprintf("用户手动取消（已完成 %d/%d）", completedCnt, total), "", "")
 		return errors.New("用户手动取消")
 	}
-	if st.FailedItems == 0 {
-		setStage("succeeded", 0, "", st.RemotePath, m.OutputDir)
-		logBoth(fmt.Sprintf("[jasna-studio] 顺序队列全部完成！共 %d/%d 部成功", st.CompletedItems, total))
+	if fatalErr != nil {
+		lockedSetStage("failed", fatalRC, fatalErr.Error(), remotePathFinal, m.OutputDir)
+		return fatalErr
+	}
+	if failedCnt == 0 {
+		lockedSetStage("succeeded", 0, "", remotePathFinal, m.OutputDir)
+		safeLogBoth(fmt.Sprintf("[jasna-studio] 顺序队列全部完成！共 %d/%d 部成功", completedCnt, total))
 		return nil
 	}
-	errSummary := fmt.Sprintf("已完成 %d/%d 部，%d 部失败，可点击「断点续传」仅重跑未完成项", st.CompletedItems, total, st.FailedItems)
-	setStage("failed", 1, errSummary, st.RemotePath, m.OutputDir)
-	logBoth("[jasna-studio] " + errSummary)
+	errSummary := fmt.Sprintf("已完成 %d/%d 部，%d 部失败，可点击「断点续传」仅重跑未完成项", completedCnt, total, failedCnt)
+	lockedSetStage("failed", 1, errSummary, remotePathFinal, m.OutputDir)
+	safeLogBoth("[jasna-studio] " + errSummary)
 	return errors.New(errSummary)
 }
 
-func runDirMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte)) error {
+type dirUploadJob struct {
+	idx            int
+	inPath         string
+	outPath        string
+	uploadMode     string
+	uploadSuffix   string
+	driveDest      string
+	localCopyDir   string
+	driveChunkSize string
+	driveTransfers int
+}
+
+func runDirMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage func(string, int, string, string, string), logBoth func(string), logRaw func(string, byte), releaseComputeSlot func(bool)) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m.OutputDir = expandHomeTilde(m.OutputDir)
 	m.InputDir = expandHomeTilde(m.InputDir)
 	if m.OutputDir != "" {
@@ -2997,25 +3290,415 @@ func runDirMode(m *TaskManifest, st *TaskStatus, tdir, stPath string, setStage f
 			return errors.New(errMsg)
 		}
 	}
-	scanDirItems(st, m.InputDir, m.OutputDir, m.OutputPattern, m.OutputFormat, stPath)
-	setStage("processing", 0, "", "", m.OutputDir)
 
-	_, rc, err := runJasnaWithInPlaceRetry(context.Background(), m, st, stPath, m.ID, m.InputDir, m.OutputDir, true, setStage, logBoth, logRaw)
-	if cancelRequested.Load() {
-		setStage("cancelled", 130, "用户手动取消", "", m.OutputDir)
+	var stMu sync.Mutex
+	var logMu sync.Mutex
+	safeLogBoth := func(msg string) {
+		logMu.Lock()
+		logBoth(msg)
+		logMu.Unlock()
+	}
+	lockedSetStage := func(stage string, rc int, errMsg, rpath, outp string) {
+		stMu.Lock()
+		st.UpdatedAt = utcNow()
+		_ = saveJSONAtomic(stPath, st)
+		setStage(stage, rc, errMsg, rpath, outp)
+		stMu.Unlock()
+	}
+
+	scanDirItems(st, m.InputDir, m.OutputDir, m.OutputPattern, m.OutputFormat, stPath)
+	lockedSetStage("processing", 0, "", "", m.OutputDir)
+
+	dirExportsPath := filepath.Join(tdir, "dir_exports.tsv")
+	_ = os.Remove(dirExportsPath)
+
+	var queueMu sync.Mutex
+	var uploadQueue []dirUploadJob
+	queueClosed := false
+	queueCond := sync.NewCond(&queueMu)
+	pushUploadJob := func(job dirUploadJob) {
+		queueMu.Lock()
+		if !queueClosed {
+			uploadQueue = append(uploadQueue, job)
+			queueCond.Signal()
+		}
+		queueMu.Unlock()
+	}
+	closeUploadQueue := func() {
+		queueMu.Lock()
+		queueClosed = true
+		queueCond.Broadcast()
+		queueMu.Unlock()
+	}
+	popUploadJob := func() (dirUploadJob, bool) {
+		queueMu.Lock()
+		defer queueMu.Unlock()
+		for len(uploadQueue) == 0 && !queueClosed {
+			queueCond.Wait()
+		}
+		if len(uploadQueue) == 0 {
+			return dirUploadJob{}, false
+		}
+		job := uploadQueue[0]
+		uploadQueue = uploadQueue[1:]
+		return job, true
+	}
+
+	stageDir := filepath.Join(tdir, ".upload_stage")
+	var uploadWg sync.WaitGroup
+	uploadWg.Add(1)
+	go func() {
+		defer uploadWg.Done()
+		for {
+			job, ok := popUploadJob()
+			if !ok {
+				return
+			}
+			if cancelRequested.Load() || ctx.Err() != nil {
+				stMu.Lock()
+				if job.idx >= 0 && job.idx < len(st.Items) {
+					st.Items[job.idx].Stage = "cancelled"
+					st.Items[job.idx].Error = "用户手动取消"
+					st.Items[job.idx].FinishedAt = utcNow()
+				}
+				recomputeTaskCounts(st)
+				st.UpdatedAt = utcNow()
+				_ = saveJSONAtomic(stPath, st)
+				stMu.Unlock()
+				continue
+			}
+
+			stMu.Lock()
+			if job.idx >= 0 && job.idx < len(st.Items) {
+				st.Items[job.idx].Detail = "正在上传/归档输出..."
+				if st.Stage == "uploading" {
+					st.CurrentItemIndex = job.idx
+					st.CurrentItemName = filepath.Base(job.outPath)
+				}
+			}
+			st.UpdatedAt = utcNow()
+			_ = saveJSONAtomic(stPath, st)
+			stMu.Unlock()
+
+			destTarget := effectiveUploadDest(job.uploadMode, job.driveDest, job.localCopyDir)
+			rpath, upErr := workerUploadOneFileFn(
+				ctx, job.outPath, job.uploadMode, job.uploadSuffix, destTarget, m.JasnaRoot,
+				job.driveChunkSize, job.driveTransfers, stageDir, safeLogBoth, nil,
+			)
+
+			stMu.Lock()
+			if cancelRequested.Load() || ctx.Err() != nil {
+				if job.idx >= 0 && job.idx < len(st.Items) {
+					st.Items[job.idx].Stage = "cancelled"
+					st.Items[job.idx].Error = "用户手动取消"
+					st.Items[job.idx].FinishedAt = utcNow()
+				}
+				recomputeTaskCounts(st)
+				st.UpdatedAt = utcNow()
+				_ = saveJSONAtomic(stPath, st)
+				stMu.Unlock()
+				continue
+			}
+			if upErr != nil {
+				if job.idx >= 0 && job.idx < len(st.Items) {
+					st.Items[job.idx].Stage = "failed"
+					st.Items[job.idx].Error = truncateStr(upErr.Error(), 300)
+					st.Items[job.idx].Detail = st.Items[job.idx].Error
+					st.Items[job.idx].FinishedAt = utcNow()
+				}
+				recomputeTaskCounts(st)
+				st.UpdatedAt = utcNow()
+				_ = saveJSONAtomic(stPath, st)
+				stMu.Unlock()
+				safeLogBoth(fmt.Sprintf("[jasna-studio] 上传失败 (%s): %v", job.outPath, upErr))
+				continue
+			}
+			if job.idx >= 0 && job.idx < len(st.Items) {
+				st.Items[job.idx].OutputPath = job.outPath
+				if rpath != "" {
+					st.Items[job.idx].RemotePath = rpath
+					st.RemotePath = rpath
+				}
+				st.Items[job.idx].Stage = "succeeded"
+				st.Items[job.idx].Progress = 100
+				st.Items[job.idx].Error = ""
+				st.Items[job.idx].Detail = "已完成"
+				if rpath != "" {
+					st.Items[job.idx].Detail += " -> " + rpath
+				}
+				st.Items[job.idx].FinishedAt = utcNow()
+			}
+			recomputeTaskCounts(st)
+			st.UpdatedAt = utcNow()
+			_ = saveJSONAtomic(stPath, st)
+			stMu.Unlock()
+		}
+	}()
+
+	processedIdx := make(map[int]bool)
+	processedOut := make(map[string]bool)
+
+	enqueueDirExport := func(inFile, outFile string, jasnaRunning bool) {
+		inFile = expandHomeTilde(strings.TrimSpace(inFile))
+		outFile = expandHomeTilde(strings.TrimSpace(outFile))
+		if inFile == "" && outFile == "" {
+			return
+		}
+		var jobToPush *dirUploadJob
+
+		stMu.Lock()
+		idx := findDirItem(st.Items, inFile)
+		if idx < 0 {
+			st.Items = append(st.Items, TaskItemStatus{
+				Index:      len(st.Items),
+				InputPath:  inFile,
+				OutputPath: outFile,
+				Stage:      "processing",
+			})
+			idx = len(st.Items) - 1
+		}
+		if processedIdx[idx] || (outFile != "" && processedOut[outFile]) {
+			stMu.Unlock()
+			return
+		}
+
+		reloadTaskUploadConfig(tdir, m, safeLogBoth)
+		syncStatusUploadFields(st, m)
+		autoUpload := m.AutoUpload && m.Mode == "run" && strings.ToLower(strings.TrimSpace(m.UploadMode)) != "none"
+
+		if st.Items[idx].Stage == "succeeded" && (!autoUpload || st.Items[idx].RemotePath != "") {
+			processedIdx[idx] = true
+			if outFile != "" {
+				processedOut[outFile] = true
+			}
+			stMu.Unlock()
+			return
+		}
+
+		processedIdx[idx] = true
+		if outFile != "" {
+			processedOut[outFile] = true
+			st.Items[idx].OutputPath = outFile
+		} else {
+			outFile = expandHomeTilde(st.Items[idx].OutputPath)
+		}
+
+		if autoUpload {
+			st.Items[idx].Stage = "uploading"
+			if st.Items[idx].Progress < 90 {
+				st.Items[idx].Progress = 90
+			}
+			st.Items[idx].Detail = "等待后台上传/归档..."
+			job := dirUploadJob{
+				idx:            idx,
+				inPath:         inFile,
+				outPath:        outFile,
+				uploadMode:     m.UploadMode,
+				uploadSuffix:   m.UploadSuffix,
+				driveDest:      m.DriveDest,
+				localCopyDir:   m.LocalCopyDir,
+				driveChunkSize: m.DriveChunkSize,
+				driveTransfers: m.DriveTransfers,
+			}
+			jobToPush = &job
+		} else {
+			st.Items[idx].Stage = "succeeded"
+			st.Items[idx].Progress = 100
+			st.Items[idx].Error = ""
+			st.Items[idx].Detail = "已完成"
+			st.Items[idx].FinishedAt = utcNow()
+		}
+
+		if jasnaRunning {
+			for candIdx := idx + 1; candIdx < len(st.Items); candIdx++ {
+				if st.Items[candIdx].Stage == "pending" || st.Items[candIdx].Stage == "processing" {
+					st.CurrentItemIndex = candIdx
+					st.CurrentItemName = filepath.Base(st.Items[candIdx].InputPath)
+					if st.Items[candIdx].Stage == "pending" {
+						st.Items[candIdx].Stage = "processing"
+						if st.Items[candIdx].StartedAt == "" {
+							st.Items[candIdx].StartedAt = utcNow()
+						}
+					}
+					break
+				}
+			}
+		}
+		recomputeTaskCounts(st)
+		st.UpdatedAt = utcNow()
+		_ = saveJSONAtomic(stPath, st)
+		stMu.Unlock()
+
+		if jobToPush != nil {
+			pushUploadJob(*jobToPush)
+			if jasnaRunning {
+				safeLogBoth(fmt.Sprintf("[jasna-studio] 视频导出完成 (%s)，已转入后台上传/归档，继续处理目录内其余视频...", filepath.Base(outFile)))
+			}
+		}
+	}
+
+	consumedLines := 0
+	pollDirExports := func(jasnaRunning bool) {
+		raw, rErr := os.ReadFile(dirExportsPath)
+		if rErr != nil || len(raw) == 0 {
+			return
+		}
+		txt := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		lastNL := strings.LastIndexByte(txt, '\n')
+		if lastNL < 0 {
+			return
+		}
+		complete := txt[:lastNL]
+		lines := strings.Split(complete, "\n")
+		for consumedLines < len(lines) {
+			line := lines[consumedLines]
+			consumedLines++
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			parts := strings.SplitN(line, "\t", 2)
+			if len(parts) != 2 {
+				continue
+			}
+			enqueueDirExport(parts[0], parts[1], jasnaRunning)
+		}
+	}
+
+	stopWatchCh := make(chan struct{})
+	var watchWg sync.WaitGroup
+	watchWg.Add(1)
+	go func() {
+		defer watchWg.Done()
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopWatchCh:
+				return
+			case <-ticker.C:
+				pollDirExports(true)
+			}
+		}
+	}()
+
+	_, rc, err := runJasnaWithInPlaceRetryWithMu(ctx, m, st, stPath, m.ID, m.InputDir, m.OutputDir, true, &stMu, lockedSetStage, safeLogBoth, logRaw)
+
+	close(stopWatchCh)
+	watchWg.Wait()
+	pollDirExports(false)
+
+	type fallbackSweepItem struct {
+		inPath  string
+		outPath string
+	}
+	var sweepItems []fallbackSweepItem
+	stMu.Lock()
+	for i := range st.Items {
+		stName := st.Items[i].Stage
+		if stName == "pending" || stName == "processing" || stName == "exporting" {
+			outP := expandHomeTilde(st.Items[i].OutputPath)
+			if outP != "" && fileExists(outP) {
+				if info, stErr := os.Stat(outP); stErr == nil && info.Size() > 0 {
+					sweepItems = append(sweepItems, fallbackSweepItem{inPath: st.Items[i].InputPath, outPath: outP})
+					continue
+				}
+			}
+			if err == nil && !cancelRequested.Load() && ctx.Err() == nil {
+				st.Items[i].Stage = "skipped"
+				st.Items[i].Detail = "未生成输出视频"
+				if st.Items[i].FinishedAt == "" {
+					st.Items[i].FinishedAt = utcNow()
+				}
+			}
+		}
+	}
+	recomputeTaskCounts(st)
+	st.UpdatedAt = utcNow()
+	_ = saveJSONAtomic(stPath, st)
+	stMu.Unlock()
+
+	for _, sw := range sweepItems {
+		enqueueDirExport(sw.inPath, sw.outPath, false)
+	}
+
+	closeUploadQueue()
+
+	hasRemainingUploads := false
+	firstUploadIdx := -1
+	var firstUploadName string
+	stMu.Lock()
+	for i := range st.Items {
+		if st.Items[i].Stage == "uploading" {
+			hasRemainingUploads = true
+			if firstUploadIdx < 0 {
+				firstUploadIdx = i
+				firstUploadName = filepath.Base(st.Items[i].OutputPath)
+			}
+		}
+	}
+	if hasRemainingUploads && !cancelRequested.Load() && ctx.Err() == nil && err == nil {
+		if firstUploadIdx >= 0 {
+			st.CurrentItemIndex = firstUploadIdx
+			st.CurrentItemName = firstUploadName
+		}
+		st.UpdatedAt = utcNow()
+		_ = saveJSONAtomic(stPath, st)
+		setStage("uploading", 0, "", st.RemotePath, m.OutputDir)
+	}
+	stMu.Unlock()
+
+	if hasRemainingUploads && !cancelRequested.Load() && ctx.Err() == nil {
+		safeLogBoth("[jasna-studio] 目录推理已全部完成，正在后台上传/归档剩余成品，已释放算力槽位供下一任务启动...")
+		if releaseComputeSlot != nil {
+			releaseComputeSlot(true)
+		}
+	} else if releaseComputeSlot != nil {
+		releaseComputeSlot(false)
+	}
+
+	uploadWg.Wait()
+
+	if cancelRequested.Load() || ctx.Err() != nil {
+		stMu.Lock()
+		now := utcNow()
+		for i := range st.Items {
+			if st.Items[i].Stage == "uploading" || st.Items[i].Stage == "processing" || st.Items[i].Stage == "exporting" {
+				st.Items[i].Stage = "cancelled"
+				st.Items[i].Error = "用户手动取消"
+				st.Items[i].FinishedAt = now
+			}
+		}
+		recomputeTaskCounts(st)
+		stMu.Unlock()
+		lockedSetStage("cancelled", 130, "用户手动取消", "", m.OutputDir)
 		return errors.New("用户手动取消")
 	}
 	if err != nil {
-		logBoth("[jasna-studio] 错误：" + err.Error())
-		setStage("failed", rc, err.Error(), "", m.OutputDir)
+		safeLogBoth("[jasna-studio] 错误：" + err.Error())
+		stMu.Lock()
+		remoteFinal := st.RemotePath
+		stMu.Unlock()
+		lockedSetStage("failed", rc, err.Error(), remoteFinal, m.OutputDir)
 		return err
 	}
 
-	finalizeDirItems(stPath)
-	reloadTaskUploadConfig(tdir, m, nil)
-	_ = loadJSON(stPath, st)
-	setStage("succeeded", 0, "", st.RemotePath, m.OutputDir)
-	logBoth("[jasna-studio] 目录批处理任务全部完成！输出目录: " + m.OutputDir)
+	stMu.Lock()
+	recomputeTaskCounts(st)
+	failedCnt := st.FailedItems
+	remoteFinal := st.RemotePath
+	st.UpdatedAt = utcNow()
+	_ = saveJSONAtomic(stPath, st)
+	stMu.Unlock()
+
+	if failedCnt > 0 {
+		errSummary := fmt.Sprintf("目录批处理推理已完成，但有 %d 项上传失败，可点击「重试上传」补传", failedCnt)
+		lockedSetStage("failed", 1, errSummary, remoteFinal, m.OutputDir)
+		safeLogBoth("[jasna-studio] " + errSummary)
+		return errors.New(errSummary)
+	}
+
+	lockedSetStage("succeeded", 0, "", remoteFinal, m.OutputDir)
+	safeLogBoth("[jasna-studio] 目录批处理任务全部完成！输出目录: " + m.OutputDir)
 	return nil
 }
 
@@ -3130,7 +3813,8 @@ func finalizeDirItems(stPath string) {
 }
 
 func cmdPostExportHook(args []string) error {
-	var taskID, markerPath, tsvPath, inFile, outFile string
+	var taskID, markerPath, tsvPath, dirExportsPath, inFile, outFile string
+	asyncUpload := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--task-id":
@@ -3148,6 +3832,13 @@ func cmdPostExportHook(args []string) error {
 				tsvPath = args[i+1]
 				i++
 			}
+		case "--dir-exports":
+			if i+1 < len(args) {
+				dirExportsPath = args[i+1]
+				i++
+			}
+		case "--async-upload":
+			asyncUpload = true
 		case "--input":
 			if i+1 < len(args) {
 				inFile = args[i+1]
@@ -3170,6 +3861,16 @@ func cmdPostExportHook(args []string) error {
 			_ = f.Close()
 		}
 	}
+	if asyncUpload && dirExportsPath == "" && taskID != "" {
+		dirExportsPath = filepath.Join(stateBase, taskID, "dir_exports.tsv")
+	}
+	if dirExportsPath != "" && inFile != "" && outFile != "" {
+		_ = os.MkdirAll(filepath.Dir(dirExportsPath), 0o700)
+		if f, err := os.OpenFile(dirExportsPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			_, _ = fmt.Fprintf(f, "%s\t%s\n", inFile, outFile)
+			_ = f.Close()
+		}
+	}
 	if markerPath != "" {
 		_ = os.MkdirAll(filepath.Dir(markerPath), 0o700)
 		_ = os.WriteFile(markerPath, []byte("ok\n"), 0o600)
@@ -3178,7 +3879,7 @@ func cmdPostExportHook(args []string) error {
 		fmt.Println("[jasna-batch] 视频导出完成: " + outFile)
 	}
 
-	if taskID == "" {
+	if asyncUpload || taskID == "" {
 		return nil
 	}
 

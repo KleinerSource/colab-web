@@ -1885,7 +1885,10 @@ func ComputeBatchProgress(t *TaskStatus, activeItemPct float64, activeItemDetail
 
 	completed := 0
 	failed := 0
-	activeIdx := -1
+	skipped := 0
+	firstComputeIdx := -1
+	firstDownloadIdx := -1
+	firstUploadIdx := -1
 	for i := range t.Items {
 		st := t.Items[i].Stage
 		switch st {
@@ -1894,31 +1897,59 @@ func ComputeBatchProgress(t *TaskStatus, activeItemPct float64, activeItemDetail
 			t.Items[i].Progress = 100
 		case "failed", "cancelled":
 			failed++
-		case "scanning", "encoding", "denoising", "processing", "upscaling", "exporting", "uploading":
-			if activeIdx < 0 {
-				activeIdx = i
+		case "skipped":
+			skipped++
+			t.Items[i].Progress = 100
+		case "downloading":
+			if firstDownloadIdx < 0 {
+				firstDownloadIdx = i
+			}
+		case "uploading":
+			if firstUploadIdx < 0 {
+				firstUploadIdx = i
+			}
+		case "scanning", "encoding", "denoising", "processing", "upscaling", "exporting":
+			if firstComputeIdx < 0 {
+				firstComputeIdx = i
 			}
 		}
 	}
 	t.CompletedItems = completed
 	t.FailedItems = failed
 
-	if activeIdx < 0 && t.CurrentItemIndex >= 0 && t.CurrentItemIndex < len(t.Items) {
-		st := t.Items[t.CurrentItemIndex].Stage
-		if st == "pending" || isProcessingFamilyStage(st) || st == "uploading" {
+	activeIdx := -1
+	if t.Stage == "uploading" {
+		if t.CurrentItemIndex >= 0 && t.CurrentItemIndex < len(t.Items) && t.Items[t.CurrentItemIndex].Stage == "uploading" {
 			activeIdx = t.CurrentItemIndex
+		} else if firstUploadIdx >= 0 {
+			activeIdx = firstUploadIdx
 		}
-	}
-	if activeIdx < 0 && (isProcessingFamilyStage(t.Stage) || t.Stage == "uploading") {
-		for i := range t.Items {
-			if t.Items[i].Stage == "pending" {
-				activeIdx = i
-				break
+	} else {
+		if t.CurrentItemIndex >= 0 && t.CurrentItemIndex < len(t.Items) {
+			curSt := t.Items[t.CurrentItemIndex].Stage
+			if curSt == "pending" || curSt == "downloading" || isProcessingFamilyStage(curSt) {
+				activeIdx = t.CurrentItemIndex
+			}
+		}
+		if activeIdx < 0 {
+			if firstComputeIdx >= 0 {
+				activeIdx = firstComputeIdx
+			} else if firstDownloadIdx >= 0 {
+				activeIdx = firstDownloadIdx
+			} else if isProcessingFamilyStage(t.Stage) || t.Stage == "downloading" {
+				for i := range t.Items {
+					if t.Items[i].Stage == "pending" {
+						activeIdx = i
+						break
+					}
+				}
+			}
+			if activeIdx < 0 && firstUploadIdx >= 0 {
+				activeIdx = firstUploadIdx
 			}
 		}
 	}
 
-	var curItemContribution float64
 	itemPct := clampPct(activeItemPct)
 	itemStageLabel := ""
 	if activeIdx >= 0 && activeIdx < len(t.Items) {
@@ -1928,13 +1959,19 @@ func ComputeBatchProgress(t *TaskStatus, activeItemPct float64, activeItemDetail
 				it.Stage = "uploading"
 			}
 		} else if isProcessingFamilyStage(t.Stage) {
-			if it.Stage == "pending" || isProcessingFamilyStage(it.Stage) {
+			if it.Stage == "pending" || it.Stage == "downloading" || isProcessingFamilyStage(it.Stage) {
 				it.Stage = t.Stage
+			}
+		} else if t.Stage == "downloading" {
+			if it.Stage == "pending" || it.Stage == "downloading" {
+				it.Stage = "downloading"
 			}
 		}
 		itemStageLabel = it.Stage
 		var mapped float64
-		if isLTXModel(t.Model) {
+		if it.Stage == "downloading" {
+			mapped = clampProcessingPct(itemPct * 0.05)
+		} else if isLTXModel(t.Model) {
 			switch it.Stage {
 			case "scanning":
 				mapped = clampProcessingPct(itemPct * 0.08)
@@ -1979,18 +2016,37 @@ func ComputeBatchProgress(t *TaskStatus, activeItemPct float64, activeItemDetail
 				it.Detail = activeItemDetail
 			}
 		}
-		curItemContribution = it.Progress
 		if t.CurrentItemName == "" {
 			_, stem := DeriveVideoNames("remote", "", it.InputPath)
 			t.CurrentItemName = stem
 		}
 	}
 
-	doneCount := completed + failed
+	doneCount := completed + failed + skipped
 	if doneCount > total {
 		doneCount = total
 	}
-	overall := (float64(doneCount)*100.0 + curItemContribution) / float64(total)
+	var itemSum float64
+	for i := range t.Items {
+		st := t.Items[i].Stage
+		switch st {
+		case "succeeded", "failed", "cancelled", "skipped":
+			itemSum += 100.0
+		case "uploading":
+			if i == activeIdx {
+				itemSum += t.Items[i].Progress
+			} else {
+				p := t.Items[i].Progress
+				if p < 90 {
+					p = 90
+				}
+				itemSum += p
+			}
+		default:
+			itemSum += t.Items[i].Progress
+		}
+	}
+	overall := itemSum / float64(total)
 	if isTaskActive(t.Stage) && overall > 99 {
 		overall = 99
 	}

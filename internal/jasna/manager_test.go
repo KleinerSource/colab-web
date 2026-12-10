@@ -4323,3 +4323,32 @@ func TestHasRunningJasnaTaskForNode(t *testing.T) {
 		t.Fatalf("expected overviewCache active count 2 on g4-ov, got running=%v count=%d", running, count)
 	}
 }
+
+func TestComputeBatchProgressPipelinedUploadingAndProcessing(t *testing.T) {
+	task := TaskStatus{
+		ID:               "jasna_pipe_prog",
+		Mode:             "run",
+		Model:            "ltx-undistilled",
+		InputSource:      "batch",
+		AutoUpload:       true,
+		Stage:            "denoising",
+		TotalItems:       2,
+		CurrentItemIndex: 1,
+		CurrentItemName:  "clip2.mp4",
+		Items: []TaskItemStatus{
+			{Index: 0, InputPath: "/in/clip1.mp4", Stage: "uploading", Progress: 90, Detail: "正在上传/归档输出..."},
+			{Index: 1, InputPath: "/in/clip2.mp4", Stage: "processing", Progress: 18},
+		},
+	}
+
+	ComputeBatchProgress(&task, 50, "2500/5000")
+	if task.Items[0].Stage != "uploading" || task.Items[0].Progress != 90 {
+		t.Fatalf("expected item 0 to stay uploading at 90%%, got %+v", task.Items[0])
+	}
+	if task.Items[1].Stage != "denoising" || task.Items[1].Progress != 48 {
+		t.Fatalf("expected item 1 updated to denoising 48%%, got %+v", task.Items[1])
+	}
+	if task.Progress != 69 {
+		t.Fatalf("expected pipelined batch progress 69%% ((90+48)/2), got %.2f", task.Progress)
+	}
+}

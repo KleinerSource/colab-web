@@ -700,6 +700,8 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		activeWorkerTrial := 0
 		activeRemoteIDs := make(map[string]struct{}, len(ov.Tasks))
 		activePoolIDs := make(map[string]struct{}, len(ov.Tasks))
+		uploadOnlyRemoteIDs := make(map[string]struct{})
+		uploadOnlyPoolIDs := make(map[string]struct{})
 		remoteGPUByID := make(map[string]string, len(ov.Tasks))
 		remoteGPUByPoolID := make(map[string]string, len(ov.Tasks))
 		busyGPUCounts := make(map[string]int, len(gpus))
@@ -716,6 +718,10 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			if !isRemoteTaskOccupyingComputeSlot(rt) {
 				if isTaskUploadOnly(rt) {
 					uploadOnlyWorkerCount++
+					uploadOnlyRemoteIDs[rt.ID] = struct{}{}
+					if rt.PoolTaskID != "" {
+						uploadOnlyPoolIDs[rt.PoolTaskID] = struct{}{}
+					}
 				}
 				continue
 			}
@@ -744,7 +750,9 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			_, seenPool := activePoolIDs[mt.ID]
 			reflected := (mt.RemoteTaskID != "" && seenRemote) || seenPool
 			if reflected {
-				if len(gpus) > 1 && !isManagedTaskUploadOnly(mt) {
+				_, isRemoteUploadOnly := uploadOnlyRemoteIDs[mt.RemoteTaskID]
+				_, isPoolUploadOnly := uploadOnlyPoolIDs[mt.ID]
+				if len(gpus) > 1 && !isManagedTaskUploadOnly(mt) && !isRemoteUploadOnly && !isPoolUploadOnly {
 					remGPU := remoteGPUByID[mt.RemoteTaskID]
 					if remGPU == "" {
 						remGPU = remoteGPUByPoolID[mt.ID]
@@ -2869,6 +2877,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			prevMode := t.Spec.Mode
 			prevStage := t.Stage
 			prevLastStage := t.LastStage
+			prevWasUploadOnly := isManagedTaskUploadOnly(*t)
 			prevUploadMode := t.EffectiveUploadMode
 			prevUploadDest := t.EffectiveUploadDest
 			prevUploadSuffix := t.EffectiveUploadSuffix
@@ -3043,9 +3052,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			if t.Stage != prevStage || math.Abs(t.Progress-prevProgress) >= 0.1 || math.Abs(t.StageProgress-prevStageProgress) >= 0.1 || t.ProgressText != prevText ||
 				t.EffectiveUploadMode != prevUploadMode || t.EffectiveUploadDest != prevUploadDest ||
 				!equalStringPtr(t.EffectiveUploadSuffix, prevUploadSuffix) {
-				prevWasUploadOnly := strings.EqualFold(prevStage, "uploading") ||
-					(strings.EqualFold(prevStage, "retrying") && strings.EqualFold(prevLastStage, "uploading"))
-				if t.State == StateRunning && prevStage != "" && t.Stage != prevStage && !prevWasUploadOnly && isManagedTaskUploadOnly(*t) {
+				if t.State == StateRunning && !prevWasUploadOnly && isManagedTaskUploadOnly(*t) {
 					stateChanged = true
 					freedSlot = true
 				} else if t.EffectiveUploadMode != prevUploadMode || t.EffectiveUploadDest != prevUploadDest ||
@@ -3117,6 +3124,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	}
 	var sigParts []string
 	var activeExtCount int
+	var activeExtComputeCount int
 	for _, rt := range ov.Tasks {
 		if rt.LocalOnly {
 			continue
@@ -3153,15 +3161,18 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 		if isRemoteTaskActive(rt) {
 			activeExtCount++
 		}
+		if isRemoteTaskOccupyingComputeSlot(rt) {
+			activeExtComputeCount++
+		}
 		pctBucket := int(rt.Progress * 10)
 		sigParts = append(sigParts, fmt.Sprintf("%s:%s:%d:%s:%v", rt.ID, rt.Stage, pctBucket, rt.ProgressText, rt.NeedsConfirm))
 	}
-	if ov.Env.ActiveSlots > activeExtCount {
+	if ov.Env.ActiveSlots > activeExtComputeCount {
 		// Include raw external slot signature if unaccounted slots exist.
 		sigParts = append(sigParts, fmt.Sprintf("slots:%d", ov.Env.ActiveSlots))
 	}
 	sort.Strings(sigParts)
-	newExtSig := fmt.Sprintf("act=%d|%s", activeExtCount, strings.Join(sigParts, "|"))
+	newExtSig := fmt.Sprintf("act=%d|%s", activeExtComputeCount, strings.Join(sigParts, "|"))
 
 	s.mu.Lock()
 	prevExtSig, hadPrevExt := s.lastExternalSig[nodeKey]
@@ -3171,9 +3182,9 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	s.mu.Unlock()
 	if hadPrevExt && newExtSig != prevExtSig {
 		prevAct := parseExtActivePrefix(prevExtSig)
-		if prevAct != activeExtCount {
+		if prevAct != activeExtComputeCount {
 			stateChanged = true
-			if prevAct > activeExtCount {
+			if prevAct > activeExtComputeCount {
 				freedSlot = true
 			}
 		} else if stripExtProgressSig(prevExtSig) != stripExtProgressSig(newExtSig) {

@@ -566,15 +566,15 @@ export function formatInputSourceLabel(source?: string): string {
     case 'url':
       return 'URL 直链';
     case 'rclone':
-      return 'rclone 远端';
+      return 'rclone 路径';
     case 'shared_path':
-      return '共享存储路径';
+      return '共享路径';
     case 'remote':
-      return '节点本地文件';
+      return '节点单视频';
     case 'batch':
-      return '多文件顺序队列';
+      return '节点多视频';
     case 'dir':
-      return '目录批处理';
+      return '节点目录';
     default:
       return source || '-';
   }

@@ -811,10 +811,10 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
                       }
                       className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px]"
                     >
-                      <option value="">选择在线节点进行激活绑定...</option>
+                      <option value="">选择在线节点进行激活...</option>
                       {candidateBindNodes.map((n) => (
                         <option key={n.node_key} value={n.node_key}>
-                          {n.name} ({n.activated ? '追加绑定多卡Key' : '未激活'})
+                          {n.name} ({n.activated ? '追加 Key' : '未激活'})
                         </option>
                       ))}
                     </select>

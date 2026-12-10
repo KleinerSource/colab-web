@@ -360,10 +360,10 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
       title={
         title ||
         (mode === 'dir'
-          ? '选择 VM 视频目录（批处理）'
+          ? '选择节点目录'
           : mode === 'multi-file'
-          ? '多选 VM 本地视频（顺序队列）'
-          : '选择 VM 本地视频文件')
+          ? '多选节点视频'
+          : '选择节点视频')
       }
       subtitle={
         <span>
@@ -429,9 +429,9 @@ export const RemoteVideoPickerModal: React.FC<RemoteVideoPickerModalProps> = ({
             >
               {confirmLabel ||
                 (mode === 'dir'
-                  ? '选择当前目录'
+                  ? '选定当前目录'
                   : mode === 'multi-file'
-                  ? `确认加入 (${selectedPaths.length})`
+                  ? `确认添加 (${selectedPaths.length})`
                   : '确认选择')}
             </button>
           </div>

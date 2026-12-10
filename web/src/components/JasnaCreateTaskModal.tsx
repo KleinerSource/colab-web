@@ -1605,7 +1605,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
         bodyClassName="p-0"
         title={
           <div className="flex flex-wrap items-center gap-2">
-            <span>{isEditing ? `编辑任务 (${editTask?.id})` : isLockedToNode ? '新建视频任务' : '发布多节点视频任务'}</span>
+            <span>{isEditing ? `编辑任务 (${editTask?.id})` : isLockedToNode ? '新建视频任务' : '发布多节点任务'}</span>
             {isLockedToNode ? (
               (effectiveTargetNodeObj?.name || effectiveCandidateObj?.name || session) && (
                 <span className="text-[11px] px-2 py-0.5 rounded-full font-mono font-semibold border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
@@ -1650,7 +1650,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                 mode === 'trial' ? 'bg-amber-500 text-slate-950' : 'text-slate-600 dark:text-slate-400'
               }`}
             >
-              试用测速 (trial)
+              试用测速
             </button>
           </div>
         }
@@ -2021,7 +2021,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                         { key: 'rclone', label: 'rclone 路径', icon: Server, pinnedOnly: false },
                         { key: 'shared_path', label: '共享路径', icon: HardDrive, pinnedOnly: false },
                         { key: 'remote', label: '节点单视频', icon: FolderOpen, pinnedOnly: true },
-                        { key: 'batch', label: `节点队列${batchPaths.length > 0 ? ` (${batchPaths.length})` : ''}`, icon: ListOrdered, pinnedOnly: true },
+                        { key: 'batch', label: `节点多视频${batchPaths.length > 0 ? ` (${batchPaths.length})` : ''}`, icon: ListOrdered, pinnedOnly: true },
                         { key: 'dir', label: '节点目录', icon: Cpu, pinnedOnly: true },
                       ] as const
                     )
@@ -2144,7 +2144,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                 {inputSource === 'batch' && (
                   <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] text-slate-400">已选节点视频列表 ({batchPaths.length})</span>
+                      <span className="text-[11px] text-slate-400">已添加 {batchPaths.length} / 50 个视频</span>
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
@@ -2204,7 +2204,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                             handleAddManualBatchPath();
                           }
                         }}
-                        placeholder="手动输入节点视频路径"
+                        placeholder="输入节点视频路径"
                         className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono"
                       />
                       <button
@@ -2212,7 +2212,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                         onClick={handleAddManualBatchPath}
                         className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs cursor-pointer"
                       >
-                        追加
+                        添加
                       </button>
                     </div>
                   </div>
@@ -2265,7 +2265,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                               : 'text-slate-400'
                           }`}
                         >
-                          {isLockedToNode ? '拆分为独立任务' : '拆分为独立任务（多节点并行）'}
+                          拆分为独立任务
                         </button>
                         <button
                           type="button"
@@ -2278,7 +2278,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                               : 'text-slate-400'
                           }`}
                         >
-                          {isLockedToNode ? '合并为批处理任务' : '合并为单节点批处理'}
+                          合并为单节点批处理
                         </button>
                       </div>
                     </div>

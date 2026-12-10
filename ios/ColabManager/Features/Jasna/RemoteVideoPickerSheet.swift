@@ -226,9 +226,9 @@ struct RemoteVideoPickerSheet: View {
 
     private var navigationTitleText: String {
         switch mode {
-        case .singleFile: return "选择 VM 视频"
-        case .multiFile: return "多选 VM 视频 (\(selectedPaths.count))"
-        case .directory: return "选择 VM 目录"
+        case .singleFile: return "选择节点视频"
+        case .multiFile: return "多选节点视频 (\(selectedPaths.count))"
+        case .directory: return "选择节点目录"
         }
     }
 
@@ -533,14 +533,14 @@ struct RemoteVideoPickerSheet: View {
                     ToolbarItem(placement: .confirmationAction) {
                         switch mode {
                         case .multiFile:
-                            Button("加入队列 (\(selectedPaths.count))") {
+                            Button("确认添加 (\(selectedPaths.count))") {
                                 dirHistory = RemoteQuickDirStore.recordHistory(session: session, path: currentPath, excludePaths: excludedHistoryPaths)
                                 onSelectMultiple?(selectedPaths)
                                 dismiss()
                             }
                             .disabled(selectedPaths.isEmpty)
                         case .directory:
-                            Button("选当前目录") {
+                            Button("选定当前目录") {
                                 dirHistory = RemoteQuickDirStore.recordHistory(session: session, path: currentPath, excludePaths: excludedHistoryPaths)
                                 onSelect(currentPath)
                                 dismiss()

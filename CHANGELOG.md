@@ -17,6 +17,9 @@
 
 ### 功能与体验优化
 
+- **统一 Web 与 iOS 任务创建及输入来源命名与操作文案（[`jasna.ts`](web/src/constants/jasna.ts)、[`JasnaCreateTaskModal.tsx`](web/src/components/JasnaCreateTaskModal.tsx)、[`RemoteVideoPickerModal.tsx`](web/src/components/RemoteVideoPickerModal.tsx)、[`JasnaKeyManagerModal.tsx`](web/src/components/JasnaKeyManagerModal.tsx)、[`JasnaModels.swift`](ios/ColabManager/Core/Models/JasnaModels.swift)、[`JasnaTaskPoolModels.swift`](ios/ColabManager/Core/Models/JasnaTaskPoolModels.swift)、[`JasnaPublishTaskSheet.swift`](ios/ColabManager/Features/Jasna/JasnaPublishTaskSheet.swift)、[`RemoteVideoPickerSheet.swift`](ios/ColabManager/Features/Jasna/RemoteVideoPickerSheet.swift)）**：
+  - 统一 Web 与 iOS 端 6 种输入来源标签、选择器标题与任务来源徽章命名（`URL 直链` / `rclone 路径` / `共享路径` / `节点单视频` / `节点多视频` / `节点目录`）；
+  - 对齐手动添加按钮为 `添加`、视频选择按钮为 `选择视频` / `多选视频` / `选择目录`、选择器标题为 `选择节点视频` / `多选节点视频` / `选择节点目录`、多视频处理方式为 `拆分为独立任务` / `合并为单节点批处理`、执行模式为 `正式修复` / `试用测速`，以及 Web Key 激活下拉的 `追加 Key` 文案。
 - **调整服务端本地持久化存储目录至项目 `data/` 目录（[`config.go`](internal/config/config.go)、[`main.go`](cmd/jasna-studio/main.go)、[`handlers_settings.go`](internal/server/handlers_settings.go)、[`.gitignore`](.gitignore)）**：
   - 将服务端默认存储目录从 `~/.config/colab-web` 统一切换为当前项目/可执行文件同级 `data/` 目录（支持通过 `-data-dir` 启动参数或 `JASNA_STUDIO_DATA_DIR` 环境变量自定义，同时在 `/api/settings` 中返回 `data_dir`），所有持久化配置、Key 池、任务池/历史日志、事件日志、运行时告警及托管账号凭据与 SSH 密钥均存放于 `data/` 下，并将 `/data/` 加入 `.gitignore`；
   - 不对旧 `~/.config/colab-web` 目录执行自动迁移或读取；当检测到用户手动迁入 `data/config.json` 中残留 `.config/colab-web/...` 历史绝对路径时自动在内存重定位至当前 `data/` 目录，避免仍误读写旧目录。

@@ -24,8 +24,8 @@ enum SplitMode: String, Codable, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .split: return "拆分为独立任务并行"
-        case .singleBatch: return "合并为单节点队列"
+        case .split: return "拆分为独立任务"
+        case .singleBatch: return "合并为单节点批处理"
         }
     }
 }

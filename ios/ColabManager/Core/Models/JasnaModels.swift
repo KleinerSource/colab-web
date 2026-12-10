@@ -1733,11 +1733,11 @@ enum JasnaHelpers {
     static func inputSourceLabel(_ source: String) -> String {
         switch source {
         case "url": return "URL 直链"
-        case "rclone": return "rclone 远端"
-        case "shared_path": return "共享存储路径"
-        case "remote": return "节点本地文件"
-        case "batch": return "多文件队列"
-        case "dir": return "目录批处理"
+        case "rclone": return "rclone 路径"
+        case "shared_path": return "共享路径"
+        case "remote": return "节点单视频"
+        case "batch": return "节点多视频"
+        case "dir": return "节点目录"
         default: return source
         }
     }

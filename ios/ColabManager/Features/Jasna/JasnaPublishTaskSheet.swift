@@ -249,17 +249,17 @@ struct JasnaPublishTaskSheet: View {
         if dispatchMode == .pinned {
             base = [
                 ("url", "URL 直链"),
-                ("rclone", "rclone 远端"),
-                ("shared_path", "共享存储"),
-                ("remote", "节点单文件"),
-                ("batch", "节点多文件"),
+                ("rclone", "rclone 路径"),
+                ("shared_path", "共享路径"),
+                ("remote", "节点单视频"),
+                ("batch", "节点多视频"),
                 ("dir", "节点目录"),
             ]
         } else {
             base = [
                 ("url", "URL 直链"),
-                ("rclone", "rclone 远端"),
-                ("shared_path", "共享存储"),
+                ("rclone", "rclone 路径"),
+                ("shared_path", "共享路径"),
             ]
         }
         if mode == "trial" {
@@ -391,7 +391,7 @@ struct JasnaPublishTaskSheet: View {
                 uploadAndCleanupSection
                 advancedParamsSection
             }
-            .navigationTitle(isEditing ? "编辑调度策略与参数" : (isLockedToNode ? "新建视频任务" : "发布多节点任务"))
+            .navigationTitle(isEditing ? "编辑任务" : (isLockedToNode ? "新建视频任务" : "发布多节点任务"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -569,7 +569,7 @@ struct JasnaPublishTaskSheet: View {
                     .font(.caption)
                     .foregroundColor(.orange)
             } else if dispatchMode != .pinned {
-                Text("自动分配 / 自选节点池仅支持 URL 直链、rclone 远端或共享存储路径；输入与导出目录均由执行节点自身配置控制。")
+                Text("自动分配 / 自选节点池仅支持 URL 直链、rclone 路径或共享路径；输入与导出目录均由执行节点自身配置控制。")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -735,14 +735,14 @@ struct JasnaPublishTaskSheet: View {
                 }
             } else if inputSource == "remote" {
                 HStack(spacing: 8) {
-                    TextField("输入或浏览节点文件路径", text: $remoteFilePath)
+                    TextField("输入节点视频路径", text: $remoteFilePath)
                         .font(.caption.monospaced())
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Button {
                         showVideoPicker = true
                     } label: {
-                        Label("浏览", systemImage: "folder")
+                        Label("选择视频", systemImage: "folder")
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
@@ -758,7 +758,7 @@ struct JasnaPublishTaskSheet: View {
             } else if inputSource == "batch" {
                 let trimmedManual = manualBatchPath.trimmingCharacters(in: .whitespacesAndNewlines)
                 HStack(spacing: 8) {
-                    TextField("输入节点文件路径后添加", text: $manualBatchPath)
+                    TextField("输入节点视频路径", text: $manualBatchPath)
                         .font(.caption.monospaced())
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -786,7 +786,7 @@ struct JasnaPublishTaskSheet: View {
                     showMultiVideoPicker = true
                 } label: {
                     HStack(spacing: 8) {
-                        Label("从节点浏览并多选视频", systemImage: "folder.badge.plus")
+                        Label("多选视频", systemImage: "folder.badge.plus")
                             .font(.subheadline.weight(.medium))
                             .foregroundColor(targetNode.isEmpty ? .secondary : .accentColor)
                         Spacer()
@@ -808,7 +808,7 @@ struct JasnaPublishTaskSheet: View {
 
                 if !batchPaths.isEmpty {
                     HStack {
-                        Text("已添加 \(batchPaths.count) / \(maxBatchItems) 个文件（按顺序执行）")
+                        Text("已添加 \(batchPaths.count) / \(maxBatchItems) 个视频")
                             .font(.caption2)
                             .foregroundColor(.secondary)
                         Spacer()
@@ -903,7 +903,7 @@ struct JasnaPublishTaskSheet: View {
                     Button {
                         showInputDirPicker = true
                     } label: {
-                        Label("浏览", systemImage: "folder")
+                        Label("选择目录", systemImage: "folder")
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
@@ -923,7 +923,7 @@ struct JasnaPublishTaskSheet: View {
                     Picker("多影片处理方式", selection: .constant(SplitMode.split)) {
                         Text(SplitMode.split.label).tag(SplitMode.split)
                     }
-                    Text("trial 试用测速模式下自动拆分为独立任务并行分发，不支持合并为单节点批处理。")
+                    Text("试用测速模式下自动拆分为独立任务，不支持合并为单节点批处理。")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 } else {
@@ -943,8 +943,8 @@ struct JasnaPublishTaskSheet: View {
     private var inferenceParamsSection: some View {
         Section("模型与运行模式") {
             Picker("执行模式", selection: $mode) {
-                Text("正式修复 (run)").tag("run")
-                Text("试用测速 (trial)").tag("trial")
+                Text("正式修复").tag("run")
+                Text("试用测速").tag("trial")
             }
             .pickerStyle(.segmented)
 
@@ -959,7 +959,7 @@ struct JasnaPublishTaskSheet: View {
                     .foregroundColor(.secondary)
             }
             if mode == "trial" {
-                Text("试用测速 (trial) 仅支持 LTX 系列模型；多视频将自动拆分为独立任务分发。")
+                Text("试用测速仅支持 LTX 系列模型；多视频将自动拆分为独立任务分发。")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }

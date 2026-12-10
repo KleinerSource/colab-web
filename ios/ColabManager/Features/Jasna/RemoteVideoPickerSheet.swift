@@ -235,42 +235,48 @@ struct RemoteVideoPickerSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Text(currentPath)
-                        .font(.caption.monospaced())
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if currentPath != "/" {
-                        Button {
-                            triggerNavHaptic()
-                            loadDirectory(parentPath(of: currentPath), direction: .backward)
-                        } label: {
-                            Label("上一级", systemImage: "arrow.up")
-                                .font(.caption)
-                                .lineLimit(1)
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        Text(currentPath)
+                            .font(.caption.monospaced())
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if loading {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .transition(.opacity)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-                    if mode == .multiFile && !videoEntries.isEmpty {
-                        Button("全选本目录") {
-                            selectAllInDirectory()
+                        if currentPath != "/" {
+                            Button {
+                                triggerNavHaptic()
+                                loadDirectory(parentPath(of: currentPath), direction: .backward)
+                            } label: {
+                                Label("上一级", systemImage: "arrow.up")
+                                    .font(.caption)
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .fixedSize(horizontal: true, vertical: false)
                         }
-                        .font(.caption)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        if mode == .multiFile && !videoEntries.isEmpty {
+                            Button("全选本目录") {
+                                selectAllInDirectory()
+                            }
+                            .font(.caption)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-                .background(Color(.secondarySystemGroupedBackground))
+                    .padding(.horizontal)
+                    .padding(.vertical, 8)
+                    .background(Color(.secondarySystemGroupedBackground))
 
-                VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 6) {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             Text("快捷")
@@ -387,15 +393,17 @@ struct RemoteVideoPickerSheet: View {
                             }
                         }
                     }
-                }
-                .padding(.horizontal)
-                .padding(.vertical, 6)
-                .background(Color(.secondarySystemGroupedBackground).opacity(0.7))
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+                    .background(Color(.secondarySystemGroupedBackground).opacity(0.7))
 
-                if loading {
-                    FileLoadingProgressStrip()
-                        .transition(.opacity)
+                    if loading {
+                        FileLoadingProgressStrip()
+                            .transition(.opacity)
+                    }
                 }
+                .animation(.easeInOut(duration: 0.16), value: loading)
 
                 if !isTransitionLoading, let errorMsg {
                     RefreshableEmptyScrollView(onRefresh: { await loadDirectoryAsync(currentPath, direction: .neutral) }) {
@@ -442,7 +450,7 @@ struct RemoteVideoPickerSheet: View {
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             .contentShape(Rectangle())
                                         }
-                                        .buttonStyle(FileFlatRowButtonStyle())
+                                        .buttonStyle(.plain)
                                         .contentShape(Rectangle())
 
                                         if mode == .directory {
@@ -486,7 +494,7 @@ struct RemoteVideoPickerSheet: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(FileFlatRowButtonStyle())
+                                    .buttonStyle(.plain)
                                     .contentShape(Rectangle())
                                     .disabled(mode == .directory)
                                     .offset(x: contentSlideOffset)
@@ -515,7 +523,6 @@ struct RemoteVideoPickerSheet: View {
                     }
                 }
             }
-            .animation(.easeInOut(duration: 0.16), value: loading)
             .navigationTitle(navigationTitleText)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

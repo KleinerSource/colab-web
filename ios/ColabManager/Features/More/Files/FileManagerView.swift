@@ -2077,19 +2077,25 @@ private struct RemoteDirectoryPickerSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Image(systemName: isMove ? "folder.badge.gearshape" : "plus.rectangle.on.folder")
-                            .foregroundStyle(Color.accentColor)
-                        Text(isMove ? "将移动 \(sourcePaths.count) 项到：" : "将复制 \(sourcePaths.count) 项到：")
-                            .font(.subheadline.weight(.medium))
-                        Spacer(minLength: 4)
-                        Text(resolvedDest)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
+                VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: isMove ? "folder.badge.gearshape" : "plus.rectangle.on.folder")
+                                .foregroundStyle(Color.accentColor)
+                            Text(isMove ? "将移动 \(sourcePaths.count) 项到：" : "将复制 \(sourcePaths.count) 项到：")
+                                .font(.subheadline.weight(.medium))
+                            Spacer(minLength: 4)
+                            if loading {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .transition(.opacity)
+                            }
+                            Text(resolvedDest)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
 
                     HStack(spacing: 8) {
                         TextField("输入目标目录路径", text: $pathInput)
@@ -2186,16 +2192,18 @@ private struct RemoteDirectoryPickerSheet: View {
                             }
                         }
                     }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(Color(UIColor.systemGroupedBackground))
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(Color(UIColor.systemGroupedBackground))
 
-                Divider()
-                if loading {
-                    FileLoadingProgressStrip()
-                        .transition(.opacity)
+                    Divider()
+                    if loading {
+                        FileLoadingProgressStrip()
+                            .transition(.opacity)
+                    }
                 }
+                .animation(.easeInOut(duration: 0.16), value: loading)
 
                 List {
                     if isTransitionLoading || (loading && dirs.isEmpty) {
@@ -2276,7 +2284,7 @@ private struct RemoteDirectoryPickerSheet: View {
                                 }
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(FileFlatRowButtonStyle())
+                            .buttonStyle(.plain)
                             .disabled(blocked)
                             .offset(x: contentSlideOffset)
                             .opacity(contentOpacity)
@@ -2284,7 +2292,6 @@ private struct RemoteDirectoryPickerSheet: View {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .animation(.easeInOut(duration: 0.16), value: loading)
 
                 Divider()
 

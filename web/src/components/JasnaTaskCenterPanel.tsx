@@ -980,7 +980,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           >
             {draggedTask
               ? '将任务卡片拖放到高亮的「已就绪」节点上松手，即可将任务指定给该节点'
-              : '支持将下方队列卡片直接拖到就绪节点分配目标节点；未部署 / 未激活 / 暂停节点不可调度'}
+              : '查看算力节点状态'}
           </span>
         </div>
         {nodes.length === 0 ? (
@@ -1643,8 +1643,8 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
           {displayedQueuedTasks.length > 0 && (
             <span className="text-[11px] text-slate-500">
               {displayedQueuedTasks.length > 1
-                ? '按住拉手或卡片拖拽调整顺序，或直接拖到上方就绪节点分配（Esc 取消）'
-                : '按住拉手或卡片直接拖到上方就绪节点即可分配（Esc 取消）'}
+                ? '拖拽卡片调整顺序，或直接拖到上方就绪节点分配（Esc 取消）'
+                : '拖拽卡片直接到上方就绪节点即可分配（Esc 取消）'}
             </span>
           )}
         </div>

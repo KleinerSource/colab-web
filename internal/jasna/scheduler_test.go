@@ -2262,26 +2262,31 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 	}
 	setNodeIdle()
 
-	// Part 1: Verify 15-minute cooldown timing starts at abnormal stop/last heartbeat (stopTime + 15m), NOT jasnaStartedAt
+	// Part 1: Verify 15-minute cooldown timing starts at Jasna video task start time (jasnaStartedAt + 15m)
 	now := time.Now().UTC()
 	for _, stage := range []string{"scanning", "encoding", "denoising", "exporting"} {
-		// Task ran 4m and stopped now -> requires cooldown until stopTime + 15m
+		// Task ran 4m -> requires remaining cooldown until jasnaStartedAt + 15m (~11m left)
 		start4m := now.Add(-4 * time.Minute).Format(time.RFC3339)
 		ra, elapsed, needsCD := computeJasnaLicenseRetryAfter(stage, start4m, "", now.Format(time.RFC3339), now)
-		if !needsCD || elapsed < 3*time.Minute || ra.Sub(now) < 14*time.Minute {
-			t.Fatalf("stage %s (stopped now after 4m): expected ~15m cooldown from stop, got needs=%v elapsed=%v ra=%v", stage, needsCD, elapsed, ra)
+		if !needsCD || elapsed < 3*time.Minute || ra.Sub(now) < 10*time.Minute || ra.Sub(now) > 12*time.Minute {
+			t.Fatalf("stage %s (started 4m ago): expected ~11m remaining cooldown from jasnaStartedAt, got needs=%v elapsed=%v ra=%v", stage, needsCD, elapsed, ra)
 		}
-		// Task ran 20m (>= 15m) and stopped now -> STILL requires 15m cooldown from stopTime!
+		// Task ran 20m (>= 15m) -> already past 15m window -> NO cooldown!
 		start20m := now.Add(-20 * time.Minute).Format(time.RFC3339)
 		ra20, elapsed20, needsCD20 := computeJasnaLicenseRetryAfter(stage, start20m, "", now.Format(time.RFC3339), now)
-		if !needsCD20 || elapsed20 < 19*time.Minute || ra20.Sub(now) < 14*time.Minute {
-			t.Fatalf("stage %s (stopped now after 20m): expected ~15m cooldown from stopTime, got needs=%v elapsed=%v ra=%v", stage, needsCD20, elapsed20, ra20)
+		if needsCD20 || elapsed20 < 19*time.Minute || !ra20.IsZero() {
+			t.Fatalf("stage %s (started 20m ago): expected immediate retry without cooldown, got needs=%v elapsed=%v ra=%v", stage, needsCD20, elapsed20, ra20)
 		}
-		// Task stopped 16m ago -> 15m lease already expired -> immediate retry without cooldown
+		// Started 20m ago with FinishedAt 16m ago -> still no cooldown
 		stopped16m := now.Add(-16 * time.Minute).Format(time.RFC3339)
-		_, _, needsCDExpired := computeJasnaLicenseRetryAfter(stage, start20m, "", stopped16m, now)
-		if needsCDExpired {
-			t.Fatalf("stage %s (stopped 16m ago): expected expired lease without cooldown, got needs=true", stage)
+		if _, _, needsCDExpired := computeJasnaLicenseRetryAfter(stage, start20m, "", stopped16m, now); needsCDExpired {
+			t.Fatalf("stage %s (started 20m ago, stopped 16m ago): expected no cooldown, got needs=true", stage)
+		}
+		// Long download (StartedAt 20m ago) but Jasna only started 2m ago -> anchored at jasnaStartedAt (~13m remaining)!
+		jasna2m := now.Add(-2 * time.Minute).Format(time.RFC3339)
+		raDL, elapsedDL, needsDL := computeJasnaLicenseRetryAfterWithJasnaStart(stage, jasna2m, start20m, "", now.Format(time.RFC3339), now)
+		if !needsDL || elapsedDL > 3*time.Minute || raDL.Sub(now) < 12*time.Minute || raDL.Sub(now) > 14*time.Minute {
+			t.Fatalf("stage %s (long download, jasnaStarted 2m ago): expected ~13m remaining cooldown from jasnaStartedAt, got needs=%v elapsed=%v ra=%v", stage, needsDL, elapsedDL, raDL)
 		}
 	}
 	// Downloading stage failure before Jasna starts produces NO license cooldown
@@ -2289,7 +2294,7 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 		t.Fatalf("expected downloading stage failure NOT to require license cooldown")
 	}
 
-	// Part 2a: On a 3/3 key, 1 crash takes 1 residual slot (2/3 still free) -> short retry (15s), NOT 15m node lock!
+	// Part 2a: On a 3/3 key, a crash after 4m takes 1 residual slot (2/3 still free) -> short retry (15s), NOT 15m node lock!
 	ks := mgr.GetKeyStore()
 	max1 := 1
 	kFullOn1, err := ks.Add(CreateJasnaKeyInput{Name: "Single-Slot-Key", LicenseCode: "KEY-FULL1-1234", MaxSlots: &max1})
@@ -2302,6 +2307,7 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 	}
 	ks.SetNodeBinding(kThreeSlot.ID, "n_cd", "n_cd", now)
 
+	start4mISO := now.Add(-4 * time.Minute).Format(time.RFC3339)
 	start25mISO := now.Add(-25 * time.Minute).Format(time.RFC3339)
 	nowISO := now.Format(time.RFC3339)
 	mgr.poolStore.AddBatch([]ManagedTask{
@@ -2319,9 +2325,9 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 			AssignedKeyID:    kThreeSlot.ID,
 			RemoteTaskID:     "jasna_part1",
 			Stage:            "denoising",
-			StartedAt:        start25mISO,
-			JasnaStartedAt:   start25mISO,
-			CreatedAt:        start25mISO,
+			StartedAt:        start4mISO,
+			JasnaStartedAt:   start4mISO,
+			CreatedAt:        start4mISO,
 			UpdatedAt:        nowISO,
 		},
 	})
@@ -2335,8 +2341,8 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 			Stage:          "failed",
 			LastStage:      "denoising",
 			Error:          "后台 tmux 进程意外退出，请检查处理日志",
-			StartedAt:      start25mISO,
-			JasnaStartedAt: start25mISO,
+			StartedAt:      start4mISO,
+			JasnaStartedAt: start4mISO,
 			FinishedAt:     nowISO,
 		}},
 	})
@@ -2356,9 +2362,52 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 	mgr.poolStore.Delete("mt_partial_cd")
 	ks.ClearCooldown(kThreeSlot.ID, "n_cd")
 
-	// Part 2b: Switch n_cd to MaxSlots=1 key -> 1 crash fills 1/1 -> parks ~15m, blocks mt_cd_other, and retries mt_cd_short first on expiry!
+	// Part 2a-bis: On a 1/1 key, crash AFTER 25m of Jasna execution requires NO cooldown and retries immediately!
 	ks.SetNodeBinding(kFullOn1.ID, "n_cd", "n_cd", now)
-	start4mISO := now.Add(-4 * time.Minute).Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:               "mt_over15_cd",
+			Title:            "over15-crash.mp4",
+			InputSource:      "url",
+			InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/over15.mp4"},
+			Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+			State:            StateRunning,
+			QueueOrder:       1,
+			AssignedNode:     "n_cd",
+			AssignedNodeName: "n_cd",
+			AssignedKeyID:    kFullOn1.ID,
+			RemoteTaskID:     "jasna_over15",
+			Stage:            "denoising",
+			StartedAt:        start25mISO,
+			JasnaStartedAt:   start25mISO,
+			CreatedAt:        start25mISO,
+			UpdatedAt:        nowISO,
+		},
+	})
+	mgr.scheduler.SyncNodeOverview("n_cd", &DeviceOverview{
+		Session: "n_cd",
+		Tasks: []TaskStatus{{
+			ID:             "jasna_over15",
+			PoolTaskID:     "mt_over15_cd",
+			KeyID:          kFullOn1.ID,
+			Mode:           "run",
+			Stage:          "failed",
+			LastStage:      "denoising",
+			Error:          "后台 tmux 进程意外退出，请检查处理日志",
+			StartedAt:      start25mISO,
+			JasnaStartedAt: start25mISO,
+			FinishedAt:     nowISO,
+		}},
+	})
+	over15After, _ := mgr.GetManagedTask("mt_over15_cd")
+	if over15After.State != StateRunning || over15After.Stage != "retrying" || over15After.RetryAfter != "" || !strings.Contains(over15After.WaitReason, "已运行满 15 分钟") {
+		t.Fatalf("expected crash after 25m (>=15m) to retry immediately with no cooldown, got state=%s stage=%s retryAfter=%q waitReason=%q",
+			over15After.State, over15After.Stage, over15After.RetryAfter, over15After.WaitReason)
+	}
+	mgr.poolStore.Delete("mt_over15_cd")
+
+	// Part 2b: Switch n_cd to MaxSlots=1 key -> 1 crash after 4m fills 1/1 -> parks until jasnaStartedAt+15m (~11m left), blocks mt_cd_other, and retries mt_cd_short first on expiry!
 	mgr.poolStore.AddBatch([]ManagedTask{
 		{
 			ID:               "mt_cd_short",
@@ -2375,6 +2424,7 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 			RemoteTaskID:     "jasna_short1",
 			Stage:            "encoding",
 			StartedAt:        start4mISO,
+			JasnaStartedAt:   start4mISO,
 			CreatedAt:        start4mISO,
 			UpdatedAt:        nowISO,
 		},
@@ -2395,15 +2445,16 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 	mgr.scheduler.SyncNodeOverview("n_cd", &DeviceOverview{
 		Session: "n_cd",
 		Tasks: []TaskStatus{{
-			ID:         "jasna_short1",
-			PoolTaskID: "mt_cd_short",
-			KeyID:      kFullOn1.ID,
-			Mode:       "run",
-			Stage:      "failed",
-			LastStage:  "encoding",
-			Error:      "后台 tmux 进程意外退出，请检查处理日志",
-			StartedAt:  start4mISO,
-			FinishedAt: nowISO,
+			ID:             "jasna_short1",
+			PoolTaskID:     "mt_cd_short",
+			KeyID:          kFullOn1.ID,
+			Mode:           "run",
+			Stage:          "failed",
+			LastStage:      "encoding",
+			Error:          "后台 tmux 进程意外退出，请检查处理日志",
+			StartedAt:      start4mISO,
+			JasnaStartedAt: start4mISO,
+			FinishedAt:     nowISO,
 		}},
 	})
 	setNodeIdle()
@@ -2416,8 +2467,8 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 		t.Fatalf("expected mt_cd_short bound to n_cd in StateRunning/retrying during full-pool cooldown, got state=%s stage=%s node=%q retry=%d retryAfter=%q",
 			shortAfter.State, shortAfter.Stage, shortAfter.AssignedNode, shortAfter.RetryCount, shortAfter.RetryAfter)
 	}
-	if fullRA, okFullRA := parseTaskTimestamp(shortAfter.RetryAfter); !okFullRA || fullRA.Sub(now) < 13*time.Minute {
-		t.Fatalf("expected full-key cooldown RetryAfter ~15m from stop, got %q", shortAfter.RetryAfter)
+	if fullRA, okFullRA := parseTaskTimestamp(shortAfter.RetryAfter); !okFullRA || fullRA.Sub(now) < 10*time.Minute || fullRA.Sub(now) > 12*time.Minute {
+		t.Fatalf("expected full-key cooldown RetryAfter ~11m left (jasnaStartedAt+15m), got %q", shortAfter.RetryAfter)
 	}
 	if !strings.Contains(shortAfter.WaitReason, "保留当前设备") || !strings.Contains(shortAfter.WaitReason, "原地自动重试") {
 		t.Fatalf("expected in-place cooldown WaitReason, got %q", shortAfter.WaitReason)
@@ -4178,11 +4229,13 @@ func TestSchedulerDoesNotShowLicenseCooldownWhileTaskRunning(t *testing.T) {
 		t.Fatalf("expected succeeded task NOT to show cooldown, got %+v", candsDone)
 	}
 
-	// 3. Single failed task within 15m of FinishedAt takes 1/3 slots (leaving 2/3 free, EligibleForRun=true);
+	// 3. Failed task whose JasnaStartedAt was >= 15m ago (even if FinishedAt was 1m ago) does NOT consume a cooldown slot;
+	// 1 failed task within 15m of JasnaStartedAt takes 1/3 slots (leaving 2/3 free, EligibleForRun=true);
 	// 3 failed tasks within 15m fill all 3/3 slots and enforce & show earliest license cooldown countdown.
 	now := time.Now().UTC()
-	stopped3mAgo := now.Add(-3 * time.Minute).Format(time.RFC3339)
-	stopped2mAgo := now.Add(-2 * time.Minute).Format(time.RFC3339)
+	jasna3mAgo := now.Add(-3 * time.Minute).Format(time.RFC3339)
+	jasna2mAgo := now.Add(-2 * time.Minute).Format(time.RFC3339)
+	jasna1mAgo := now.Add(-1 * time.Minute).Format(time.RFC3339)
 	stopped1mAgo := now.Add(-1 * time.Minute).Format(time.RFC3339)
 	mgr.mu.Lock()
 	mgr.overviewCache["n_run"] = overviewCacheEntry{
@@ -4192,48 +4245,67 @@ func TestSchedulerDoesNotShowLicenseCooldownWhileTaskRunning(t *testing.T) {
 			MaxConcurrent: 1,
 			GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", MemTotalMB: 22528}},
 			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
-			Tasks: []TaskStatus{{
-				ID:             "jasna_fail1",
-				Mode:           "run",
-				Stage:          "failed",
-				LastStage:      "processing",
-				TmuxAlive:      false,
-				JasnaStartedAt: now.Add(-25 * time.Minute).Format(time.RFC3339),
-				FinishedAt:     stopped3mAgo,
-			}},
+			Tasks: []TaskStatus{
+				{
+					ID:             "jasna_old_over15",
+					Mode:           "run",
+					Stage:          "failed",
+					LastStage:      "processing",
+					TmuxAlive:      false,
+					JasnaStartedAt: now.Add(-25 * time.Minute).Format(time.RFC3339),
+					FinishedAt:     stopped1mAgo,
+				},
+				{
+					ID:             "jasna_fail1",
+					Mode:           "run",
+					Stage:          "failed",
+					LastStage:      "processing",
+					TmuxAlive:      false,
+					JasnaStartedAt: jasna3mAgo,
+					FinishedAt:     stopped1mAgo,
+				},
+			},
 		},
 	}
 	mgr.mu.Unlock()
 
 	candsOneFail := mgr.scheduler.EvaluateNodes(context.Background())
 	if len(candsOneFail) != 1 || !candsOneFail[0].EligibleForRun || candsOneFail[0].FreeSlots != 1 || candsOneFail[0].LicenseCooldownUntil != "" {
-		t.Fatalf("expected 1 failed task on 3-slot key to leave 2/3 key slots (1 GPU FreeSlot, EligibleForRun=true), got %+v", candsOneFail)
+		t.Fatalf("expected 1 recent fail + 1 >=15m fail on 3-slot key to leave 2/3 key slots (1 GPU FreeSlot, EligibleForRun=true), got %+v", candsOneFail)
 	}
 
 	mgr.mu.Lock()
 	mgr.overviewCache["n_run"].data.Tasks = []TaskStatus{
 		{
-			ID:             "jasna_fail1",
+			ID:             "jasna_old_over15",
 			Mode:           "run",
 			Stage:          "failed",
 			LastStage:      "processing",
 			JasnaStartedAt: now.Add(-25 * time.Minute).Format(time.RFC3339),
-			FinishedAt:     stopped3mAgo,
+			FinishedAt:     stopped1mAgo,
+		},
+		{
+			ID:             "jasna_fail1",
+			Mode:           "run",
+			Stage:          "failed",
+			LastStage:      "processing",
+			JasnaStartedAt: jasna3mAgo,
+			FinishedAt:     stopped1mAgo,
 		},
 		{
 			ID:             "jasna_fail2",
 			Mode:           "run",
 			Stage:          "cancelled",
 			LastStage:      "encoding",
-			JasnaStartedAt: now.Add(-20 * time.Minute).Format(time.RFC3339),
-			FinishedAt:     stopped2mAgo,
+			JasnaStartedAt: jasna2mAgo,
+			FinishedAt:     stopped1mAgo,
 		},
 		{
 			ID:             "jasna_fail3",
 			Mode:           "run",
 			Stage:          "failed",
 			LastStage:      "denoising",
-			JasnaStartedAt: now.Add(-18 * time.Minute).Format(time.RFC3339),
+			JasnaStartedAt: jasna1mAgo,
 			FinishedAt:     stopped1mAgo,
 		},
 	}
@@ -4249,7 +4321,7 @@ func TestSchedulerDoesNotShowLicenseCooldownWhileTaskRunning(t *testing.T) {
 	}
 	foundCD := false
 	for _, r := range candsFailed[0].IneligibleReasons {
-		if strings.Contains(r, "激活码名额冷却中") {
+		if strings.Contains(r, "激活码冷却中") {
 			foundCD = true
 		}
 	}

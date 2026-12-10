@@ -878,11 +878,11 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 				if earliestManagedCD.IsZero() || kst.LimitBlockedUntil.Before(earliestManagedCD) {
 					earliestManagedCD = kst.LimitBlockedUntil
 				}
-				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」触发 3 设备 / 15 分钟限制（可能在其他未登记设备使用，至 %s 后恢复）", kst.Name, kst.LimitBlockedUntil.Local().Format("15:04:05")))
+				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("Key「%s」15 分钟限制（至 %s）", kst.Name, kst.LimitBlockedUntil.Local().Format("15:04:05")))
 				continue
 			}
 			if kst.MaxSlots <= 0 {
-				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」剩余可用次数为 0（已在外部设备占满）", kst.Name))
+				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("Key「%s」可用名额为 0", kst.Name))
 				continue
 			}
 			freeKeyProcs := max(0, kst.MaxSlots-kst.ActiveProcs)
@@ -892,9 +892,9 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 					if earliestManagedCD.IsZero() || kst.EarliestCooldownUntil.Before(earliestManagedCD) {
 						earliestManagedCD = kst.EarliestCooldownUntil
 					}
-					managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」已达全局并行上限 (%d/%d，含 %d 个 15 分钟冷却占位)", kst.Name, kst.ActiveProcs, kst.MaxSlots, kst.CooldownSlots))
+					managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("Key「%s」名额已满（%d/%d，含 %d 冷却）", kst.Name, kst.ActiveProcs, kst.MaxSlots, kst.CooldownSlots))
 				} else {
-					managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」已达全局并行上限 (%d/%d 名额)", kst.Name, kst.ActiveProcs, kst.MaxSlots))
+					managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("Key「%s」名额已满（%d/%d）", kst.Name, kst.ActiveProcs, kst.MaxSlots))
 				}
 				continue
 			}
@@ -924,8 +924,7 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		if inLicenseCooldown && !cdUntil.IsZero() && cdUntil.After(now) {
 			cand.LicenseCooldownUntil = cdUntil.UTC().Format(time.RFC3339)
 			rem := cdUntil.Sub(now)
-			licenseCooldownReason = fmt.Sprintf("激活码名额冷却中（最早至 %s，约 %s 后释放可用名额）",
-				cdUntil.Local().Format("15:04:05"),
+			licenseCooldownReason = fmt.Sprintf("激活码冷却中（剩 %s）",
 				FormatDurationCN(int64(math.Ceil(rem.Seconds()))))
 		}
 
@@ -1179,8 +1178,7 @@ func checkNodeEligibleForTaskWithForce(cand NodeScheduleCandidate, task ManagedT
 			now := time.Now()
 			if now.Before(until) {
 				rem := until.Sub(now)
-				return false, fmt.Sprintf("激活码名额冷却中（最早至 %s，约 %s 后释放可用名额）",
-					until.Local().Format("15:04:05"),
+				return false, fmt.Sprintf("激活码冷却中（剩 %s）",
 					FormatDurationCN(int64(math.Ceil(rem.Seconds()))))
 			}
 		}
@@ -1188,7 +1186,7 @@ func checkNodeEligibleForTaskWithForce(cand NodeScheduleCandidate, task ManagedT
 	if cand.ColabDispatchBlocked {
 		reason := strings.TrimSpace(cand.ColabDispatchBlockReason)
 		if reason == "" {
-			reason = "Colab 剩余时间低于派发下限，暂停派发新任务"
+			reason = "Colab 剩余时间不足"
 		}
 		return false, reason
 	}
@@ -1202,7 +1200,7 @@ func checkNodeEligibleForTaskWithForce(cand NodeScheduleCandidate, task ManagedT
 			remText = formatRemainingHoursCN(*cand.ColabRemainingHours)
 		}
 		return false, fmt.Sprintf(
-			"%s 剩余时间不足（剩 %s < 派发下限 %s），暂停派发新任务",
+			"%s 剩余时间不足（剩 %s < %s）",
 			deviceType,
 			remText,
 			config.FormatColabDurationMinutesCN(cand.ColabDispatchMinMinutes),
@@ -2790,11 +2788,12 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				var needsCooldown bool
 				isTrial := strings.EqualFold(strings.TrimSpace(t.Spec.Mode), "trial")
 				if !isTrial {
-					until, stopT, needCD := computeJasnaLicenseCooldownUntil(lostStageKey, t.JasnaStartedAt, nowISO, now)
+					until, startT, elap, needCD := computeJasnaLicenseCooldownUntil(lostStageKey, t.JasnaStartedAt, t.StartedAt, t.DispatchedAt, nowISO, now)
+					elapsed = elap
 					if needCD {
 						needsCooldown = true
 						retryAfter = until
-						lostCooldownStop = stopT
+						lostCooldownStop = startT
 						lostCooldownUntil = until
 						lostCooldownTaskID = firstNonEmptyTrimmed(rt.ID, t.RemoteTaskID, t.ID)
 						lostCooldownReason = detailedLostErr
@@ -2851,6 +2850,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			}
 		}
 
+		isRuntimeLimitErr := IsJasnaLicenseLimitError(rt.Error)
 		shouldNotifyTerminal := false
 		var requeueEventTitle, requeueEventDetail string
 		var nodeCooldownStop time.Time
@@ -2872,6 +2872,8 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			prevUploadMode := t.EffectiveUploadMode
 			prevUploadDest := t.EffectiveUploadDest
 			prevUploadSuffix := t.EffectiveUploadSuffix
+			prevStartedAt := t.StartedAt
+			prevDispatchedAt := t.DispatchedAt
 			prevJasnaStartedAt := t.JasnaStartedAt
 			prevProgress := t.Progress
 			prevStageProgress := t.StageProgress
@@ -2932,6 +2934,10 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				t.UpdatedAt = rt.UpdatedAt
 			}
 
+			effectiveStarted := strings.TrimSpace(rt.StartedAt)
+			if effectiveStarted == "" {
+				effectiveStarted = prevStartedAt
+			}
 			effectiveJasnaStarted := strings.TrimSpace(rt.JasnaStartedAt)
 			if effectiveJasnaStarted == "" {
 				effectiveJasnaStarted = prevJasnaStartedAt
@@ -2981,11 +2987,12 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				var needsCooldown bool
 				isTrial := strings.EqualFold(strings.TrimSpace(t.Spec.Mode), "trial")
 				if !isTrial {
-					until, stopT, needCD := computeJasnaLicenseCooldownUntil(failedStageKey, effectiveJasnaStarted, finAt, now)
+					until, startT, elap, needCD := computeJasnaLicenseCooldownUntil(failedStageKey, effectiveJasnaStarted, effectiveStarted, prevDispatchedAt, finAt, now)
+					elapsed = elap
 					if needCD {
 						needsCooldown = true
 						retryAfter = until
-						nodeCooldownStop = stopT
+						nodeCooldownStop = startT
 						nodeCooldownUntil = until
 						nodeCooldownTaskID = firstNonEmptyTrimmed(rt.ID, t.RemoteTaskID, t.ID)
 						nodeCooldownReason = detailedErr
@@ -3013,8 +3020,8 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 					if cancelStage == "" && prevStage != "" && prevStage != "cancelled" {
 						cancelStage = prevStage
 					}
-					if until, stopT, needCD := computeJasnaLicenseCooldownUntil(cancelStage, effectiveJasnaStarted, t.FinishedAt, now); needCD {
-						nodeCooldownStop = stopT
+					if until, startT, _, needCD := computeJasnaLicenseCooldownUntil(cancelStage, effectiveJasnaStarted, effectiveStarted, prevDispatchedAt, t.FinishedAt, now); needCD {
+						nodeCooldownStop = startT
 						nodeCooldownUntil = until
 						nodeCooldownTaskID = firstNonEmptyTrimmed(rt.ID, t.RemoteTaskID, t.ID)
 						nodeCooldownReason = "任务已取消"
@@ -3052,15 +3059,23 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			return false
 		})
 		if ok {
+			cdKeyID := strings.TrimSpace(updated.AssignedKeyID)
+			if cdKeyID == "" {
+				cdKeyID = strings.TrimSpace(rt.KeyID)
+			}
 			if !nodeCooldownStop.IsZero() {
-				cdKeyID := strings.TrimSpace(updated.AssignedKeyID)
-				if cdKeyID == "" {
-					cdKeyID = strings.TrimSpace(rt.KeyID)
-				}
 				s.recordKeyNodeCooldownLease(cdKeyID, nodeKey, nodeCooldownTaskID, nodeCooldownStop, nodeCooldownReason)
 				if nodeCooldownForRetry {
 					freeSlots, earliestUntil := s.hasFreeLicenseSlotAfterCooldown(cdKeyID, nodeKey, now)
 					if refreshed, okUpd := s.applyCooldownSlotRetrySchedule(mt.ID, nodeCooldownUntil, freeSlots, earliestUntil, now); okUpd {
+						updated = refreshed
+						requeueEventDetail = fmt.Sprintf("节点 %s: %s", mt.AssignedNodeName, updated.WaitReason)
+					}
+				}
+			} else if isRuntimeLimitErr && strings.EqualFold(strings.TrimSpace(updated.Stage), "retrying") {
+				freeSlots, earliestUntil := s.hasFreeLicenseSlotAfterCooldown(cdKeyID, nodeKey, now)
+				if freeSlots == 0 && !earliestUntil.IsZero() {
+					if refreshed, okUpd := s.applyCooldownSlotRetrySchedule(mt.ID, earliestUntil, 0, earliestUntil, now); okUpd {
 						updated = refreshed
 						requeueEventDetail = fmt.Sprintf("节点 %s: %s", mt.AssignedNodeName, updated.WaitReason)
 					}
@@ -3287,17 +3302,23 @@ func remoteTaskCooldownLease(rt TaskStatus, now time.Time) (nodeCooldownLease, b
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	stopTime, okStop := parseTaskTimestamp(rt.FinishedAt)
-	if !okStop {
-		stopTime, okStop = parseTaskTimestamp(rt.UpdatedAt)
+	startTime, okStart := parseTaskTimestamp(rt.JasnaStartedAt)
+	if !okStart && isJasnaLicenseCooldownStage(stageKey) {
+		startTime, okStart = parseTaskTimestamp(rt.StartedAt)
 	}
-	if !okStop {
-		stopTime, okStop = parseTaskTimestamp(rt.JasnaStartedAt)
+	if !okStart {
+		startTime, okStart = parseTaskTimestamp(rt.FinishedAt)
 	}
-	if !okStop {
+	if !okStart {
+		startTime, okStart = parseTaskTimestamp(rt.UpdatedAt)
+	}
+	if !okStart {
 		return nodeCooldownLease{}, false
 	}
-	until := stopTime.Add(jasnaLicenseCooldown)
+	if startTime.After(now.Add(1 * time.Minute)) {
+		startTime = now
+	}
+	until := startTime.Add(jasnaLicenseCooldown)
 	if !until.After(now) {
 		return nodeCooldownLease{}, false
 	}
@@ -3308,25 +3329,51 @@ func remoteTaskCooldownLease(rt TaskStatus, now time.Time) (nodeCooldownLease, b
 	}, true
 }
 
-func computeJasnaLicenseCooldownUntil(stageKey, jasnaStartedAt, finishedAt string, now time.Time) (until time.Time, stopTime time.Time, needsCooldown bool) {
+// computeJasnaLicenseCooldownUntil computes the residual 15-minute online license cooldown anchored at jasnaStartedAt.
+func computeJasnaLicenseCooldownUntil(stageKey, jasnaStartedAt, startedAt, dispatchedAt, finishedAt string, now time.Time) (until time.Time, startTime time.Time, elapsed time.Duration, needsCooldown bool) {
 	if strings.TrimSpace(jasnaStartedAt) == "" && !isJasnaLicenseCooldownStage(stageKey) {
-		return time.Time{}, time.Time{}, false
+		return time.Time{}, time.Time{}, 0, false
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	var okStop bool
-	stopTime, okStop = parseTaskTimestamp(finishedAt)
+	var okStart bool
+	if strings.TrimSpace(jasnaStartedAt) != "" {
+		startTime, okStart = parseTaskTimestamp(jasnaStartedAt)
+	}
+	if !okStart {
+		startTime, okStart = parseTaskTimestamp(startedAt)
+	}
+	if !okStart {
+		startTime, okStart = parseTaskTimestamp(dispatchedAt)
+	}
+	if !okStart {
+		startTime = now
+	} else if startTime.After(now.Add(1 * time.Minute)) {
+		startTime = now
+	}
+
+	stopTime, okStop := parseTaskTimestamp(finishedAt)
 	if !okStop {
 		stopTime = now
-	} else if stopTime.After(now.Add(1 * time.Minute)) {
-		stopTime = now
+	} else if stopTime.Before(startTime) {
+		stopTime = startTime
 	}
-	until = stopTime.Add(jasnaLicenseCooldown)
+	elapsed = stopTime.Sub(startTime)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if elapsed >= jasnaLicenseCooldown {
+		return time.Time{}, startTime, elapsed, false
+	}
+	until = startTime.Add(jasnaLicenseCooldown)
 	if !until.After(now) {
-		return time.Time{}, stopTime, false
+		if remElapsed := now.Sub(startTime); remElapsed > elapsed {
+			elapsed = remElapsed
+		}
+		return time.Time{}, startTime, elapsed, false
 	}
-	return until, stopTime, true
+	return until, startTime, elapsed, true
 }
 
 func (s *Scheduler) recordNodeLicenseCooldown(nodeKey string, stopTime time.Time, reason string) {
@@ -4258,24 +4305,7 @@ func computeJasnaLicenseRetryAfter(stageKey, startedAt, dispatchedAt, finishedAt
 }
 
 func computeJasnaLicenseRetryAfterWithJasnaStart(stageKey, jasnaStartedAt, startedAt, dispatchedAt, finishedAt string, now time.Time) (retryAfter time.Time, elapsed time.Duration, needsCooldown bool) {
-	until, stopTime, needCD := computeJasnaLicenseCooldownUntil(stageKey, jasnaStartedAt, finishedAt, now)
-	var start time.Time
-	var okStart bool
-	if strings.TrimSpace(jasnaStartedAt) != "" {
-		start, okStart = parseTaskTimestamp(jasnaStartedAt)
-	}
-	if !okStart {
-		start, okStart = parseTaskTimestamp(startedAt)
-	}
-	if !okStart {
-		start, okStart = parseTaskTimestamp(dispatchedAt)
-	}
-	if okStart {
-		elapsed = stopTime.Sub(start)
-		if elapsed < 0 {
-			elapsed = 0
-		}
-	}
+	until, _, elapsed, needCD := computeJasnaLicenseCooldownUntil(stageKey, jasnaStartedAt, startedAt, dispatchedAt, finishedAt, now)
 	return until, elapsed, needCD
 }
 
@@ -4291,7 +4321,7 @@ func abandonManagedTaskDownloadFailure(t *ManagedTask, finAt, detailedErr string
 	t.UpdatedAt = finAt
 }
 
-func parkManagedTaskForSameNodeRetry(t *ManagedTask, nodeKey, nowISO, detailedErr string, retryAfter time.Time, _ time.Duration, needsCooldown, isCooldownStage bool) {
+func parkManagedTaskForSameNodeRetry(t *ManagedTask, nodeKey, nowISO, detailedErr string, retryAfter time.Time, elapsed time.Duration, needsCooldown, isCooldownStage bool) {
 	now := time.Now()
 	t.State = StateRunning
 	t.Stage = "retrying"
@@ -4305,12 +4335,18 @@ func parkManagedTaskForSameNodeRetry(t *ManagedTask, nodeKey, nowISO, detailedEr
 	case needsCooldown && !retryAfter.IsZero():
 		remaining := retryAfter.Sub(now)
 		t.RetryAfter = retryAfter.UTC().Format(time.RFC3339)
-		t.WaitReason = fmt.Sprintf("%s，原进程占用 1 个 15 分钟冷却名额，保留当前设备并将在 %s（约 %s 后）原地自动重试（第 %d 次）",
-			detailedErr,
-			retryAfter.Local().Format("15:04:05"), FormatDurationCN(int64(math.Ceil(remaining.Seconds()))), t.RetryCount)
+		if elapsed > 0 {
+			t.WaitReason = fmt.Sprintf("%s，任务已运行 %s（未满 15 分钟），原进程占用 1 个 15 分钟冷却名额，保留当前设备并将在 %s（约 %s 后）原地自动重试（第 %d 次）",
+				detailedErr, FormatDurationCN(int64(elapsed.Seconds())),
+				retryAfter.Local().Format("15:04:05"), FormatDurationCN(int64(math.Ceil(remaining.Seconds()))), t.RetryCount)
+		} else {
+			t.WaitReason = fmt.Sprintf("%s，原进程占用 1 个 15 分钟冷却名额，保留当前设备并将在 %s（约 %s 后）原地自动重试（第 %d 次）",
+				detailedErr,
+				retryAfter.Local().Format("15:04:05"), FormatDurationCN(int64(math.Ceil(remaining.Seconds()))), t.RetryCount)
+		}
 	case isCooldownStage:
 		t.RetryAfter = ""
-		t.WaitReason = fmt.Sprintf("%s（15 分钟冷却期已满），保留当前设备并立即原地自动重试（第 %d 次）", detailedErr, t.RetryCount)
+		t.WaitReason = fmt.Sprintf("%s（已运行满 15 分钟），保留当前设备并立即原地自动重试（第 %d 次）", detailedErr, t.RetryCount)
 	default:
 		if retryAfter.IsZero() {
 			retryAfter = now.Add(15 * time.Second)
@@ -4579,9 +4615,10 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 		if mt.State != StateRunning || strings.EqualFold(strings.TrimSpace(mt.Spec.Mode), "trial") {
 			continue
 		}
-		if strings.TrimSpace(mt.JasnaStartedAt) != "" || isJasnaLicenseCooldownStage(mt.Stage) || isJasnaLicenseCooldownStage(mt.LastStage) {
+		stageKey := firstNonEmptyTrimmed(mt.Stage, mt.LastStage)
+		if _, startT, _, needCD := computeJasnaLicenseCooldownUntil(stageKey, mt.JasnaStartedAt, mt.StartedAt, mt.DispatchedAt, now.Format(time.RFC3339), now); needCD {
 			kid := firstNonEmptyTrimmed(mt.AssignedKeyID, fallbackKeyID)
-			s.recordKeyNodeCooldownLease(kid, nodeKey, firstNonEmptyTrimmed(mt.RemoteTaskID, mt.ID), now, "节点离线/回收")
+			s.recordKeyNodeCooldownLease(kid, nodeKey, firstNonEmptyTrimmed(mt.RemoteTaskID, mt.ID), startT, "节点离线/回收")
 		}
 	}
 

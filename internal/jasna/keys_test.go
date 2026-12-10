@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -642,7 +643,7 @@ func TestManualKeyRemainingQuotaEnforcementAndScheduler(t *testing.T) {
 	evZero := mgr.scheduler.EvaluateNodes(context.Background())
 	for _, c := range evZero {
 		if c.NodeKey == "ssh::node1" {
-			if c.FreeSlots != 0 || !strings.Contains(c.KeyBlockedReason, "剩余可用次数为 0") {
+			if c.FreeSlots != 0 || !strings.Contains(c.KeyBlockedReason, "可用名额为 0") {
 				t.Fatalf("expected 0-slot block reason, got %+v", c)
 			}
 		}
@@ -764,9 +765,10 @@ func TestActivateDoesNotSendKeyMetadataAndRedactsSecret(t *testing.T) {
 	reCmd := regexp.MustCompile(`(?m)^_cmd = json\.loads\((.+)\)$`)
 	reIn := regexp.MustCompile(`(?m)^_in = base64\.b64decode\("([^"]*)"\)$`)
 
+	var spyMu sync.Mutex
 	var lastSubcmd string
 	var lastPayload map[string]any
-	failActivate := false
+	var failActivate atomic.Bool
 	secretCode := "JASNA-TOPSECRET-9876"
 
 	runner := &spyRunner{
@@ -774,6 +776,7 @@ func TestActivateDoesNotSendKeyMetadataAndRedactsSecret(t *testing.T) {
 			if strings.Contains(script, workerReadySentinel) {
 				return colab.RunResult{Stdout: workerReadySentinel + "\n"}, nil
 			}
+			var subcmd string
 			if mCmd := reCmd.FindStringSubmatch(script); len(mCmd) == 2 {
 				unquoted, uErr := strconv.Unquote(mCmd[1])
 				if uErr != nil {
@@ -782,21 +785,30 @@ func TestActivateDoesNotSendKeyMetadataAndRedactsSecret(t *testing.T) {
 				var cmdSlice []string
 				_ = json.Unmarshal([]byte(unquoted), &cmdSlice)
 				if len(cmdSlice) >= 2 {
-					lastSubcmd = cmdSlice[len(cmdSlice)-1]
+					subcmd = cmdSlice[len(cmdSlice)-1]
 				}
 			}
+			var payload map[string]any
 			if mIn := reIn.FindStringSubmatch(script); len(mIn) == 2 {
 				if raw, decErr := base64.StdEncoding.DecodeString(mIn[1]); decErr == nil {
 					var obj map[string]any
 					if json.Unmarshal(raw, &obj) == nil {
-						lastPayload = obj
+						payload = obj
 					}
 				}
 			}
-			if lastSubcmd == "activate" && failActivate {
+			if subcmd != "" && subcmd != "overview" {
+				spyMu.Lock()
+				lastSubcmd = subcmd
+				if payload != nil {
+					lastPayload = payload
+				}
+				spyMu.Unlock()
+			}
+			if subcmd == "activate" && failActivate.Load() {
 				return colab.RunResult{Stdout: "activation failed for key " + secretCode}, errors.New("exit status 1")
 			}
-			if lastSubcmd == "task-submit" {
+			if subcmd == "task-submit" {
 				return colab.RunResult{Stdout: submitSentinel + "{\"id\":\"jasna_12345678\",\"stage\":\"waiting\"}\n"}, nil
 			}
 			return colab.RunResult{Stdout: "Jasna activated OK: " + secretCode}, nil
@@ -816,16 +828,20 @@ func TestActivateDoesNotSendKeyMetadataAndRedactsSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ActivateOnlineWithOptions failed: %v", err)
 	}
-	if lastSubcmd != "activate" {
-		t.Fatalf("expected activate subcommand, got %q", lastSubcmd)
+	spyMu.Lock()
+	gotSubcmd := lastSubcmd
+	gotPayload := lastPayload
+	spyMu.Unlock()
+	if gotSubcmd != "activate" {
+		t.Fatalf("expected activate subcommand, got %q", gotSubcmd)
 	}
-	if _, hasKeyID := lastPayload["key_id"]; hasKeyID {
-		t.Fatalf("activate payload must NOT send key_id to node: %+v", lastPayload)
+	if _, hasKeyID := gotPayload["key_id"]; hasKeyID {
+		t.Fatalf("activate payload must NOT send key_id to node: %+v", gotPayload)
 	}
-	if _, hasFP := lastPayload["code_fingerprint"]; hasFP {
-		t.Fatalf("activate payload must NOT send code_fingerprint to node: %+v", lastPayload)
+	if _, hasFP := gotPayload["code_fingerprint"]; hasFP {
+		t.Fatalf("activate payload must NOT send code_fingerprint to node: %+v", gotPayload)
 	}
-	if gotCode, _ := lastPayload["license_code"].(string); gotCode != secretCode {
+	if gotCode, _ := gotPayload["license_code"].(string); gotCode != secretCode {
 		t.Fatalf("expected license_code in activate payload")
 	}
 	if strings.Contains(actRes.Output, secretCode) {
@@ -833,14 +849,14 @@ func TestActivateDoesNotSendKeyMetadataAndRedactsSecret(t *testing.T) {
 	}
 
 	// Error output containing plaintext key must also be redacted.
-	failActivate = true
+	failActivate.Store(true)
 	_, failErr := mgr.ActivateOnlineWithOptions(context.Background(), "default::g4", ActivateNodeRequest{KeyID: rec.ID})
 	if failErr == nil || strings.Contains(failErr.Error(), secretCode) {
 		t.Fatalf("expected redacted error on failed activation, got %v", failErr)
 	}
 
 	// Verify SubmitTask does not embed key_id or key_name in worker task manifest.
-	failActivate = false
+	failActivate.Store(false)
 	mgr.SeedOverviewForTest("default::g4", &DeviceOverview{
 		Session: "default::g4",
 		Env:     EnvStatus{JasnaInstalled: true, Activated: true, LegacyActivated: true, WorkerReady: true, TmuxReady: true},
@@ -853,12 +869,16 @@ func TestActivateDoesNotSendKeyMetadataAndRedactsSecret(t *testing.T) {
 	}); subErr != nil {
 		t.Fatalf("SubmitTask failed: %v", subErr)
 	}
-	if lastSubcmd != "task-submit" {
-		t.Fatalf("expected task-submit subcommand, got %q", lastSubcmd)
+	spyMu.Lock()
+	gotSubcmd = lastSubcmd
+	gotPayload = lastPayload
+	spyMu.Unlock()
+	if gotSubcmd != "task-submit" {
+		t.Fatalf("expected task-submit subcommand, got %q", gotSubcmd)
 	}
-	manifestMap, ok := lastPayload["manifest"].(map[string]any)
+	manifestMap, ok := gotPayload["manifest"].(map[string]any)
 	if !ok {
-		t.Fatalf("expected manifest object in task-submit payload, got %+v", lastPayload)
+		t.Fatalf("expected manifest object in task-submit payload, got %+v", gotPayload)
 	}
 	if _, hasKeyID := manifestMap["key_id"]; hasKeyID {
 		t.Fatalf("worker submit manifest must NOT contain key_id: %+v", manifestMap)
@@ -1002,10 +1022,10 @@ func TestKeyPoolSnapshotCooldownSlotCountingAndDeduplication(t *testing.T) {
 	now := time.Now().UTC()
 	ks.SetNodeBinding(k1.ID, "ssh::ncd", "SSH-CD", now)
 
-	// Record the SAME crashed task jasna_dup1 (ran 25m before failing 2m ago) in KeyStore + Scheduler + ov.Tasks.
-	started25mAgo := now.Add(-25 * time.Minute)
-	stopped2mAgo := now.Add(-2 * time.Minute)
-	mgr.scheduler.recordKeyNodeCooldownLease(k1.ID, "ssh::ncd", "jasna_dup1", stopped2mAgo, "crash 1")
+	// Record the SAME crashed task jasna_dup1 (Jasna started 2m ago before failing 1m ago) in KeyStore + Scheduler + ov.Tasks.
+	started2mAgo := now.Add(-2 * time.Minute)
+	stopped1mAgo := now.Add(-1 * time.Minute)
+	mgr.scheduler.recordKeyNodeCooldownLease(k1.ID, "ssh::ncd", "jasna_dup1", started2mAgo, "crash 1")
 
 	mgr.mu.Lock()
 	mgr.overviewCache["ssh::ncd"] = overviewCacheEntry{
@@ -1022,8 +1042,8 @@ func TestKeyPoolSnapshotCooldownSlotCountingAndDeduplication(t *testing.T) {
 					Mode:           "run",
 					Stage:          "failed",
 					LastStage:      "denoising",
-					JasnaStartedAt: started25mAgo.Format(time.RFC3339),
-					FinishedAt:     stopped2mAgo.Format(time.RFC3339),
+					JasnaStartedAt: started2mAgo.Format(time.RFC3339),
+					FinishedAt:     stopped1mAgo.Format(time.RFC3339),
 				},
 			},
 		},
@@ -1042,8 +1062,11 @@ func TestKeyPoolSnapshotCooldownSlotCountingAndDeduplication(t *testing.T) {
 		t.Fatalf("expected 3 sources for jasna_dup1 deduplicated to 1 CooldownSlot (1/3 used, status=cooldown), got %+v", st1)
 	}
 
-	// Add a second crashed task (jasna_dup2, stopped 1m ago) + 1 live running task + 1 cleanly succeeded task -> 2 cooldown + 1 running = 3/3 full!
-	stopped1mAgo := now.Add(-1 * time.Minute)
+	// Add: (a) second crashed task (jasna_dup2, Jasna started 1m ago),
+	// (b) failed task jasna_over15 (Jasna started 20m ago, stopped 30s ago -> already >=15m, NOT cooling!),
+	// (c) 1 live running task, and (d) 1 cleanly succeeded task -> 2 cooldown + 1 running = 3/3 full!
+	started1mAgo := now.Add(-1 * time.Minute)
+	stopped30sAgo := now.Add(-30 * time.Second)
 	mgr.mu.Lock()
 	mgr.overviewCache["ssh::ncd"].data.Tasks = append(mgr.overviewCache["ssh::ncd"].data.Tasks,
 		TaskStatus{
@@ -1052,8 +1075,17 @@ func TestKeyPoolSnapshotCooldownSlotCountingAndDeduplication(t *testing.T) {
 			Mode:           "run",
 			Stage:          "cancelled",
 			LastStage:      "encoding",
-			JasnaStartedAt: now.Add(-18 * time.Minute).Format(time.RFC3339),
-			FinishedAt:     stopped1mAgo.Format(time.RFC3339),
+			JasnaStartedAt: started1mAgo.Format(time.RFC3339),
+			FinishedAt:     stopped30sAgo.Format(time.RFC3339),
+		},
+		TaskStatus{
+			ID:             "jasna_over15",
+			KeyID:          k1.ID,
+			Mode:           "run",
+			Stage:          "failed",
+			LastStage:      "denoising",
+			JasnaStartedAt: now.Add(-20 * time.Minute).Format(time.RFC3339),
+			FinishedAt:     stopped30sAgo.Format(time.RFC3339),
 		},
 		TaskStatus{
 			ID:             "jasna_live",
@@ -1061,7 +1093,7 @@ func TestKeyPoolSnapshotCooldownSlotCountingAndDeduplication(t *testing.T) {
 			Mode:           "run",
 			Stage:          "denoising",
 			TmuxAlive:      true,
-			JasnaStartedAt: now.Add(-30 * time.Second).Format(time.RFC3339),
+			JasnaStartedAt: stopped30sAgo.Format(time.RFC3339),
 		},
 		TaskStatus{
 			ID:             "jasna_ok",
@@ -1069,7 +1101,7 @@ func TestKeyPoolSnapshotCooldownSlotCountingAndDeduplication(t *testing.T) {
 			Mode:           "run",
 			Stage:          "succeeded",
 			JasnaStartedAt: now.Add(-3 * time.Minute).Format(time.RFC3339),
-			FinishedAt:     now.Add(-30 * time.Second).Format(time.RFC3339),
+			FinishedAt:     stopped30sAgo.Format(time.RFC3339),
 		},
 	)
 	mgr.mu.Unlock()
@@ -1083,9 +1115,9 @@ func TestKeyPoolSnapshotCooldownSlotCountingAndDeduplication(t *testing.T) {
 		}
 	}
 	if st2.CooldownSlots != 2 || st2.ActiveProcesses != 3 || st2.FreeProcessSlots != 0 || st2.Status != "full" {
-		t.Fatalf("expected 2 cooldown + 1 running = 3/3 full (ignoring succeeded task), got %+v", st2)
+		t.Fatalf("expected 2 cooldown + 1 running = 3/3 full (ignoring >=15m failed & succeeded tasks), got %+v", st2)
 	}
-	wantEarliest := stopped2mAgo.Add(jasnaLicenseCooldown).UTC().Format(time.RFC3339)
+	wantEarliest := started2mAgo.Add(jasnaLicenseCooldown).UTC().Format(time.RFC3339)
 	if st2.CooldownUntil != wantEarliest {
 		t.Fatalf("expected key earliest CooldownUntil = %q, got %q", wantEarliest, st2.CooldownUntil)
 	}

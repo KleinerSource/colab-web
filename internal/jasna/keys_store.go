@@ -909,23 +909,23 @@ func mergeKeyCooldownLeases(leases []KeyCooldownLease, now time.Time) []KeyCoold
 	return out
 }
 
-// RecordCooldown records or extends a 15-minute cooldown lease for (keyID, nodeKey).
-func (s *JasnaKeyStore) RecordCooldown(keyID, nodeKey, nodeName string, stopTime time.Time, cooldown time.Duration) {
-	s.RecordCooldownLease(keyID, nodeKey, nodeName, "", stopTime, cooldown, "")
+// RecordCooldown records or extends a 15-minute cooldown lease for (keyID, nodeKey) anchored at startedAt.
+func (s *JasnaKeyStore) RecordCooldown(keyID, nodeKey, nodeName string, startedAt time.Time, cooldown time.Duration) {
+	s.RecordCooldownLease(keyID, nodeKey, nodeName, "", startedAt, cooldown, "")
 }
 
-// RecordCooldownLease records one lingering 15-minute license lease from an abnormally stopped task.
-func (s *JasnaKeyStore) RecordCooldownLease(keyID, nodeKey, nodeName, taskID string, stopTime time.Time, cooldown time.Duration, reason string) {
+// RecordCooldownLease records one lingering 15-minute license lease anchored at the Jasna video task start time.
+func (s *JasnaKeyStore) RecordCooldownLease(keyID, nodeKey, nodeName, taskID string, startedAt time.Time, cooldown time.Duration, reason string) {
 	keyID = strings.TrimSpace(keyID)
 	canonNode := canonicalSessionKey(nodeKey)
 	if keyID == "" || canonNode == "" {
 		return
 	}
 	now := time.Now().UTC()
-	if stopTime.IsZero() {
-		stopTime = now
+	if startedAt.IsZero() {
+		startedAt = now
 	}
-	until := stopTime.Add(cooldown)
+	until := startedAt.Add(cooldown)
 	taskID = strings.TrimSpace(taskID)
 
 	bk := keyBindingMapKey(keyID, canonNode)
@@ -959,7 +959,7 @@ func (s *JasnaKeyStore) RecordCooldownLease(keyID, nodeKey, nodeName, taskID str
 	if strings.TrimSpace(nodeName) != "" {
 		b.NodeName = strings.TrimSpace(nodeName)
 	}
-	stopISO := stopTime.UTC().Format(time.RFC3339)
+	stopISO := startedAt.UTC().Format(time.RFC3339)
 	untilISO := until.UTC().Format(time.RFC3339)
 	b.LastJasnaStartedAt = stopISO
 
@@ -970,7 +970,7 @@ func (s *JasnaKeyStore) RecordCooldownLease(keyID, nodeKey, nodeName, taskID str
 				continue
 			}
 			if prevStop, okStop := parseTaskTimestamp(leases[i].StoppedAt); okStop {
-				diff := stopTime.Sub(prevStop)
+				diff := startedAt.Sub(prevStop)
 				if diff < 0 {
 					diff = -diff
 				}

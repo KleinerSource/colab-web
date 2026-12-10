@@ -1708,7 +1708,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
             >
               {hoveredNode && hoveredDrop && (
                 <div
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-semibold ${
+                  className={`flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] leading-snug font-semibold ${
                     hoveredDrop.eligible
                       ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
                       : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
@@ -1716,19 +1716,19 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 >
                   {hoveredDrop.alreadyAssigned ? (
                     <>
-                      <CheckCircle2 className="w-3 h-3 shrink-0" />
-                      <span className="truncate">当前已分配至 {hoveredNode.name}</span>
+                      <CheckCircle2 className="w-3 h-3 shrink-0 mt-0.5" />
+                      <span className="min-w-0 break-words whitespace-normal">已在 {hoveredNode.name}</span>
                     </>
                   ) : hoveredDrop.eligible ? (
                     <>
-                      <Send className="w-3 h-3 shrink-0" />
-                      <span className="truncate">松手指定节点：{hoveredNode.name}</span>
+                      <Send className="w-3 h-3 shrink-0 mt-0.5" />
+                      <span className="min-w-0 break-words whitespace-normal">松手分配至 {hoveredNode.name}</span>
                     </>
                   ) : (
                     <>
-                      <AlertTriangle className="w-3 h-3 shrink-0" />
-                      <span className="truncate">
-                        不可分配至 {hoveredNode.name}：{hoveredDrop.reason || '节点未就绪'}
+                      <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                      <span className="min-w-0 break-words whitespace-normal">
+                        不可分配 {hoveredNode.name}：{hoveredDrop.reason || '未就绪'}
                       </span>
                     </>
                   )}

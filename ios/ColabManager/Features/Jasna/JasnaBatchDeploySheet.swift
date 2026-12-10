@@ -25,7 +25,6 @@ struct JasnaBatchDeploySheet: View {
 
     @State private var syncRcloneConfig = false
     @State private var rcloneConfig = ""
-    @State private var updateExisting = false
     @State private var autoActivate = false
     @State private var selectedDeployKeyId = ""
 
@@ -37,16 +36,20 @@ struct JasnaBatchDeploySheet: View {
         store.taskPool?.nodes ?? []
     }
 
-    private var sortedNodes: [NodeScheduleCandidate] {
-        TaskCenterHelpers.sortedNodesForBatchDeploy(rawNodes)
+    private var deployableNodes: [NodeScheduleCandidate] {
+        rawNodes.filter { !$0.jasnaInstalled }
     }
 
-    private var undeployedOnlineKeys: [String] {
-        rawNodes.filter { $0.online && !$0.jasnaInstalled && !$0.deployBusy }.map(\.nodeKey)
+    private var deployedCount: Int {
+        max(0, rawNodes.count - deployableNodes.count)
+    }
+
+    private var sortedNodes: [NodeScheduleCandidate] {
+        TaskCenterHelpers.sortedNodesForBatchDeploy(deployableNodes)
     }
 
     private var onlineKeys: [String] {
-        rawNodes.filter(\.online).map(\.nodeKey)
+        deployableNodes.filter(\.online).map(\.nodeKey)
     }
 
     var body: some View {
@@ -72,6 +75,9 @@ struct JasnaBatchDeploySheet: View {
                 if mode != "rclone" {
                     syncRcloneConfig = false
                 }
+            }
+            .onChange(of: deployableNodes.map(\.nodeKey)) { keys in
+                selectedNodes = selectedNodes.intersection(Set(keys))
             }
             .navigationTitle("批量部署与公共配置")
             .navigationBarTitleDisplayMode(.inline)
@@ -101,22 +107,18 @@ struct JasnaBatchDeploySheet: View {
     private var selectionSection: some View {
         Section {
             if sortedNodes.isEmpty {
-                Text("暂无算力节点，请先通过「添加节点」接入服务器或本机 GPU。")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                if rawNodes.isEmpty {
+                    Text("暂无算力节点，请先通过「添加节点」接入服务器或本机 GPU。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    Text("全部 \(rawNodes.count) 台算力节点均已部署 Jasna，已自动排除；如需调整单节点配置请在节点管理中操作（仍可修改下方参数并「仅保存为默认配置」）。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ActionPillButton(
-                            title: undeployedOnlineKeys.isEmpty ? "仅选未部署" : "仅选未部署 (\(undeployedOnlineKeys.count))",
-                            tint: .orange,
-                            variant: .tinted,
-                            size: .compact
-                        ) {
-                            selectedNodes = Set(undeployedOnlineKeys)
-                        }
-                        .disabled(undeployedOnlineKeys.isEmpty)
-
                         ActionPillButton(
                             title: "全选在线 (\(onlineKeys.count))",
                             tint: .green,
@@ -133,7 +135,7 @@ struct JasnaBatchDeploySheet: View {
                             variant: .neutral,
                             size: .compact
                         ) {
-                            selectedNodes = Set(rawNodes.map(\.nodeKey))
+                            selectedNodes = Set(deployableNodes.map(\.nodeKey))
                         }
 
                         ActionPillButton(
@@ -154,7 +156,11 @@ struct JasnaBatchDeploySheet: View {
                 }
             }
         } header: {
-            Text("选择目标算力节点 (已选 \(selectedNodes.count)/\(rawNodes.count))")
+            if deployedCount > 0 {
+                Text("选择目标算力节点 (已选 \(selectedNodes.count)/\(deployableNodes.count) · 已排除 \(deployedCount) 台已部署)")
+            } else {
+                Text("选择目标算力节点 (已选 \(selectedNodes.count)/\(deployableNodes.count))")
+            }
         }
     }
 
@@ -337,11 +343,10 @@ struct JasnaBatchDeploySheet: View {
     }
 
     private var optionsAndDefaultsSection: some View {
-        let unactivatedSelected = rawNodes.filter { selectedNodes.contains($0.nodeKey) && !$0.activated }.count
+        let unactivatedSelected = deployableNodes.filter { selectedNodes.contains($0.nodeKey) && !$0.activated }.count
         let enabledKeys = (store.jasnaKeys?.keys ?? []).filter { $0.enabled && $0.maxSlots > 0 }
         let totalParallelCapacity = store.jasnaKeys?.summary.totalProcessCapacity ?? 0
         return Section {
-            Toggle("对已部署节点同步检查更新 (update)", isOn: $updateExisting)
             Toggle("部署完成后自动使用 Key 在线激活", isOn: $autoActivate)
             if autoActivate {
                 HStack {
@@ -454,11 +459,11 @@ struct JasnaBatchDeploySheet: View {
         guard !initializedSelection else { return }
         initializedSelection = true
 
-        let undeployed = rawNodes.filter { $0.online && $0.overviewReady && !$0.jasnaInstalled && !$0.deployBusy }.map(\.nodeKey)
-        if !undeployed.isEmpty {
-            selectedNodes = Set(undeployed)
+        let readyOnline = deployableNodes.filter { $0.online && $0.overviewReady && !$0.deployBusy }.map(\.nodeKey)
+        if !readyOnline.isEmpty {
+            selectedNodes = Set(readyOnline)
         } else {
-            selectedNodes = Set(rawNodes.filter { $0.online && !$0.deployBusy }.map(\.nodeKey))
+            selectedNodes = Set(deployableNodes.filter { $0.online && !$0.deployBusy }.map(\.nodeKey))
         }
 
         if let cfg = cfgMeta?.config {
@@ -510,6 +515,12 @@ struct JasnaBatchDeploySheet: View {
     }
 
     private func submit() async {
+        let deployableKeySet = Set(deployableNodes.map(\.nodeKey))
+        let targetNodes = Array(selectedNodes.intersection(deployableKeySet))
+        guard !targetNodes.isEmpty else {
+            store.showToast(.error, title: "请至少选择一个待部署的算力节点")
+            return
+        }
         let trimmedRclone = rcloneConfig.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveSyncRclone = applyConfig && uploadMode == "rclone" && syncRcloneConfig
         if effectiveSyncRclone && trimmedRclone.isEmpty {
@@ -520,8 +531,8 @@ struct JasnaBatchDeploySheet: View {
         defer { submitting = false }
         let trimmedLocalCopy = localCopyDir.trimmingCharacters(in: .whitespacesAndNewlines)
         let payload = BatchDeployNodesRequest(
-            nodes: Array(selectedNodes),
-            update: updateExisting,
+            nodes: targetNodes,
+            update: false,
             applyConfig: applyConfig,
             workDir: applyConfig ? workDir.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             jasnaRoot: applyConfig ? jasnaRoot.trimmingCharacters(in: .whitespacesAndNewlines) : nil,

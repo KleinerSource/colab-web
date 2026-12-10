@@ -6941,3 +6941,67 @@ func TestSchedulerFreesComputeSlotForDirAndBatchUploadOnlyAndMultiGPU(t *testing
 		t.Fatalf("expected both GPUs & slots freed during dir/batch upload-only, got %+v", cands[0])
 	}
 }
+
+func TestSelectBestNodeWaitReasonOmitsKeyQuotaFull(t *testing.T) {
+	s := NewScheduler(nil, NewTaskPoolStore(""))
+	now := time.Now()
+	task := ManagedTask{
+		ID:          "mt_wait_test",
+		InputSource: "shared_path",
+		Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled", AutoUpload: true, UploadMode: "drive_mount"},
+		Dispatch:    DispatchPolicy{Mode: DispatchModeAuto},
+	}
+
+	proUninstalled := NodeScheduleCandidate{
+		NodeKey:        "ssh::pro6000",
+		Name:           "Pro 6000",
+		Online:         true,
+		OverviewReady:  true,
+		JasnaInstalled: false,
+	}
+	nodeAKeyFull := NodeScheduleCandidate{
+		NodeKey:          "g4-124",
+		Name:             "g4-124",
+		Online:           true,
+		OverviewReady:    true,
+		JasnaInstalled:   true,
+		Activated:        true,
+		DriveMounted:     true,
+		DiskFreeGB:       100,
+		AutoDispatchLimit: 1,
+		FreeSlots:        0,
+		KeyBlockedReason: "Key「JSN1」名额已满（3/3）",
+	}
+	nodeBKeyFull := NodeScheduleCandidate{
+		NodeKey:          "g4-820",
+		Name:             "g4-820",
+		Online:           true,
+		OverviewReady:    true,
+		JasnaInstalled:   true,
+		Activated:        true,
+		DriveMounted:     true,
+		DiskFreeGB:       100,
+		AutoDispatchLimit: 1,
+		FreeSlots:        0,
+		KeyBlockedReason: "Key「JSN1」名额已满（3/3）",
+	}
+
+	chosen, _, _, waitMixed := s.selectBestNodeAndKeyForTask([]NodeScheduleCandidate{proUninstalled, nodeAKeyFull, nodeBKeyFull}, task, nil, now)
+	if chosen != nil {
+		t.Fatalf("expected nil chosen node, got %+v", chosen)
+	}
+	if strings.Contains(waitMixed, "名额已满") || strings.Contains(waitMixed, "JSN1") || strings.Contains(waitMixed, "Key") {
+		t.Fatalf("expected waitReason to omit Key quota-full info, got %q", waitMixed)
+	}
+	if waitMixed != "暂无可用节点：Pro 6000: 未部署 Jasna" {
+		t.Fatalf("unexpected mixed waitReason: %q", waitMixed)
+	}
+
+	chosen2, _, _, waitBusy := s.selectBestNodeAndKeyForTask([]NodeScheduleCandidate{nodeAKeyFull, nodeBKeyFull}, task, nil, now)
+	if chosen2 != nil {
+		t.Fatalf("expected nil chosen node, got %+v", chosen2)
+	}
+	if waitBusy != "等待空闲算力槽位（2 台配置完整节点均在运行中）" {
+		t.Fatalf("unexpected all-busy waitReason: %q", waitBusy)
+	}
+}

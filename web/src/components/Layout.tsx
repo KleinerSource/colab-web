@@ -24,7 +24,6 @@ import {
 import type { AccountSummary, HealthInfo, Job, NavTab, SessionInfo, UsageInfo, WizardSource } from '../types';
 import { TAB_TO_PATH } from '../utils/router';
 import { useScrollLock } from '../utils/useScrollLock';
-import { AccountSwitcher } from './AccountSwitcher';
 import { TopbarStatusPopovers } from './TopbarStatusPopovers';
 import { OVERLAY_BACKDROP_CLASS } from './ui/Modal';
 
@@ -328,15 +327,6 @@ export const Layout: React.FC<LayoutProps> = ({
         <div className="h-16 px-4 flex items-center border-b border-slate-200 dark:border-slate-800/80">
           {brandBlock}
         </div>
-        <AccountSwitcher
-          accounts={accounts}
-          sessions={totalNodes}
-          scope={accountScope}
-          colabEnabled={colabEnabled}
-          onChangeScope={onChangeAccountScope}
-          onOpenManage={() => onSelectTab('accounts')}
-          onOpenNodes={() => onSelectTab('devices')}
-        />
         <nav className="flex-1 p-3 overflow-y-auto">{renderNavLinks(false)}</nav>
         {renderStatusFooter(false)}
       </aside>
@@ -360,24 +350,6 @@ export const Layout: React.FC<LayoutProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <AccountSwitcher
-              accounts={accounts}
-              sessions={totalNodes}
-              scope={accountScope}
-              colabEnabled={colabEnabled}
-              onChangeScope={(nextScope) => {
-                onChangeAccountScope(nextScope);
-                setMobileNavOpen(false);
-              }}
-              onOpenManage={() => {
-                onSelectTab('accounts');
-                setMobileNavOpen(false);
-              }}
-              onOpenNodes={() => {
-                onSelectTab('devices');
-                setMobileNavOpen(false);
-              }}
-            />
             <nav className="flex-1 p-3 overflow-y-auto overscroll-contain">{renderNavLinks(true)}</nav>
             {renderStatusFooter(true)}
           </aside>

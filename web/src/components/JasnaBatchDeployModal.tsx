@@ -4,7 +4,6 @@ import {
   ChevronRight,
   Download,
   Loader2,
-  RefreshCw,
   Rocket,
   Server,
   Upload,
@@ -57,13 +56,31 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
   const { pushToast } = useToast();
   const rcloneFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const deployableNodes = useMemo(
+    () => nodes.filter((n) => !n.jasna_installed),
+    [nodes]
+  );
+  const deployedCount = nodes.length - deployableNodes.length;
+  const deployableNodeKeySet = useMemo(
+    () => new Set(deployableNodes.map((n) => n.node_key)),
+    [deployableNodes]
+  );
+
   const [selectedNodes, setSelectedNodes] = useState<string[]>(() => {
-    const undeployedOnline = nodes
-      .filter((n) => n.online && n.overview_ready && !n.jasna_installed && !n.deploy_busy)
+    const deployable = nodes.filter((n) => !n.jasna_installed);
+    const undeployedOnline = deployable
+      .filter((n) => n.online && n.overview_ready && !n.deploy_busy)
       .map((n) => n.node_key);
     if (undeployedOnline.length > 0) return undeployedOnline;
-    return nodes.filter((n) => n.online && !n.deploy_busy).map((n) => n.node_key);
+    return deployable.filter((n) => n.online && !n.deploy_busy).map((n) => n.node_key);
   });
+
+  useEffect(() => {
+    setSelectedNodes((prev) => {
+      const next = prev.filter((key) => deployableNodeKeySet.has(key));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [deployableNodeKeySet]);
 
   const [applyConfig, setApplyConfig] = useState(true);
   const [workDir, setWorkDir] = useState(initialConfig?.work_dir || '~/jasna-work');
@@ -151,7 +168,6 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
   const [weightDownloadMethod, setWeightDownloadMethod] = useState<
     'auto' | 'chunked' | 'aria2c' | 'hf_cli' | 'official'
   >('auto');
-  const [updateExisting, setUpdateExisting] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [savingDefaults, setSavingDefaults] = useState(false);
@@ -159,8 +175,8 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
   const selectedSet = useMemo(() => new Set(selectedNodes), [selectedNodes]);
 
   const unactivatedSelectedNodes = useMemo(
-    () => nodes.filter((n) => selectedSet.has(n.node_key) && !n.activated),
-    [nodes, selectedSet]
+    () => deployableNodes.filter((n) => selectedSet.has(n.node_key) && !n.activated),
+    [deployableNodes, selectedSet]
   );
   const enabledKeysWithQuota = useMemo(
     () => (jasnaKeys?.keys || []).filter((k) => k.enabled && (k.max_slots ?? 3) > 0),
@@ -175,19 +191,11 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
   };
 
   const selectAllOnline = () => {
-    setSelectedNodes(nodes.filter((n) => n.online).map((n) => n.node_key));
-  };
-
-  const selectUndeployed = () => {
-    setSelectedNodes(
-      nodes
-        .filter((n) => n.online && !n.jasna_installed)
-        .map((n) => n.node_key)
-    );
+    setSelectedNodes(deployableNodes.filter((n) => n.online).map((n) => n.node_key));
   };
 
   const selectAll = () => {
-    setSelectedNodes(nodes.map((n) => n.node_key));
+    setSelectedNodes(deployableNodes.map((n) => n.node_key));
   };
 
   const handleRcloneFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -273,8 +281,9 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (selectedNodes.length === 0) {
-      pushToast({ type: 'error', title: '请至少选择一个算力节点' });
+    const targetNodes = selectedNodes.filter((key) => deployableNodeKeySet.has(key));
+    if (targetNodes.length === 0) {
+      pushToast({ type: 'error', title: '请至少选择一个待部署的算力节点' });
       return;
     }
     const effectiveSyncRclone = applyConfig && uploadMode === 'rclone' && syncRcloneConfig;
@@ -290,8 +299,8 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
     setSubmitting(true);
     try {
       const res = await api.batchDeployJasnaNodes({
-        nodes: selectedNodes,
-        update: updateExisting,
+        nodes: targetNodes,
+        update: false,
         apply_config: applyConfig,
         work_dir: applyConfig ? workDir.trim() : undefined,
         jasna_root: applyConfig ? jasnaRoot.trim() : undefined,
@@ -565,18 +574,17 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
         {/* Quick selection header */}
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+            <div className="font-semibold text-slate-800 dark:text-slate-200 flex flex-wrap items-center gap-1.5">
               <Server className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              选择目标算力节点（已选 {selectedNodes.length}/{nodes.length}）
+              <span>选择目标算力节点（已选 {selectedNodes.length}/{deployableNodes.length}）</span>
+              {deployedCount > 0 && (
+                <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400">
+                  已自动排除 {deployedCount} 台已部署
+                </span>
+              )}
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                <button
-                  type="button"
-                  onClick={selectUndeployed}
-                  className="text-amber-400 hover:underline cursor-pointer"
-                >
-                  仅选未部署
-                </button>
+            {deployableNodes.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
                 <button
                   type="button"
                   onClick={selectAllOnline}
@@ -599,15 +607,18 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                   清空
                 </button>
               </div>
-            </div>
+            )}
+          </div>
 
-            {nodes.length === 0 ? (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 text-slate-500">
-                当前暂无已添加的算力节点，请先通过「添加节点向导」接入本机 GPU、SSH 服务器或 Colab 设备。
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
-                {nodes.map((n) => {
+          {deployableNodes.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 text-slate-500 dark:text-slate-400 leading-relaxed">
+              {nodes.length === 0
+                ? '当前暂无已添加的算力节点，请先通过「添加节点向导」接入本机 GPU、SSH 服务器或 Colab 设备。'
+                : `全部 ${nodes.length} 台算力节点均已部署 Jasna，已自动排除；如需升级或调整单节点配置，请在对应节点管理中操作（仍可在右侧修改参数并点击「仅保存默认配置」）。`}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
+              {deployableNodes.map((n) => {
                   const checked = selectedSet.has(n.node_key);
                   const badge = getNodeReadinessBadge(n);
                   const gpuText = formatGPUSummary(n.gpus);
@@ -688,7 +699,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
             </span>
           </label>
 
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 divide-y divide-slate-200/80 dark:divide-slate-800/80 overflow-hidden">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 overflow-hidden">
             <div
               className={`px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-colors ${
                 downloadWeights ? 'bg-amber-500/[0.04] dark:bg-amber-500/[0.06]' : ''
@@ -735,39 +746,6 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                 </div>
               )}
             </div>
-
-            <label
-              className={`px-3.5 py-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-100/70 dark:hover:bg-slate-900/50 transition-colors ${
-                updateExisting ? 'bg-amber-500/[0.04] dark:bg-amber-500/[0.06]' : ''
-              }`}
-            >
-              <span className="flex items-start gap-2.5 min-w-0 flex-1">
-                <input
-                  type="checkbox"
-                  checked={updateExisting}
-                  onChange={(e) => setUpdateExisting(e.target.checked)}
-                  className="mt-0.5 accent-amber-500 shrink-0"
-                />
-                <span className="min-w-0 space-y-0.5">
-                  <span className="flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
-                    <RefreshCw className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400 shrink-0" />
-                    <span>对已部署 Jasna 的所选节点同步检查升级</span>
-                  </span>
-                  <span className="block text-[11px] text-slate-500 dark:text-slate-400">
-                    自动执行 update 检查并更新至目标版本
-                  </span>
-                </span>
-              </span>
-              <code
-                className={`text-[10px] font-mono px-1.5 py-0.5 rounded border shrink-0 transition-colors ${
-                  updateExisting
-                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300'
-                    : 'border-slate-300/80 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                update
-              </code>
-            </label>
           </div>
 
           <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-2">

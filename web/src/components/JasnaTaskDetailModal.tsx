@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   Clock,
   CloudUpload,
   Copy,
@@ -280,49 +281,63 @@ function resolveOutputMediaSummary(params: {
   });
 }
 
-function renderMediaBadgeStrip(label: string, summary: ResolvedMediaSummary) {
+function renderMediaBadgeStrip(
+  label: string,
+  summary: ResolvedMediaSummary,
+  opts?: { accentLabel?: boolean },
+) {
   const parts = formatMediaSummaryParts(summary);
   if (parts.length === 0) return null;
   const resText = formatResolution(summary.video_width, summary.video_height);
   const brText = formatBitrate(summary.bitrate_bps);
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      <span className="text-slate-500">{label}</span>
-      {summary.isMulti && summary.videoCount > 0 && (
-        <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
-          共 {summary.videoCount} 部
-        </span>
-      )}
-      {formatBytes(summary.file_size_bytes) && (
-        <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20 text-sky-600 dark:text-sky-300">
-          大小 {formatBytes(summary.file_size_bytes)}
-        </span>
-      )}
-      {formatMediaDuration(summary.media_duration_sec) && (
-        <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-300">
-          时长 {formatMediaDuration(summary.media_duration_sec)}
-        </span>
-      )}
-      {formatFrameCount(summary.frame_count) && (
-        <span className="px-1.5 py-0.5 rounded bg-violet-500/10 border border-violet-500/20 text-violet-600 dark:text-violet-300">
-          帧数 {formatFrameCount(summary.frame_count)}
-        </span>
-      )}
-      {formatFPS(summary.fps) && (
-        <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-300">
-          {formatFPS(summary.fps)}
-        </span>
-      )}
-      {resText && (
-        <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/20 text-indigo-600 dark:text-indigo-300">
-          分辨率 {resText}
-        </span>
-      )}
-      {brText && (
-        <span className="px-1.5 py-0.5 rounded bg-teal-500/10 border border-teal-500/20 text-teal-600 dark:text-teal-300">
-          码率 {brText}
-        </span>
-      )}
+    <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
+      <span
+        className={`sm:w-20 shrink-0 text-[11px] font-medium select-none ${
+          opts?.accentLabel
+            ? 'text-emerald-600 dark:text-emerald-400'
+            : 'text-slate-500 dark:text-slate-400'
+        }`}
+      >
+        {label}
+      </span>
+      <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1 text-[11px] font-mono">
+        {summary.isMulti && summary.videoCount > 0 && (
+          <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+            共 {summary.videoCount} 部
+          </span>
+        )}
+        {formatBytes(summary.file_size_bytes) && (
+          <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20 text-sky-600 dark:text-sky-300">
+            大小 {formatBytes(summary.file_size_bytes)}
+          </span>
+        )}
+        {formatMediaDuration(summary.media_duration_sec) && (
+          <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-300">
+            时长 {formatMediaDuration(summary.media_duration_sec)}
+          </span>
+        )}
+        {formatFrameCount(summary.frame_count) && (
+          <span className="px-1.5 py-0.5 rounded bg-violet-500/10 border border-violet-500/20 text-violet-600 dark:text-violet-300">
+            帧数 {formatFrameCount(summary.frame_count)}
+          </span>
+        )}
+        {formatFPS(summary.fps) && (
+          <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-300">
+            {formatFPS(summary.fps)}
+          </span>
+        )}
+        {resText && (
+          <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/20 text-indigo-600 dark:text-indigo-300">
+            分辨率 {resText}
+          </span>
+        )}
+        {brText && (
+          <span className="px-1.5 py-0.5 rounded bg-teal-500/10 border border-teal-500/20 text-teal-600 dark:text-teal-300">
+            码率 {brText}
+          </span>
+        )}
+      </div>
     </div>
   );
 }
@@ -361,10 +376,61 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
   onOpenManagedLogs,
 }) => {
   const [reassignNode, setReassignNode] = useState('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useEffect(() => {
     setReassignNode('');
-  }, [managedTask?.id]);
+    setCopiedKey(null);
+  }, [managedTask?.id, task?.id]);
+
+  const handleCopyPath = (key: string, text: string) => {
+    if (!text) return;
+    try {
+      void navigator.clipboard?.writeText(text);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey((prev) => (prev === key ? null : prev));
+    }, 1500);
+  };
+
+  const renderPathRow = (
+    key: string,
+    label: string,
+    value: React.ReactNode,
+    opts?: { valueClassName?: string; copyText?: string },
+  ) => (
+    <div
+      key={key}
+      className="flex items-start gap-2 rounded-lg bg-white/80 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800/80 px-2.5 py-1.5 text-[11px]"
+    >
+      <span className="w-24 sm:w-28 shrink-0 text-slate-500 select-none leading-5">{label}</span>
+      <span
+        className={`min-w-0 flex-1 font-mono break-all leading-5 ${
+          opts?.valueClassName || 'text-slate-700 dark:text-slate-300'
+        }`}
+      >
+        {value}
+      </span>
+      {opts?.copyText && (
+        <button
+          type="button"
+          onClick={() => handleCopyPath(key, opts.copyText!)}
+          title="复制路径"
+          aria-label={`复制${label}`}
+          className="shrink-0 p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
+        >
+          {copiedKey === key ? (
+            <Check className="w-3.5 h-3.5 text-emerald-500" />
+          ) : (
+            <Copy className="w-3.5 h-3.5" />
+          )}
+        </button>
+      )}
+    </div>
+  );
 
   useEffect(() => {
     if (!task && !managedTask) return;
@@ -767,103 +833,144 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
         )}
 
         {/* Timing & Paths */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2 text-xs">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-slate-600 dark:text-slate-400">
-                <span className="inline-flex items-center gap-1">
-                  <Clock className="w-3 h-3 text-slate-500" />
-                  创建: {formatTaskTime(managedTask.created_at)}
-                </span>
-                {managedTask.dispatched_at && (
-                  <span>派发: {formatTaskTime(managedTask.dispatched_at)}</span>
-                )}
-                <span>
-                  结束: {managedTask.finished_at ? formatTaskTime(managedTask.finished_at) : '--'}
-                </span>
-                <span className="text-emerald-400">
-                  {isQueued
-                    ? '耗时: 待调度'
-                    : `${isRunning ? '已耗时' : '总耗时'}: ${formatTaskDuration(displayDurationSec)}`}
-                </span>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2.5 text-xs">
+          {/* Zone 1: Timing overview tiles */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+            <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+              <div className="text-slate-500">创建时间</div>
+              <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                {formatTaskTime(managedTask.created_at)}
               </div>
+            </div>
+            <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+              <div className="text-slate-500">派发时间</div>
+              <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                {managedTask.dispatched_at ? formatTaskTime(managedTask.dispatched_at) : '--'}
+              </div>
+            </div>
+            <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+              <div className="text-slate-500">结束时间</div>
+              <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                {managedTask.finished_at ? formatTaskTime(managedTask.finished_at) : '--'}
+              </div>
+            </div>
+            <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+              <div className="text-slate-500">
+                {isQueued ? '耗时' : isRunning ? '已耗时' : '总耗时'}
+              </div>
+              <div
+                className={`font-mono font-semibold truncate ${
+                  isQueued ? 'text-slate-500 dark:text-slate-400' : 'text-emerald-600 dark:text-emerald-400'
+                }`}
+              >
+                {isQueued ? '待调度' : formatTaskDuration(displayDurationSec)}
+              </div>
+            </div>
+          </div>
 
-              <div className="space-y-1 text-[11px] font-mono text-slate-400 break-all">
-                <div>
-                  <span className="text-slate-500">输入来源: </span>
-                  {sourceDisplay}
-                </div>
-                {renderMediaBadgeStrip(
-                  `${hasManagedOutputMedia ? '源' : ''}${managedMediaSummary.isMulti ? '视频统计: ' : '视频信息: '}`,
-                  managedMediaSummary,
-                )}
-                {renderMediaBadgeStrip(
-                  managedOutputMediaSummary.isMulti ? '编码后统计: ' : '编码后视频: ',
-                  managedOutputMediaSummary,
-                )}
-                {task?.input_path && task.input_source !== 'dir' && task.input_path !== sourceDisplay && (
-                  <div>
-                    <span className="text-slate-500">输入视频: </span>
-                    {task.input_path}
-                  </div>
-                )}
-                {resolvedOutputPath && (
-                  <div>
-                    <span className="text-slate-500">实际输出路径: </span>
-                    {resolvedOutputPath}
-                  </div>
-                )}
-                {resolvedRemotePath ? (
-                  <div className="text-indigo-500 dark:text-indigo-400">
-                    <span className="text-slate-500">上传目录 (已上传): </span>
-                    {resolvedRemotePath}
-                  </div>
-                ) : spec.mode === 'run' ? (
-                  effectiveAutoUpload && managedTask.state !== 'succeeded' ? (
-                    isPendingDynamicNodeUpload ? (
-                      <div className="text-sky-600 dark:text-sky-400">
-                        <span className="text-slate-500">上传策略: </span>
-                        按执行节点配置（派发后随分配设备生效）
-                      </div>
-                    ) : (
-                      <div className="text-sky-600 dark:text-sky-400">
-                        <span className="text-slate-500">当前上传路径: </span>
-                        {effectiveUploadDisplayPath || '未配置路径'}
-                        {uploadChannelLabel ? ` (${uploadChannelLabel})` : ''}
-                        {!managedTask.assigned_node && managedTask.dispatch.mode !== 'pinned'
-                          ? ' · 派发后按执行节点生效'
-                          : ''}
-                      </div>
+          {/* Zone 2: Source & encoded video metric pills */}
+          {(formatMediaSummaryParts(managedMediaSummary).length > 0 || hasManagedOutputMedia) && (
+            <div className="border-t border-slate-200/80 dark:border-slate-800/80 pt-2.5 space-y-2">
+              {renderMediaBadgeStrip(
+                `${hasManagedOutputMedia ? '源' : ''}${managedMediaSummary.isMulti ? '视频统计' : '视频信息'}`,
+                managedMediaSummary,
+              )}
+              {renderMediaBadgeStrip(
+                managedOutputMediaSummary.isMulti ? '编码后统计' : '编码后视频',
+                managedOutputMediaSummary,
+                { accentLabel: true },
+              )}
+            </div>
+          )}
+
+          {/* Zone 3: Structured path rows */}
+          <div className="border-t border-slate-200/80 dark:border-slate-800/80 pt-2.5 space-y-1.5">
+            {renderPathRow('managed-source', '输入来源', sourceDisplay, {
+              copyText: sourceDisplay !== '-' ? sourceDisplay : undefined,
+            })}
+            {task?.input_path &&
+              task.input_source !== 'dir' &&
+              task.input_path !== sourceDisplay &&
+              renderPathRow('managed-input-video', '输入视频', task.input_path, {
+                copyText: task.input_path,
+              })}
+            {resolvedOutputPath &&
+              renderPathRow('managed-output', '输出路径', resolvedOutputPath, {
+                copyText: resolvedOutputPath,
+              })}
+            {resolvedRemotePath
+              ? renderPathRow('managed-remote', '上传目录 (已上传)', resolvedRemotePath, {
+                  valueClassName: 'text-indigo-600 dark:text-indigo-400',
+                  copyText: resolvedRemotePath,
+                })
+              : spec.mode === 'run'
+              ? effectiveAutoUpload && managedTask.state !== 'succeeded'
+                ? isPendingDynamicNodeUpload
+                  ? renderPathRow(
+                      'managed-upload-policy',
+                      '上传策略',
+                      '按执行节点配置（派发后随分配设备生效）',
+                      { valueClassName: 'text-sky-600 dark:text-sky-400 font-sans' },
                     )
-                  ) : (
-                    <div>
-                      <span className="text-slate-500">上传目录: </span>
-                      <span className="text-rose-600 dark:text-rose-400 font-semibold">
-                        仅保留本地（未上传云端）
-                      </span>
-                    </div>
-                  )
-                ) : null}
-                {task && !task.local_only && (
-                  <div>
-                    <span className="text-slate-500">tmux 会话: </span>
-                    {task.tmux_session} ({task.tmux_alive ? '运行中' : '已退出'})
-                  </div>
-                )}
-                {supportsMultiGPU && (gpuIdxStr || gpus.length > 1) && (
-                  <div>
-                    <span className="text-slate-500">计算显卡: </span>
+                  : renderPathRow(
+                      'managed-upload-target',
+                      '当前上传路径',
+                      `${effectiveUploadDisplayPath || '未配置路径'}${
+                        uploadChannelLabel ? ` (${uploadChannelLabel})` : ''
+                      }${
+                        !managedTask.assigned_node && managedTask.dispatch.mode !== 'pinned'
+                          ? ' · 派发后按执行节点生效'
+                          : ''
+                      }`,
+                      {
+                        valueClassName: 'text-sky-600 dark:text-sky-400',
+                        copyText: effectiveUploadDisplayPath || undefined,
+                      },
+                    )
+                : renderPathRow('managed-local-only', '上传目录', '仅保留本地（未上传云端）', {
+                    valueClassName: 'text-rose-600 dark:text-rose-400 font-semibold font-sans',
+                  })
+              : null}
+          </div>
+
+          {/* Zone 4: Compact runtime metadata footer */}
+          {((task && !task.local_only) ||
+            (supportsMultiGPU && (gpuIdxStr || gpus.length > 1)) ||
+            Boolean(managedTask.remote_task_id)) && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/70 text-[11px] font-mono text-slate-500">
+              {task && !task.local_only && (
+                <span className="inline-flex items-center gap-1.5">
+                  <span>tmux:</span>
+                  <span className="text-slate-700 dark:text-slate-300">{task.tmux_session}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] leading-none font-sans ${
+                      task.tmux_alive
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-slate-200/80 dark:bg-slate-800 text-slate-500'
+                    }`}
+                  >
+                    {task.tmux_alive ? '运行中' : '已退出'}
+                  </span>
+                </span>
+              )}
+              {supportsMultiGPU && (gpuIdxStr || gpus.length > 1) && (
+                <span>
+                  显卡:{' '}
+                  <span className="text-slate-700 dark:text-slate-300">
                     {gpuIdxStr
                       ? `GPU #${gpuIdxStr}${matchedGPU ? ` (${matchedGPU.name})` : ''}`
                       : '自动选择空闲 GPU'}
-                  </div>
-                )}
-                {managedTask.remote_task_id && (
-                  <div>
-                    <span className="text-slate-500">远端任务 ID: </span>
-                    {managedTask.remote_task_id}
-                  </div>
-                )}
-              </div>
+                  </span>
+                </span>
+              )}
+              {managedTask.remote_task_id && (
+                <span>
+                  远端 ID: <span className="text-slate-700 dark:text-slate-300">{managedTask.remote_task_id}</span>
+                </span>
+              )}
             </div>
+          )}
+        </div>
 
             {/* Full Local TaskSpec Parameter Grid */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2">
@@ -1332,129 +1439,157 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
       <TaskStageProgress task={task} showPercent={false} />
 
       {/* Timing & Paths */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2 text-xs">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-slate-600 dark:text-slate-400">
-              <span className="inline-flex items-center gap-1">
-                <Clock className="w-3 h-3 text-slate-500" />
-                {task.stage === 'waiting'
-                  ? `入队: ${formatTaskTime(task.queued_at || task.created_at)}`
-                  : `开始: ${formatTaskTime(task.started_at || task.created_at)}`}
-              </span>
-              <span>
-                结束:{' '}
-                {task.finished_at
-                  ? formatTaskTime(task.finished_at)
-                  : ['succeeded', 'failed', 'cancelled'].includes(task.stage)
-                  ? formatTaskTime(task.updated_at)
-                  : '--'}
-              </span>
-              <span className="text-emerald-400">
-                {task.stage === 'waiting'
-                  ? '耗时: 等待中'
-                  : `${isRunning ? '已耗时' : '总耗时'}: ${formatTaskDuration(task.duration_sec)}`}
-              </span>
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2.5 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+          <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+            <div className="text-slate-500">{task.stage === 'waiting' ? '入队时间' : '开始时间'}</div>
+            <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
+              {task.stage === 'waiting'
+                ? formatTaskTime(task.queued_at || task.created_at)
+                : formatTaskTime(task.started_at || task.created_at)}
             </div>
+          </div>
+          <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+            <div className="text-slate-500">结束时间</div>
+            <div className="font-mono text-slate-800 dark:text-slate-200 truncate">
+              {task.finished_at
+                ? formatTaskTime(task.finished_at)
+                : ['succeeded', 'failed', 'cancelled'].includes(task.stage)
+                ? formatTaskTime(task.updated_at)
+                : '--'}
+            </div>
+          </div>
+          <div className="rounded-lg bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5">
+            <div className="text-slate-500">
+              {task.stage === 'waiting' ? '耗时' : isRunning ? '已耗时' : '总耗时'}
+            </div>
+            <div
+              className={`font-mono font-semibold truncate ${
+                task.stage === 'waiting'
+                  ? 'text-slate-500 dark:text-slate-400'
+                  : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {task.stage === 'waiting' ? '等待中' : formatTaskDuration(task.duration_sec)}
+            </div>
+          </div>
+        </div>
 
-            <div className="space-y-1 text-[11px] font-mono text-slate-400 break-all">
-              {(task.video_url || task.input_rclone_path) && (
-                <div>
-                  <span className="text-slate-500">输入来源: </span>
-                  {task.video_url || task.input_rclone_path}
-                </div>
+        {(() => {
+          const taskMediaSummary = resolveAggregateMediaSummary({
+            inputSource: task.input_source,
+            fileSizeBytes: task.file_size_bytes,
+            mediaDurationSec: task.media_duration_sec,
+            frameCount: task.frame_count,
+            fps: task.fps,
+            videoWidth: task.video_width,
+            videoHeight: task.video_height,
+            bitrateBps: task.bitrate_bps,
+            items: task.items,
+            totalItems: task.total_items,
+          });
+          const taskOutputSummary = resolveOutputMediaSummary({
+            inputSource: task.input_source,
+            outputMedia: task.output_media,
+            items: task.items,
+          });
+          const hasSourceMedia = formatMediaSummaryParts(taskMediaSummary).length > 0;
+          const hasOutputMedia = formatMediaSummaryParts(taskOutputSummary).length > 0;
+          if (!hasSourceMedia && !hasOutputMedia) return null;
+          return (
+            <div className="border-t border-slate-200/80 dark:border-slate-800/80 pt-2.5 space-y-2">
+              {renderMediaBadgeStrip(
+                `${hasOutputMedia ? '源' : ''}${taskMediaSummary.isMulti ? '视频统计' : '视频信息'}`,
+                taskMediaSummary,
               )}
-              {task.input_dir && (
-                <div>
-                  <span className="text-slate-500">输入目录: </span>
-                  {task.input_dir}
-                </div>
+              {renderMediaBadgeStrip(
+                taskOutputSummary.isMulti ? '编码后统计' : '编码后视频',
+                taskOutputSummary,
+                { accentLabel: true },
               )}
-              {task.input_path && task.input_source !== 'dir' && (
-                <div>
-                  <span className="text-slate-500">输入视频: </span>
-                  {task.input_path}
-                </div>
-              )}
-              {(() => {
-                const taskMediaSummary = resolveAggregateMediaSummary({
-                  inputSource: task.input_source,
-                  fileSizeBytes: task.file_size_bytes,
-                  mediaDurationSec: task.media_duration_sec,
-                  frameCount: task.frame_count,
-                  fps: task.fps,
-                  videoWidth: task.video_width,
-                  videoHeight: task.video_height,
-                  bitrateBps: task.bitrate_bps,
-                  items: task.items,
-                  totalItems: task.total_items,
-                });
-                const taskOutputSummary = resolveOutputMediaSummary({
-                  inputSource: task.input_source,
-                  outputMedia: task.output_media,
-                  items: task.items,
-                });
-                const hasOutputMedia = formatMediaSummaryParts(taskOutputSummary).length > 0;
-                return (
-                  <>
-                    {renderMediaBadgeStrip(
-                      `${hasOutputMedia ? '源' : ''}${taskMediaSummary.isMulti ? '视频统计: ' : '视频信息: '}`,
-                      taskMediaSummary,
-                    )}
-                    {renderMediaBadgeStrip(
-                      taskOutputSummary.isMulti ? '编码后统计: ' : '编码后视频: ',
-                      taskOutputSummary,
-                    )}
-                  </>
-                );
-              })()}
-              {(task.output_dir || task.output_path) && (
-                <div>
-                  <span className="text-slate-500">输出路径: </span>
-                  {task.output_path || task.output_dir}
-                </div>
-              )}
-              {task.remote_path ? (
-                <div className="text-indigo-500 dark:text-indigo-400">
-                  <span className="text-slate-500">上传目录 (已上传): </span>
-                  {task.remote_path}
-                </div>
-              ) : task.mode === 'run' ? (
-                task.auto_upload && task.upload_mode && task.upload_mode !== 'none' && task.stage !== 'succeeded' ? (
-                  <div className="text-sky-600 dark:text-sky-400">
-                    <span className="text-slate-500">当前上传路径: </span>
-                    {resolveUploadTargetDisplayPath(
-                      (task.upload_mode === 'local_dir' ? task.local_copy_dir : task.drive_dest) || '',
-                      task.output_path || '',
-                      task.upload_suffix || '',
-                      task.input_source,
-                      task.output_dir,
-                    ) || '未配置路径'}{' '}
-                    ({formatUploadModeLabel(task.upload_mode)})
-                  </div>
-                ) : (
-                  <div>
-                    <span className="text-slate-500">上传目录: </span>
-                    <span className="text-rose-600 dark:text-rose-400 font-semibold">
-                      仅保留本地（未上传云端）
-                    </span>
-                  </div>
-                )
-              ) : null}
-              {!task.local_only && (
-                <div>
-                  <span className="text-slate-500">tmux 会话: </span>
-                  {task.tmux_session} ({task.tmux_alive ? '运行中' : '已退出'})
-                </div>
-              )}
-              {supportsMultiGPU && (gpuIdxStr || gpus.length > 1) && (
-                <div>
-                  <span className="text-slate-500">计算显卡: </span>
+            </div>
+          );
+        })()}
+
+        <div className="border-t border-slate-200/80 dark:border-slate-800/80 pt-2.5 space-y-1.5">
+          {(task.video_url || task.input_rclone_path) &&
+            renderPathRow('standalone-src', '输入来源', task.video_url || task.input_rclone_path, {
+              copyText: task.video_url || task.input_rclone_path,
+            })}
+          {task.input_dir &&
+            renderPathRow('standalone-dir', '输入目录', task.input_dir, {
+              copyText: task.input_dir,
+            })}
+          {task.input_path &&
+            task.input_source !== 'dir' &&
+            renderPathRow('standalone-input', '输入视频', task.input_path, {
+              copyText: task.input_path,
+            })}
+          {(task.output_dir || task.output_path) &&
+            renderPathRow('standalone-output', '输出路径', task.output_path || task.output_dir, {
+              copyText: task.output_path || task.output_dir,
+            })}
+          {task.remote_path
+            ? renderPathRow('standalone-remote', '上传目录 (已上传)', task.remote_path, {
+                valueClassName: 'text-indigo-600 dark:text-indigo-400',
+                copyText: task.remote_path,
+              })
+            : task.mode === 'run'
+            ? task.auto_upload && task.upload_mode && task.upload_mode !== 'none' && task.stage !== 'succeeded'
+              ? (() => {
+                  const uploadTarget = resolveUploadTargetDisplayPath(
+                    (task.upload_mode === 'local_dir' ? task.local_copy_dir : task.drive_dest) || '',
+                    task.output_path || '',
+                    task.upload_suffix || '',
+                    task.input_source,
+                    task.output_dir,
+                  );
+                  return renderPathRow(
+                    'standalone-upload',
+                    '当前上传路径',
+                    `${uploadTarget || '未配置路径'} (${formatUploadModeLabel(task.upload_mode)})`,
+                    {
+                      valueClassName: 'text-sky-600 dark:text-sky-400',
+                      copyText: uploadTarget || undefined,
+                    },
+                  );
+                })()
+              : renderPathRow('standalone-local-only', '上传目录', '仅保留本地（未上传云端）', {
+                  valueClassName: 'text-rose-600 dark:text-rose-400 font-semibold font-sans',
+                })
+            : null}
+        </div>
+
+        {(!task.local_only || (supportsMultiGPU && (gpuIdxStr || gpus.length > 1))) && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/70 text-[11px] font-mono text-slate-500">
+            {!task.local_only && (
+              <span className="inline-flex items-center gap-1.5">
+                <span>tmux:</span>
+                <span className="text-slate-700 dark:text-slate-300">{task.tmux_session}</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] leading-none font-sans ${
+                    task.tmux_alive
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-slate-200/80 dark:bg-slate-800 text-slate-500'
+                  }`}
+                >
+                  {task.tmux_alive ? '运行中' : '已退出'}
+                </span>
+              </span>
+            )}
+            {supportsMultiGPU && (gpuIdxStr || gpus.length > 1) && (
+              <span>
+                显卡:{' '}
+                <span className="text-slate-700 dark:text-slate-300">
                   {gpuIdxStr
                     ? `GPU #${gpuIdxStr}${matchedGPU ? ` (${matchedGPU.name})` : ''}`
                     : '自动选择空闲 GPU'}
-                </div>
-              )}
-            </div>
+                </span>
+              </span>
+            )}
           </div>
+        )}
+      </div>
 
           {/* Runtime Task Parameters Grid */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2">

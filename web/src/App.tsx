@@ -45,7 +45,8 @@ const AppInner: React.FC = () => {
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
   const [defaultAccountId, setDefaultAccountId] = useState<string>('default');
   const [accountScope, setAccountScope] = useState<string>(() => {
-    return localStorage.getItem('colab_account_scope') || 'all';
+    const saved = localStorage.getItem('colab_account_scope') || 'all';
+    return saved.startsWith('provider:') ? 'all' : saved;
   });
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [sessionsLoaded, setSessionsLoaded] = useState(false);

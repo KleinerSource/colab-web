@@ -1360,6 +1360,19 @@ func (s *Scheduler) selectBestNodeForTask(all []NodeScheduleCandidate, task Mana
 	return picked, reason
 }
 
+func isKeyQuotaFullWaitReason(reason string) bool {
+	if reason == "" {
+		return false
+	}
+	if strings.Contains(reason, "冷却") || strings.Contains(reason, "15 分钟限制") {
+		return false
+	}
+	return strings.Contains(reason, "名额已满") ||
+		strings.Contains(reason, "已达全局并行上限") ||
+		strings.Contains(reason, "可用名额为 0") ||
+		strings.Contains(reason, "暂无可用 Jasna Key 配额")
+}
+
 func (s *Scheduler) selectBestNodeAndKeyForTask(all []NodeScheduleCandidate, task ManagedTask, keyUsage map[string]*globalKeyRuntimeState, now time.Time) (chosen *NodeScheduleCandidate, chosenKeyID, chosenKeyName, waitReason string) {
 	scoped := filterCandidatesByPolicy(all, task.Dispatch)
 	if len(scoped) == 0 {
@@ -1383,7 +1396,10 @@ func (s *Scheduler) selectBestNodeAndKeyForTask(all []NodeScheduleCandidate, tas
 	allBusyOnly := true
 
 	for _, c := range scoped {
-		nodeCfg := s.mgr.sessionJasnaConfig(c.NodeKey)
+		var nodeCfg config.JasnaConfig
+		if s.mgr != nil {
+			nodeCfg = s.mgr.sessionJasnaConfig(c.NodeKey)
+		}
 		ok, reason := checkNodeEligibleForTask(c, task, nodeCfg)
 		var kid, kname string
 		if ok && task.Spec.Mode != "trial" && keyUsage != nil {
@@ -1398,6 +1414,9 @@ func (s *Scheduler) selectBestNodeAndKeyForTask(all []NodeScheduleCandidate, tas
 		if ok {
 			eligible = append(eligible, candPick{cand: c, keyID: kid, keyName: kname})
 		} else {
+			if isKeyQuotaFullWaitReason(reason) {
+				continue
+			}
 			if !strings.Contains(reason, "槽位已满") && !strings.Contains(reason, "正在探测") && !strings.Contains(reason, "全局上限") {
 				allBusyOnly = false
 			}
@@ -1407,7 +1426,10 @@ func (s *Scheduler) selectBestNodeAndKeyForTask(all []NodeScheduleCandidate, tas
 
 	if len(eligible) == 0 {
 		if allBusyOnly && len(scoped) > 0 {
-			return nil, "", "", fmt.Sprintf("等待空闲算力槽位（%d 台配置完整节点均在运行中或 Key 满载）", len(scoped))
+			return nil, "", "", fmt.Sprintf("等待空闲算力槽位（%d 台配置完整节点均在运行中）", len(scoped))
+		}
+		if len(reasons) == 0 {
+			return nil, "", "", "等待空闲算力槽位"
 		}
 		return nil, "", "", "暂无可用节点：" + strings.Join(reasons, "；")
 	}

@@ -194,7 +194,7 @@ func (s *Server) handleRetryManagedTask(w http.ResponseWriter, r *http.Request) 
 	}
 	t, err := s.jasna.RetryManagedTask(r.Context(), id, req)
 	if err != nil {
-		s.recordEvent(eventlog.LevelError, eventlog.CategoryJasna, "jasna.task_resume_failed", fmt.Sprintf("重试/续传任务失败 (%s)", id), extractErrDetail(err), "", id, "jasna")
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryJasna, "jasna.task_resume_failed", fmt.Sprintf("重试/恢复编码任务失败 (%s)", id), extractErrDetail(err), "", id, "jasna")
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}

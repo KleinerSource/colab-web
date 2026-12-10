@@ -1711,7 +1711,7 @@ struct HistoryManagedTaskCard: View {
 
             HStack(spacing: 8) {
                 if task.canResumeInPlace {
-                    ActionPillButton(title: "原节点续传", icon: "arrow.clockwise", tint: .orange, variant: .tinted, size: .compact, isLoading: isBusy) {
+                    ActionPillButton(title: "恢复编码", icon: "arrow.clockwise", tint: .orange, variant: .tinted, size: .compact, isLoading: isBusy) {
                         onResumeInPlace()
                     }
                 }

@@ -141,17 +141,16 @@ struct JasnaTaskCardView: View {
             result.append(HeaderBadgeItem(id: "queue", text: "排队 #\(task.queuePosition ?? 1)", color: .orange, icon: "clock"))
         }
         if task.resumeCount > 0 {
-            result.append(HeaderBadgeItem(id: "resume_cnt", text: "续传 \(task.resumeCount) 次", color: .blue, icon: "arrow.clockwise"))
+            result.append(HeaderBadgeItem(id: "resume_cnt", text: "恢复 \(task.resumeCount) 次", color: .blue, icon: "arrow.clockwise"))
         } else if task.hasResumeCache && !task.isActive {
-            result.append(HeaderBadgeItem(id: "resume_cache", text: "可续传缓存", color: .teal, icon: "archivebox"))
+            result.append(HeaderBadgeItem(id: "resume_cache", text: "含断点缓存", color: .teal, icon: "archivebox"))
         }
         return result
     }
 
     private var canTriggerUploadRetry: Bool {
-        guard task.localOnly != true, !task.tmuxAlive else { return false }
-        if task.stage == "failed" && task.lastStage == "uploading" { return true }
-        return task.isFinished && task.mode == "run" && !(task.outputPath ?? "").isEmpty
+        guard task.localOnly != true, !task.tmuxAlive, task.mode == "run", !(task.outputPath ?? "").isEmpty else { return false }
+        return task.stage == "succeeded" || (task.stage == "failed" && task.lastStage == "uploading")
     }
 
     var body: some View {
@@ -213,7 +212,7 @@ struct JasnaTaskCardView: View {
             } else {
                 if task.canResume && !isResuming {
                     Button(action: onResume) {
-                        Label("断点续传", systemImage: "arrow.clockwise.circle")
+                        Label("恢复编码", systemImage: "arrow.clockwise.circle")
                     }
                 }
                 if canTriggerUploadRetry {
@@ -622,7 +621,7 @@ struct JasnaTaskCardView: View {
         } else {
             if task.canResume {
                 ActionPillButton(
-                    title: isResuming ? "恢复中..." : "断点续传",
+                    title: isResuming ? "恢复中..." : "恢复编码",
                     icon: "arrow.clockwise",
                     tint: .blue,
                     variant: .tinted,

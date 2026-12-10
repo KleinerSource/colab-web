@@ -663,6 +663,7 @@ func hasRunBoundaryBetween(segment string) bool {
 	return strings.Contains(segment, "用户手动取消") ||
 		strings.Contains(segment, "执行失败") ||
 		strings.Contains(segment, "断点续传") ||
+		strings.Contains(segment, "恢复编码") ||
 		strings.Contains(segment, "正式处理成功") ||
 		strings.Contains(segment, "试用结束") ||
 		strings.Contains(segment, "[jasna-studio] 错误：") ||

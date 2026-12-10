@@ -16,6 +16,8 @@
 
 ### 功能与体验优化
 
+- **统一 Jasna 任务断点恢复操作命名（Web + iOS + 服务端）**：将所有推理/编码任务恢复相关的「续传 / 断点续传 / 原节点续传」按钮及提示文案统一更名为语义更清晰的「**恢复编码**」（队列图标提示同步调整为「原节点恢复编码」，计数徽章调整为「已恢复 N 次」），彻底避免与文件上传（`传GD / 重试上传`）混淆；直链下载与模型权重传输场景的「断点续传」表述保持不变。
+- **收紧历史与详情页「传GD / 重试上传」按钮展示条件（[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaTaskDetailModal.tsx`](web/src/components/JasnaTaskDetailModal.tsx)、[`JasnaTaskCardView.swift`](ios/ColabManager/Features/Jasna/JasnaTaskCardView.swift)、[`JasnaTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskDetailSheet.swift)、[`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)）**：仅对已完成（`succeeded`）或在上传阶段失败/重试中（`uploading`）的正式任务展示「传GD / 重试上传」入口，避免已取消或在推理阶段失败的未完成任务误显上传按钮。
 - **Jasna 推理与文件上传/归档流水线解耦（Worker `2.7.2` + 服务端调度器 + 进度聚合）**：
   - **批量模式（`batch`）与目录模式（`dir`）后台异步上传/归档（[`task.go`](cmd/colab-worker/task.go)、[`upload.go`](cmd/colab-worker/upload.go)、[`main.go`](cmd/colab-worker/main.go)）**：`colab-worker` 升级至 `2.7.2`；`post-export-hook` 新增 `--async-upload` 与 `--dir-exports` 异步上报，rclone 上传、Google Drive 挂载拷贝与本地归档全部转入后台 FIFO 协程执行，不再阻塞下一部视频的下载与 Jasna 编码；当批量/目录任务全部推理完成后立即切换为纯上传态并提前释放算力与 Key 并发槽位，节点等待队列及多节点任务池调度器可在上传未结束前立即启动下一个任务。
   - **单任务源视频提前清理与多子进程可中断取消（[`task.go`](cmd/colab-worker/task.go)、[`upload.go`](cmd/colab-worker/upload.go)）**：单任务在 Jasna 推理完成后立即释放租约并清理临时拉取的源视频，尽早腾出磁盘空间；上传重试退避期始终保留 `last_stage=uploading` 防止误占算力槽位；支持并发子进程统一中断及上下文取消。

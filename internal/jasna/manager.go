@@ -4643,7 +4643,7 @@ func (m *Manager) ResumeTask(ctx context.Context, session, taskID string) (*Task
 		return nil, err
 	}
 	if !reTaskID.MatchString(taskID) || taskID == "deploy" {
-		return nil, errors.New("无效的续传任务 ID")
+		return nil, errors.New("无效的恢复编码任务 ID")
 	}
 
 	cfg := m.sessionJasnaConfig(session)
@@ -4668,7 +4668,7 @@ func (m *Manager) ResumeTask(ctx context.Context, session, taskID string) (*Task
 		}
 	}
 	if !found {
-		return nil, errors.New("启动断点续传失败，未收到远端任务状态确认")
+		return nil, errors.New("启动恢复编码失败，未收到远端任务状态确认")
 	}
 
 	m.mu.Lock()

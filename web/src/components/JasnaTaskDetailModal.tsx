@@ -562,7 +562,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
             )}
             {(managedTask.resume_count ?? 0) > 0 && (
               <span className="inline-flex items-center justify-center h-5 px-1.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-400 text-[10px] leading-none font-semibold border border-amber-500/30 whitespace-nowrap">
-                已续传 {managedTask.resume_count} 次
+                已恢复 {managedTask.resume_count} 次
               </span>
             )}
           </div>
@@ -676,7 +676,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                       onClick={() => onRetryManaged(managedTask, 'resume_in_place')}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 text-amber-700 dark:text-amber-400 hover:bg-amber-500/30 disabled:opacity-40 cursor-pointer font-semibold"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" /> 原节点续传
+                      <RotateCcw className="w-3.5 h-3.5" /> 恢复编码
                     </button>
                   )}
 
@@ -719,7 +719,9 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 </>
               )}
 
-              {(isTerminal || isStuckUploadRetry) &&
+              {(managedTask.state === 'succeeded' ||
+                (managedTask.state === 'failed' && managedTask.last_stage === 'uploading') ||
+                isStuckUploadRetry) &&
                 managedTask.assigned_node &&
                 Boolean(resolvedOutputPath || managedTask.output_path) &&
                 spec.mode === 'run' &&
@@ -1174,7 +1176,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
           )}
           {(task.resume_count ?? 0) > 0 && (
             <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-400 text-[10px] font-semibold border border-amber-500/30">
-              已续传 {task.resume_count} 次
+              已恢复 {task.resume_count} 次
             </span>
           )}
           {task.stage === 'waiting' && (
@@ -1278,7 +1280,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   onClick={() => onResumeTask(task)}
                   title={
                     hasRunningTasks
-                      ? '当前设备有运行中任务，续传将自动加入等待队列（或稍后点击并行执行）'
+                      ? '当前设备有运行中任务，恢复编码将自动加入等待队列（或稍后点击并行执行）'
                       : task.has_resume_cache
                       ? '复用已有 .jasna-resume 工作目录继续未完成部分'
                       : '在原任务工作目录原地重启任务'
@@ -1290,14 +1292,15 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   ) : (
                     <RotateCcw className="w-3.5 h-3.5" />
                   )}
-                  断点续传
+                  恢复编码
                 </button>
               )}
 
             {!task.local_only &&
-              (!task.tmux_alive || (task.stage === 'retrying' && task.last_stage === 'uploading')) &&
               task.output_path &&
-              task.mode === 'run' && (
+              task.mode === 'run' &&
+              ((!task.tmux_alive && (task.stage === 'succeeded' || (task.stage === 'failed' && task.last_stage === 'uploading'))) ||
+                (task.stage === 'retrying' && task.last_stage === 'uploading')) && (
               <button
                 type="button"
                 onClick={() => onRetryUpload(task.id)}
@@ -1600,7 +1603,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
 
           {task.stage === 'cancelled' && !task.local_only && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300 break-words">
-              任务已手动停止，工作目录与断点缓存已保留，点击下方「断点续传」即可原地恢复。
+              任务已手动停止，工作目录与断点缓存已保留，点击下方「恢复编码」即可原地恢复。
             </div>
           )}
 

@@ -129,7 +129,7 @@ struct JasnaTaskLogsSheet: View {
                                 HStack(spacing: 8) {
                                     if hasResume {
                                         ActionPillButton(
-                                            title: resuming ? "恢复中..." : "断点续传",
+                                            title: resuming ? "恢复中..." : "恢复编码",
                                             icon: "arrow.clockwise",
                                             tint: .blue,
                                             variant: .tinted,
@@ -466,7 +466,7 @@ struct JasnaTaskLogsSheet: View {
             await loadLogs()
             onTaskStateChanged?()
         } catch {
-            store.showToast(.error, title: "断点续传失败", detail: error.localizedDescription)
+            store.showToast(.error, title: "恢复编码失败", detail: error.localizedDescription)
         }
     }
 

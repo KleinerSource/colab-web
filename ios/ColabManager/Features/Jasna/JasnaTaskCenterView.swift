@@ -287,7 +287,7 @@ struct JasnaTaskCenterView: View {
             }
             Button("保留运行", role: .cancel) { taskPendingStop = nil }
         } message: { mt in
-            Text("将中断「\(mt.title)」，断点缓存会保留，停止后可在历史记录点击「原节点续传」。")
+            Text("将中断「\(mt.title)」，断点缓存会保留，停止后可在历史记录点击「恢复编码」。")
         }
         .confirmationDialog(
             "确认取消该排队任务？",

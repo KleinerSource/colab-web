@@ -1648,7 +1648,7 @@ func (s *Server) handleJasnaResumeTask(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("taskId")
 	task, err := s.jasna.ResumeTask(r.Context(), session, taskID)
 	if err != nil {
-		s.recordEvent(eventlog.LevelError, eventlog.CategoryJasna, "jasna.task_resume_failed", fmt.Sprintf("断点续传 Jasna 任务失败 (%s)", taskID), extractErrDetail(err), session, taskID, "jasna")
+		s.recordEvent(eventlog.LevelError, eventlog.CategoryJasna, "jasna.task_resume_failed", fmt.Sprintf("恢复编码 Jasna 任务失败 (%s)", taskID), extractErrDetail(err), session, taskID, "jasna")
 		writeCLIError(w, http.StatusBadRequest, err)
 		return
 	}

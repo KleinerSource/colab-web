@@ -1953,8 +1953,8 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                           iconOnly
                           disabled={busyTaskId === mt.id}
                           onClick={() => onRetryTask(mt, 'resume_in_place')}
-                          title="原节点续传"
-                          aria-label="原节点续传"
+                          title="原节点恢复编码"
+                          aria-label="原节点恢复编码"
                           icon={<RotateCcw className="w-3 h-3 shrink-0" />}
                         />
                       )}

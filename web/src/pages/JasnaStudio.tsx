@@ -1278,7 +1278,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         ? `${mt.title || mt.id} (${mt.id})\n将把该任务从本地待调度队列移出并标记为已取消，取消后可随时在历史记录中重新派发。`
         : `${mt.title || mt.id} (${mt.id})${
             mt.assigned_node ? `\n执行节点: ${mt.assigned_node_name || mt.assigned_node}` : ''
-          }\n将中断远端正在执行的任务进程并保留断点缓存，停止后可随时在历史记录中点击「原节点续传」。`,
+          }\n将中断远端正在执行的任务进程并保留断点缓存，停止后可随时在历史记录中点击「恢复编码」。`,
       confirmLabel: isQueued ? '确认取消等待' : '确认停止任务',
       tone: 'danger',
     });
@@ -1298,7 +1298,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   ) => {
     void runManagedAction(
       mt.id,
-      mode === 'resume_in_place' ? '原节点续传失败' : '重派任务失败',
+      mode === 'resume_in_place' ? '恢复编码失败' : '重派任务失败',
       () =>
         api.retryManagedTask(mt.id, {
           mode,
@@ -1312,7 +1312,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
               }
             : {}),
         }),
-      mode === 'resume_in_place' ? '已发起原节点续传' : targetNode ? '已指定节点重跑' : '已加入重派队列'
+      mode === 'resume_in_place' ? '已发起恢复编码' : targetNode ? '已指定节点重跑' : '已加入重派队列'
     );
   };
 
@@ -1673,7 +1673,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       }`,
       isWaiting
         ? '该任务尚在等待队列中，未启动推理也未占用并发槽位，取消后不会产生处理输出。'
-        : '将发送 Ctrl-C 优雅中断远端进程并保留 .jasna-resume 工作目录与断点缓存，停止后可随时点击「断点续传」原地恢复。',
+        : '将发送 Ctrl-C 优雅中断远端进程并保留 .jasna-resume 工作目录与断点缓存，停止后可随时点击「恢复编码」原地恢复。',
     ];
     const ok = await confirm({
       title: isWaiting ? '确认取消等待任务' : '确认停止后台任务',
@@ -1697,7 +1697,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         detail:
           task.stage === 'waiting'
             ? '已从等待队列移除，未占用并发槽位'
-            : '工作目录与断点缓存已保留，可随时点击「断点续传」恢复',
+            : '工作目录与断点缓存已保留，可随时点击「恢复编码」恢复',
       });
       await fetchOverview(true, true);
       if (logsOpen && logsKind === 'task' && logsTargetId === task.id) {
@@ -1762,13 +1762,13 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
       if (res.task.stage === 'waiting') {
         pushToast({
           type: 'info',
-          title: `断点续传已加入等待队列 ${task.id}（第 ${res.task.resume_count || 1} 次续传）`,
+          title: `恢复编码已加入等待队列 ${task.id}（第 ${res.task.resume_count || 1} 次恢复）`,
           detail: '前序任务完成后将自动复用 .jasna-resume 恢复，也可拖拽调序或点击「并行执行」',
         });
       } else {
         pushToast({
           type: 'success',
-          title: `已恢复任务 ${task.id}（第 ${res.task.resume_count || 1} 次续传）`,
+          title: `已恢复任务 ${task.id}（第 ${res.task.resume_count || 1} 次恢复）`,
           detail: '将自动复用已有工作目录与 .jasna-resume 断点进度',
         });
       }
@@ -1776,7 +1776,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
     } catch (err) {
       pushToast({
         type: 'error',
-        title: '断点续传失败',
+        title: '恢复编码失败',
         detail: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -4202,10 +4202,14 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                                   onClick={() => void handleResumeTask(t)}
                                   icon={<RotateCcw className="w-3 h-3 shrink-0" />}
                                 >
-                                  续传
+                                  恢复编码
                                 </CardActionButton>
                               )}
-                            {!t.local_only && !t.tmux_alive && t.output_path && t.mode === 'run' && (
+                            {!t.local_only &&
+                              !t.tmux_alive &&
+                              t.output_path &&
+                              t.mode === 'run' &&
+                              (t.stage === 'succeeded' || (t.stage === 'failed' && t.last_stage === 'uploading')) && (
                               <CardActionButton
                                 tone="indigo"
                                 onClick={() => void handleRetryUpload(t.id)}
@@ -4634,7 +4638,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                   ) : (
                     <RotateCcw className="w-3 h-3" />
                   )}
-                  断点续传
+                  恢复编码
                 </button>
               )}
             <div className="inline-flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-900 p-0.5 text-[11px]">

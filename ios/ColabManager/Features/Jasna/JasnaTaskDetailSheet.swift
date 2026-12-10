@@ -110,9 +110,8 @@ struct JasnaTaskDetailSheet: View {
     }
 
     private var canTriggerUploadRetry: Bool {
-        guard task.localOnly != true, !task.tmuxAlive else { return false }
-        if task.stage == "failed" && task.lastStage == "uploading" { return true }
-        return task.isFinished && task.mode == "run" && !(task.outputPath ?? "").isEmpty
+        guard task.localOnly != true, !task.tmuxAlive, task.mode == "run", !(task.outputPath ?? "").isEmpty else { return false }
+        return task.stage == "succeeded" || (task.stage == "failed" && task.lastStage == "uploading")
     }
 
     private var hasAnyNotice: Bool {
@@ -202,7 +201,7 @@ struct JasnaTaskDetailSheet: View {
                 if task.isWaiting {
                     Text("\(modelTitle) (\(task.id)) 尚在等待队列中，未启动也未占用并发槽位。")
                 } else {
-                    Text("将优雅中断 \(modelTitle) (\(task.id))，工作目录与 .jasna-resume 断点缓存会保留，停止后可随时点击「断点续传」原地恢复。")
+                    Text("将优雅中断 \(modelTitle) (\(task.id))，工作目录与 .jasna-resume 断点缓存会保留，停止后可随时点击「恢复编码」原地恢复。")
                 }
             }
             .confirmationDialog(
@@ -288,7 +287,7 @@ struct JasnaTaskDetailSheet: View {
                     StatusBadge(text: "等待队列 #\(task.queuePosition ?? 1)", color: .orange, icon: "clock", compact: true)
                 }
                 if task.resumeCount > 0 {
-                    StatusBadge(text: "已续传 \(task.resumeCount) 次", color: .blue, icon: "arrow.clockwise", compact: true)
+                    StatusBadge(text: "已恢复 \(task.resumeCount) 次", color: .blue, icon: "arrow.clockwise", compact: true)
                 } else if task.hasResumeCache && !task.isActive {
                     StatusBadge(text: "含断点缓存", color: .teal, icon: "archivebox", compact: true)
                 }
@@ -708,7 +707,7 @@ struct JasnaTaskDetailSheet: View {
                         .font(.caption.weight(.semibold))
                         .foregroundColor(.orange)
                         .padding(.top, 2)
-                    Text("任务已停止，工作目录与断点缓存已保留，点击下方「断点续传」即可原地恢复。")
+                    Text("任务已停止，工作目录与断点缓存已保留，点击下方「恢复编码」即可原地恢复。")
                         .font(.caption)
                         .foregroundColor(.orange)
                         .fixedSize(horizontal: false, vertical: true)
@@ -814,7 +813,7 @@ struct JasnaTaskDetailSheet: View {
                     } else {
                         if task.canResume {
                             ActionPillButton(
-                                title: isResuming ? "恢复中..." : "断点续传",
+                                title: isResuming ? "恢复中..." : "恢复编码",
                                 icon: "arrow.clockwise",
                                 tint: .blue,
                                 variant: .tinted,

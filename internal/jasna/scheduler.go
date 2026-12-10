@@ -6728,10 +6728,10 @@ func (s *Scheduler) RetryTask(ctx context.Context, id string, req RetryManagedTa
 			return nil, fmt.Errorf("未找到任务 %q", id)
 		}
 		if mode != "resume_in_place" {
-			return nil, errors.New("节点独立任务仅支持原节点续传，如需跨节点重跑请点击「复用配置」重新发布")
+			return nil, errors.New("节点独立任务仅支持原节点恢复编码，如需跨节点重跑请点击「复用配置」重新发布")
 		}
 		if ext.AssignedNode == "" || ext.RemoteTaskID == "" {
-			return nil, errors.New("该节点独立任务缺少远端任务记录，无法原节点续传")
+			return nil, errors.New("该节点独立任务缺少远端任务记录，无法原节点恢复编码")
 		}
 		resumed, err := s.mgr.ResumeTask(ctx, ext.AssignedNode, ext.RemoteTaskID)
 		if err != nil {

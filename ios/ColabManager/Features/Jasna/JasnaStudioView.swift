@@ -807,7 +807,7 @@ struct JasnaStudioView: View {
                 if task.isWaiting {
                     Text("\(label) (\(task.id)) 尚在等待队列中，未启动也未占用并发槽位。")
                 } else {
-                    Text("将优雅中断 \(label) (\(task.id))，工作目录与 .jasna-resume 断点缓存会保留，停止后可随时点击「断点续传」原地恢复。")
+                    Text("将优雅中断 \(label) (\(task.id))，工作目录与 .jasna-resume 断点缓存会保留，停止后可随时点击「恢复编码」原地恢复。")
                 }
             }
             .confirmationDialog(
@@ -1749,7 +1749,7 @@ struct JasnaStudioView: View {
         defer { cancellingTaskIds.remove(taskId) }
         do {
             try await store.api.jasnaCancelTask(session: selectedSession, taskId: taskId)
-            store.showToast(.info, title: "已停止任务", detail: "工作目录与断点缓存已保留，可随时点击「断点续传」恢复")
+            store.showToast(.info, title: "已停止任务", detail: "工作目录与断点缓存已保留，可随时点击「恢复编码」恢复")
             await loadOverview(silent: true)
         } catch {
             store.showToast(.error, title: "停止任务失败", detail: error.localizedDescription)
@@ -1800,13 +1800,13 @@ struct JasnaStudioView: View {
         do {
             let resumed = try await store.api.jasnaResumeTask(session: selectedSession, taskId: taskId)
             if resumed.isWaiting {
-                store.showToast(.info, title: "断点续传已加入等待队列", detail: "前序任务完成后自动恢复，也可手动点击「并行执行」")
+                store.showToast(.info, title: "恢复编码已加入等待队列", detail: "前序任务完成后自动恢复，也可手动点击「并行执行」")
             } else {
                 store.showToast(.success, title: "已从断点恢复任务")
             }
             await loadOverview(silent: true)
         } catch {
-            store.showToast(.error, title: "断点续传失败", detail: error.localizedDescription)
+            store.showToast(.error, title: "恢复编码失败", detail: error.localizedDescription)
         }
     }
 

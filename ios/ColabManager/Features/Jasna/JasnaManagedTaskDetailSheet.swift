@@ -116,7 +116,7 @@ struct JasnaManagedTaskDetailSheet: View {
                 }
                 Button("保留运行", role: .cancel) {}
             } message: {
-                Text("停止后断点缓存会保留，可随时在历史记录点击「原节点续传」。")
+                Text("停止后断点缓存会保留，可随时在历史记录点击「恢复编码」。")
             }
             .confirmationDialog("确认删除本地任务记录？", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除记录", role: .destructive) {
@@ -165,7 +165,7 @@ struct JasnaManagedTaskDetailSheet: View {
                     StatusBadge(text: "节点独立", color: .orange)
                 }
                 if liveTask.resumeCount > 0 {
-                    StatusBadge(text: "已续传 \(liveTask.resumeCount) 次", color: .orange)
+                    StatusBadge(text: "已恢复 \(liveTask.resumeCount) 次", color: .orange)
                 }
             }
         }
@@ -608,7 +608,7 @@ struct JasnaManagedTaskDetailSheet: View {
             }
         } else {
             if liveTask.canResumeInPlace {
-                items.append(ManagedActionItem(id: "resume", title: "原节点续传", icon: "arrow.clockwise", tint: .orange, isLoading: busy) {
+                items.append(ManagedActionItem(id: "resume", title: "恢复编码", icon: "arrow.clockwise", tint: .orange, isLoading: busy) {
                     Task {
                         await perform {
                             _ = try await store.api.retryManagedTask(
@@ -637,7 +637,7 @@ struct JasnaManagedTaskDetailSheet: View {
                     }
                 })
             }
-            if liveTask.state.isTerminal &&
+            if (liveTask.state == .succeeded || (liveTask.state == .failed && liveTask.lastStage == "uploading")) &&
                 !liveTask.assignedNode.isEmpty &&
                 !(liveTask.outputPath ?? "").isEmpty &&
                 liveTask.spec.mode == "run" {

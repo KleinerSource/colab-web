@@ -415,12 +415,6 @@ struct FileManagerView: View {
                                             .opacity(contentOpacity)
                                     }
                                 }
-                            } footer: {
-                                if !isTransitionLoading && !entries.isEmpty {
-                                    Text("点击文件夹进入目录，常见文本文件支持在线打开，其他文件仅提供下载，长按打开全部操作")
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
-                                }
                             }
                         }
                         .listStyle(.plain)
@@ -1964,6 +1958,7 @@ private struct DirectoryTransferDraft: Identifiable {
 private struct RemoteDirectoryPickerSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let session: String
     let mode: String
@@ -1976,6 +1971,11 @@ private struct RemoteDirectoryPickerSheet: View {
     @State private var pathInput: String
     @State private var dirs: [FileEntry] = []
     @State private var loading = false
+    @State private var isTransitionLoading = false
+    @State private var contentSlideOffset: CGFloat = 0
+    @State private var contentOpacity: Double = 1.0
+    @State private var pendingNavDirection: FileNavDirection = .neutral
+    @State private var loadedDirPath = ""
     @State private var errorMessage: String?
     @State private var loadSeq = 0
     @State private var overwrite = false
@@ -2120,7 +2120,7 @@ private struct RemoteDirectoryPickerSheet: View {
                             ForEach(quickPresets, id: \.path) { preset in
                                 let active = Self.normalizePath(preset.path) == resolvedDest
                                 Button {
-                                    navigate(to: preset.path)
+                                    navigate(to: preset.path, direction: .neutral)
                                 } label: {
                                     Text(preset.label)
                                         .font(.caption.weight(.medium))
@@ -2142,7 +2142,7 @@ private struct RemoteDirectoryPickerSheet: View {
                     HStack(spacing: 6) {
                         if browseDir != "/" {
                             Button {
-                                navigate(to: Self.parentDir(of: browseDir))
+                                navigate(to: Self.parentDir(of: browseDir), direction: .backward)
                             } label: {
                                 Label("上级", systemImage: "arrow.up")
                                     .font(.caption.weight(.medium))
@@ -2157,7 +2157,7 @@ private struct RemoteDirectoryPickerSheet: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 4) {
                                 Button {
-                                    navigate(to: "/")
+                                    navigate(to: "/", direction: .backward)
                                 } label: {
                                     Text("/")
                                         .font(.caption.monospaced().weight(browseDir == "/" ? .semibold : .regular))
@@ -2173,7 +2173,7 @@ private struct RemoteDirectoryPickerSheet: View {
                                         .foregroundStyle(.tertiary)
                                     let isLast = idx == breadcrumbs.count - 1
                                     Button {
-                                        navigate(to: seg.path)
+                                        navigate(to: seg.path, direction: isLast ? .neutral : .backward)
                                     } label: {
                                         Text(seg.label)
                                             .font(.caption.monospaced().weight(isLast ? .semibold : .regular))
@@ -2192,17 +2192,19 @@ private struct RemoteDirectoryPickerSheet: View {
                 .background(Color(UIColor.systemGroupedBackground))
 
                 Divider()
+                if loading {
+                    FileLoadingProgressStrip()
+                        .transition(.opacity)
+                }
 
                 List {
-                    if loading && dirs.isEmpty {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("正在读取子目录...")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                    if isTransitionLoading || (loading && dirs.isEmpty) {
+                        ForEach(0..<6, id: \.self) { idx in
+                            FileSkeletonRow(index: idx)
+                                .allowsHitTesting(false)
+                                .offset(x: contentSlideOffset)
+                                .opacity(contentOpacity)
                         }
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 24)
                     } else if let errorMessage {
                         VStack(spacing: 10) {
                             Text(errorMessage)
@@ -2211,12 +2213,12 @@ private struct RemoteDirectoryPickerSheet: View {
                                 .multilineTextAlignment(.center)
                             HStack(spacing: 12) {
                                 Button("重试") {
-                                    Task { await loadSubdirs(browseDir) }
+                                    Task { await loadSubdirs(browseDir, direction: .neutral) }
                                 }
                                 .buttonStyle(.bordered)
                                 if browseDir != "/" {
                                     Button("回到上级") {
-                                        navigate(to: Self.parentDir(of: browseDir))
+                                        navigate(to: Self.parentDir(of: browseDir), direction: .backward)
                                     }
                                     .buttonStyle(.bordered)
                                 }
@@ -2224,6 +2226,8 @@ private struct RemoteDirectoryPickerSheet: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 20)
+                        .offset(x: contentSlideOffset)
+                        .opacity(contentOpacity)
                     } else if dirs.isEmpty {
                         VStack(spacing: 6) {
                             Image(systemName: "folder")
@@ -2238,12 +2242,14 @@ private struct RemoteDirectoryPickerSheet: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 28)
+                        .offset(x: contentSlideOffset)
+                        .opacity(contentOpacity)
                     } else {
                         ForEach(dirs) { entry in
                             let blocked = isMove && Self.isInvalidMoveDest(entry.path, sources: sourcePaths)
                             Button {
                                 guard !blocked else { return }
-                                navigate(to: entry.path)
+                                navigate(to: entry.path, direction: .forward)
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: "folder.fill")
@@ -2270,12 +2276,15 @@ private struct RemoteDirectoryPickerSheet: View {
                                 }
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(FileFlatRowButtonStyle())
                             .disabled(blocked)
+                            .offset(x: contentSlideOffset)
+                            .opacity(contentOpacity)
                         }
                     }
                 }
                 .listStyle(.insetGrouped)
+                .animation(.easeInOut(duration: 0.16), value: loading)
 
                 Divider()
 
@@ -2349,52 +2358,104 @@ private struct RemoteDirectoryPickerSheet: View {
                 Button("取消", role: .cancel) {}
             }
             .task(id: browseDir) {
-                await loadSubdirs(browseDir)
+                let dirDirection = pendingNavDirection
+                pendingNavDirection = .neutral
+                await loadSubdirs(browseDir, direction: dirDirection)
             }
         }
     }
 
-    private func navigate(to target: String) {
+    private func triggerNavHaptic() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func animateDirectoryTransition(_ direction: FileNavDirection) {
+        if reduceMotion || direction == .neutral {
+            contentSlideOffset = 0
+            contentOpacity = 0.0
+            withAnimation(.easeOut(duration: 0.20)) {
+                contentOpacity = 1.0
+            }
+            return
+        }
+        contentSlideOffset = direction == .forward ? 22 : -22
+        contentOpacity = 0.0
+        withAnimation(.spring(response: 0.30, dampingFraction: 1.0)) {
+            contentSlideOffset = 0
+            contentOpacity = 1.0
+        }
+    }
+
+    private func navigate(to target: String, direction: FileNavDirection = .neutral) {
         let norm = Self.normalizePath(target)
+        triggerNavHaptic()
         pathInput = norm
         if browseDir == norm {
-            Task { await loadSubdirs(norm) }
+            Task { await loadSubdirs(norm, direction: direction) }
         } else {
+            pendingNavDirection = direction
             browseDir = norm
         }
     }
 
     private func jumpToInput() {
         let norm = Self.normalizePath(pathInput)
-        navigate(to: norm)
+        navigate(to: norm, direction: .neutral)
     }
 
-    private func loadSubdirs(_ targetDir: String) async {
+    private func loadSubdirs(_ targetDir: String, direction: FileNavDirection = .neutral) async {
         guard !session.isEmpty else { return }
         let norm = Self.normalizePath(targetDir)
         loadSeq += 1
         let mySeq = loadSeq
-        loading = true
+        let isDifferentDir = (norm != loadedDirPath) || dirs.isEmpty
         errorMessage = nil
+
+        if isDifferentDir {
+            isTransitionLoading = true
+            loading = true
+            animateDirectoryTransition(direction)
+        } else {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                loading = true
+            }
+        }
+
+        defer {
+            if mySeq == loadSeq {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    loading = false
+                    isTransitionLoading = false
+                }
+            }
+        }
+
         do {
             let res = try await store.api.listFiles(session: session, path: norm, detail: false)
             guard mySeq == loadSeq else { return }
             let resolved = Self.normalizePath(res.path)
-            if resolved != browseDir {
-                browseDir = resolved
-            }
-            dirs = res.entries
+            loadedDirPath = resolved
+            let sortedDirs = res.entries
                 .filter(\.isDir)
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            withAnimation(.easeOut(duration: 0.20)) {
+                if resolved != browseDir {
+                    browseDir = resolved
+                }
+                dirs = sortedDirs
+                isTransitionLoading = false
+            }
         } catch is CancellationError {
             return
         } catch {
             guard mySeq == loadSeq, !Task.isCancelled else { return }
-            dirs = []
-            errorMessage = error.localizedDescription
-        }
-        if mySeq == loadSeq {
-            loading = false
+            if !error.isRequestCancellation {
+                dirs = []
+                errorMessage = error.localizedDescription
+                withAnimation(.easeOut(duration: 0.18)) {
+                    isTransitionLoading = false
+                }
+            }
         }
     }
 
@@ -2410,7 +2471,7 @@ private struct RemoteDirectoryPickerSheet: View {
         let target = browseDir == "/" ? "/\(name)" : "\(browseDir)/\(name)"
         do {
             try await store.api.makeDir(session: session, path: target)
-            navigate(to: target)
+            navigate(to: target, direction: .forward)
         } catch {
             store.showToast(.error, title: "新建文件夹失败", detail: error.localizedDescription)
         }

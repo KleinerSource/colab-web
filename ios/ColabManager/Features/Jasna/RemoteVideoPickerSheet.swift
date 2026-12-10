@@ -154,6 +154,7 @@ struct RemoteVideoPickerSheet: View {
 
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let session: String
     let mode: PickerMode
@@ -164,6 +165,10 @@ struct RemoteVideoPickerSheet: View {
     @State private var currentPath = "/content"
     @State private var entries: [FileEntry] = []
     @State private var loading = false
+    @State private var isTransitionLoading = false
+    @State private var contentSlideOffset: CGFloat = 0
+    @State private var contentOpacity: Double = 1.0
+    @State private var loadGeneration: Int = 0
     @State private var errorMsg: String?
     @State private var selectedPaths: [String] = []
     @State private var customQuickDirs: [QuickDirEntry] = []
@@ -239,7 +244,8 @@ struct RemoteVideoPickerSheet: View {
                     Spacer()
                     if currentPath != "/" {
                         Button {
-                            loadDirectory(parentPath(of: currentPath))
+                            triggerNavHaptic()
+                            loadDirectory(parentPath(of: currentPath), direction: .backward)
                         } label: {
                             Label("上一级", systemImage: "arrow.up")
                                 .font(.caption)
@@ -272,7 +278,8 @@ struct RemoteVideoPickerSheet: View {
                                 .foregroundStyle(.secondary)
                             ForEach(RemoteQuickDirStore.builtinDirs(for: session)) { q in
                                 Button {
-                                    loadDirectory(q.path)
+                                    triggerNavHaptic()
+                                    loadDirectory(q.path, direction: .neutral)
                                 } label: {
                                     Text(q.label)
                                         .font(.caption2.weight(.medium))
@@ -286,7 +293,8 @@ struct RemoteVideoPickerSheet: View {
                             }
                             ForEach(customQuickDirs) { q in
                                 Button {
-                                    loadDirectory(q.path)
+                                    triggerNavHaptic()
+                                    loadDirectory(q.path, direction: .neutral)
                                 } label: {
                                     HStack(spacing: 3) {
                                         Image(systemName: "star.fill")
@@ -348,7 +356,8 @@ struct RemoteVideoPickerSheet: View {
                                     .foregroundStyle(.secondary)
                                 ForEach(visibleDirHistory, id: \.self) { hp in
                                     Button {
-                                        loadDirectory(hp)
+                                        triggerNavHaptic()
+                                        loadDirectory(hp, direction: .neutral)
                                     } label: {
                                         Text(RemoteQuickDirStore.compactPath(hp))
                                             .font(.caption2.monospaced())
@@ -383,12 +392,13 @@ struct RemoteVideoPickerSheet: View {
                 .padding(.vertical, 6)
                 .background(Color(.secondarySystemGroupedBackground).opacity(0.7))
 
-                if loading && entries.isEmpty {
-                    Spacer()
-                    ProgressView("加载目录...")
-                    Spacer()
-                } else if let errorMsg {
-                    RefreshableEmptyScrollView(onRefresh: { await loadDirectoryAsync(currentPath) }) {
+                if loading {
+                    FileLoadingProgressStrip()
+                        .transition(.opacity)
+                }
+
+                if !isTransitionLoading, let errorMsg {
+                    RefreshableEmptyScrollView(onRefresh: { await loadDirectoryAsync(currentPath, direction: .neutral) }) {
                         VStack(spacing: 10) {
                             Text(errorMsg)
                                 .font(.callout)
@@ -396,7 +406,7 @@ struct RemoteVideoPickerSheet: View {
                                 .multilineTextAlignment(.center)
                                 .padding(.horizontal)
                             Button("重试") {
-                                loadDirectory(currentPath)
+                                loadDirectory(currentPath, direction: .neutral)
                             }
                             .buttonStyle(.bordered)
                         }
@@ -404,79 +414,93 @@ struct RemoteVideoPickerSheet: View {
                     }
                 } else {
                     List {
-                        ForEach(sortedEntries) { entry in
-                            if entry.isDir {
-                                HStack {
+                        if isTransitionLoading || (loading && entries.isEmpty) {
+                            ForEach(0..<6, id: \.self) { idx in
+                                FileSkeletonRow(index: idx)
+                                    .allowsHitTesting(false)
+                                    .offset(x: contentSlideOffset)
+                                    .opacity(contentOpacity)
+                            }
+                        } else {
+                            ForEach(sortedEntries) { entry in
+                                if entry.isDir {
+                                    HStack {
+                                        Button {
+                                            triggerNavHaptic()
+                                            loadDirectory(entry.path, direction: .forward)
+                                        } label: {
+                                            HStack(spacing: 10) {
+                                                Image(systemName: "folder.fill")
+                                                    .foregroundStyle(.orange)
+                                                Text(entry.name)
+                                                    .foregroundStyle(.primary)
+                                                Spacer()
+                                                Image(systemName: "chevron.right")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(FileFlatRowButtonStyle())
+                                        .contentShape(Rectangle())
+
+                                        if mode == .directory {
+                                            Button("选定") {
+                                                onSelect(entry.path)
+                                                dismiss()
+                                            }
+                                            .font(.caption)
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                        }
+                                    }
+                                    .offset(x: contentSlideOffset)
+                                    .opacity(contentOpacity)
+                                } else if entry.isVideo {
                                     Button {
-                                        loadDirectory(entry.path)
+                                        handleVideoTap(entry)
                                     } label: {
                                         HStack(spacing: 10) {
-                                            Image(systemName: "folder.fill")
-                                                .foregroundStyle(.orange)
-                                            Text(entry.name)
-                                                .foregroundStyle(.primary)
+                                            if mode == .multiFile {
+                                                Image(systemName: selectedPaths.contains(entry.path) ? "checkmark.circle.fill" : "circle")
+                                                    .foregroundStyle(selectedPaths.contains(entry.path) ? .blue : .secondary)
+                                            } else {
+                                                Image(systemName: "film")
+                                                    .foregroundStyle(.blue)
+                                            }
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(entry.name)
+                                                    .foregroundStyle(mode == .directory ? .secondary : .primary)
+                                                    .lineLimit(1)
+                                                if let size = entry.size {
+                                                    Text(DateFormatters.formatBytes(size))
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                            }
                                             Spacer()
-                                            Image(systemName: "chevron.right")
-                                                .font(.caption)
-                                                .foregroundStyle(.tertiary)
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(FileFlatRowButtonStyle())
                                     .contentShape(Rectangle())
-
-                                    if mode == .directory {
-                                        Button("选定") {
-                                            onSelect(entry.path)
-                                            dismiss()
-                                        }
-                                        .font(.caption)
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                    }
+                                    .disabled(mode == .directory)
+                                    .offset(x: contentSlideOffset)
+                                    .opacity(contentOpacity)
                                 }
-                            } else if entry.isVideo {
-                                Button {
-                                    handleVideoTap(entry)
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        if mode == .multiFile {
-                                            Image(systemName: selectedPaths.contains(entry.path) ? "checkmark.circle.fill" : "circle")
-                                                .foregroundStyle(selectedPaths.contains(entry.path) ? .blue : .secondary)
-                                        } else {
-                                            Image(systemName: "film")
-                                                .foregroundStyle(.blue)
-                                        }
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(entry.name)
-                                                .foregroundStyle(mode == .directory ? .secondary : .primary)
-                                                .lineLimit(1)
-                                            if let size = entry.size {
-                                                Text(DateFormatters.formatBytes(size))
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                        }
-                                        Spacer()
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .contentShape(Rectangle())
-                                .disabled(mode == .directory)
                             }
                         }
                     }
                     .listStyle(.plain)
                     .reliableRefreshable {
-                        await loadDirectoryAsync(currentPath)
+                        await loadDirectoryAsync(currentPath, direction: .neutral)
                     }
                     .overlay {
-                        if sortedEntries.filter({ $0.isDir || $0.isVideo }).isEmpty && !loading {
+                        if !isTransitionLoading && !loading && sortedEntries.filter({ $0.isDir || $0.isVideo }).isEmpty {
                             VStack(spacing: 8) {
                                 Image(systemName: "film.stack")
                                     .font(.largeTitle)
@@ -485,10 +509,13 @@ struct RemoteVideoPickerSheet: View {
                                     .font(.callout)
                                     .foregroundStyle(.secondary)
                             }
+                            .offset(x: contentSlideOffset)
+                            .opacity(contentOpacity)
                         }
                     }
                 }
             }
+            .animation(.easeInOut(duration: 0.16), value: loading)
             .navigationTitle(navigationTitleText)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -586,26 +613,77 @@ struct RemoteVideoPickerSheet: View {
         return parts.isEmpty ? "/" : "/" + parts.joined(separator: "/")
     }
 
-    private func loadDirectory(_ path: String) {
+    private func triggerNavHaptic() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func animateDirectoryTransition(_ direction: FileNavDirection) {
+        if reduceMotion || direction == .neutral {
+            contentSlideOffset = 0
+            contentOpacity = 0.0
+            withAnimation(.easeOut(duration: 0.20)) {
+                contentOpacity = 1.0
+            }
+            return
+        }
+        contentSlideOffset = direction == .forward ? 22 : -22
+        contentOpacity = 0.0
+        withAnimation(.spring(response: 0.30, dampingFraction: 1.0)) {
+            contentSlideOffset = 0
+            contentOpacity = 1.0
+        }
+    }
+
+    private func loadDirectory(_ path: String, direction: FileNavDirection = .neutral) {
         Task {
-            await loadDirectoryAsync(path)
+            await loadDirectoryAsync(path, direction: direction)
         }
     }
 
     @MainActor
-    private func loadDirectoryAsync(_ path: String) async {
-        loading = true
-        errorMsg = nil
+    private func loadDirectoryAsync(_ path: String, direction: FileNavDirection = .neutral) async {
+        loadGeneration += 1
+        let gen = loadGeneration
+        let isDifferentDir = (path != currentPath) || entries.isEmpty
+
+        if isDifferentDir {
+            currentPath = path
+            isTransitionLoading = true
+            loading = true
+            errorMsg = nil
+            animateDirectoryTransition(direction)
+        } else {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                loading = true
+                errorMsg = nil
+            }
+        }
+
+        defer {
+            if gen == loadGeneration {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    loading = false
+                    isTransitionLoading = false
+                }
+            }
+        }
+
         do {
             let res = try await store.api.listFiles(session: session, path: path, detail: true)
-            currentPath = res.path
-            entries = res.entries
-            loading = false
+            guard gen == loadGeneration else { return }
+            withAnimation(.easeOut(duration: 0.20)) {
+                currentPath = res.path
+                entries = res.entries
+                isTransitionLoading = false
+            }
         } catch {
+            guard gen == loadGeneration else { return }
             if !error.isRequestCancellation {
                 errorMsg = error.localizedDescription
+                withAnimation(.easeOut(duration: 0.18)) {
+                    isTransitionLoading = false
+                }
             }
-            loading = false
         }
     }
 }

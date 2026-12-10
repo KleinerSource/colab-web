@@ -261,7 +261,7 @@ struct JasnaKeyManagerSheet: View {
             Text("已托管 Key (\(keys.count))")
         } footer: {
             if !keys.isEmpty {
-                Text("轻点查看详情、调整可用额度或管理绑定节点；左滑可快速禁用/启用或删除。")
+                Text("轻点查看详情，左滑可禁用或删除。")
             }
         }
     }
@@ -306,15 +306,17 @@ struct JasnaKeyManagerSheet: View {
                         .foregroundStyle(.tertiary)
 
                     if maxSlots == 0 {
-                        Text(key.externalUsedSlots > 0 ? "外部已占满" : "本机额度为 0")
+                        Text(key.externalUsedSlots > 0 ? "外部已占满" : "额度为 0")
                             .font(.caption)
                             .foregroundStyle(.orange)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     } else {
-                        Text("并行 \(key.activeProcesses)/\(maxSlots)\(key.inFlightSlots > 0 ? "+\(key.inFlightSlots)" : "") · 已激活 \(key.activeDevices) 台")
+                        Text("并行 \(key.activeProcesses)/\(maxSlots)\(key.inFlightSlots > 0 ? "+\(key.inFlightSlots)" : "")")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                 }
 
@@ -327,30 +329,23 @@ struct JasnaKeyManagerSheet: View {
                 }
 
                 if !key.nodes.isEmpty {
-                    HStack(spacing: 4) {
+                    HStack(alignment: .top, spacing: 4) {
                         Image(systemName: "server.rack")
                             .font(.caption2)
-                        Text("已绑定 \(key.nodes.count) 台：\(nodeSummary)")
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                            .padding(.top, 1)
+                        Text("已激活 \(key.nodes.count) 台：\(nodeSummary)")
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 }
             }
 
-            Spacer(minLength: 4)
-
             if busyKeyId == key.id {
+                Spacer(minLength: 4)
                 ProgressView()
                     .controlSize(.small)
-            } else {
-                Text("\(maxSlots)/3")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(maxSlots == 0 ? Color.red : Color.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color(UIColor.tertiarySystemFill), in: Capsule())
             }
         }
         .padding(.vertical, 4)
@@ -581,16 +576,10 @@ private struct JasnaKeyDetailView: View {
                     )
                 }
                 .padding(.vertical, 2)
-
-                LabeledContent("已激活设备") {
-                    Text("\(key.activeDevices) 台")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
             } header: {
                 Text("额度与负载")
             } footer: {
-                Text("单个激活码可部署激活多台设备，全局同时运行 Jasna 上限 3 个并发进程。当前外部已占用 \(key.externalUsedSlots) 个名额，本机可用 \(maxSlots) 个并发名额。")
+                Text("单 Key 全局上限 3 并发进程；外部占用 \(key.externalUsedSlots)，本机可用 \(maxSlots)。")
             }
 
             Section("名称与备注") {
@@ -606,7 +595,7 @@ private struct JasnaKeyDetailView: View {
 
             Section {
                 if key.nodes.isEmpty {
-                    Text("暂未绑定任何在线算力节点")
+                    Text("暂无已激活节点")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {
@@ -656,7 +645,7 @@ private struct JasnaKeyDetailView: View {
                             }
                         }
                     } label: {
-                        Label("绑定到在线节点...", systemImage: "plus.circle.fill")
+                        Label("激活到在线节点...", systemImage: "plus.circle.fill")
                             .font(.subheadline.weight(.medium))
                     }
                     .disabled(busyAction)
@@ -761,9 +750,9 @@ private struct JasnaKeyDetailView: View {
             )
             await store.refreshJasnaKeys()
             await store.refreshTaskPool(refresh: true)
-            store.showToast(.success, title: "已绑定节点")
+            store.showToast(.success, title: "已激活节点")
         } catch {
-            store.showToast(.error, title: "激活绑定失败", detail: error.localizedDescription)
+            store.showToast(.error, title: "激活失败", detail: error.localizedDescription)
         }
     }
 

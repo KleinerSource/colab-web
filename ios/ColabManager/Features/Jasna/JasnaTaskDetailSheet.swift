@@ -355,7 +355,14 @@ struct JasnaTaskDetailSheet: View {
                     .font(.caption.monospaced())
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.string = detailSummary
+                            store.showToast(.info, title: "已复制状态信息")
+                        } label: {
+                            Label("复制内容", systemImage: "doc.on.doc")
+                        }
+                    }
             }
         }
         .appCard(padding: 14)
@@ -491,19 +498,16 @@ struct JasnaTaskDetailSheet: View {
                     .font(.caption2)
                     .foregroundColor(.red)
                     .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
             } else if let remote = item.remotePath, !remote.isEmpty {
                 Text("GD: \(remote)")
                     .font(.caption2.monospaced())
                     .foregroundColor(.indigo)
                     .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
             } else if let detail = item.detail, !detail.isEmpty {
                 Text(detail)
                     .font(.caption2.monospaced())
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
             }
         }
         .padding(.vertical, 8)
@@ -580,12 +584,12 @@ struct JasnaTaskDetailSheet: View {
     }
 
     private var timingAndPathsCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("时间与路径信息")
                 .font(.caption.weight(.semibold))
                 .foregroundColor(.secondary)
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 if task.isWaiting {
                     infoRow(label: "入队时间", value: DateFormatters.formatShort(task.queuedAt ?? task.createdAt))
                     infoRow(label: "耗时", value: "等待中")
@@ -604,49 +608,58 @@ struct JasnaTaskDetailSheet: View {
                     infoRow(
                         label: task.isActive ? "已耗时" : "总耗时",
                         value: DateFormatters.formatDuration(task.durationSec),
-                        valueColor: .green
+                        valueColor: AppTheme.readableTint(.green, for: colorScheme)
                     )
                 }
             }
 
+            if let mediaSummary = taskMediaSummary {
+                Divider().opacity(0.45)
+                JasnaMediaMetricPills(
+                    title: mediaSummary.title,
+                    icon: "film",
+                    accent: .cyan,
+                    summary: mediaSummary.summary,
+                    videoCount: mediaSummary.videoCount
+                )
+            }
+
+            if let outputSummary = taskOutputMediaSummary {
+                Divider().opacity(0.45)
+                JasnaMediaMetricPills(
+                    title: outputSummary.title,
+                    icon: "checkmark.seal",
+                    accent: .green,
+                    summary: outputSummary.summary,
+                    videoCount: 0
+                )
+            }
+
             Divider().opacity(0.45)
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 if let inputDir = task.inputDir, !inputDir.isEmpty {
-                    pathRow(label: "输入目录", value: inputDir)
+                    pathRow(label: "输入目录", value: inputDir, copyValue: inputDir)
                 }
                 if let inputPath = task.inputPath, !inputPath.isEmpty, task.inputSource != "dir" {
-                    pathRow(label: "输入视频", value: inputPath)
+                    pathRow(label: "输入视频", value: inputPath, copyValue: inputPath)
                 }
                 if let videoURL = task.videoURL, !videoURL.isEmpty {
-                    pathRow(label: "视频来源", value: videoURL)
-                }
-                if let mediaSummary = taskMediaSummary {
-                    JasnaMediaMetricPills(
-                        title: mediaSummary.title,
-                        icon: "film",
-                        accent: .cyan,
-                        summary: mediaSummary.summary,
-                        videoCount: mediaSummary.videoCount
-                    )
-                }
-                if let outputSummary = taskOutputMediaSummary {
-                    JasnaMediaMetricPills(
-                        title: outputSummary.title,
-                        icon: "checkmark.seal",
-                        accent: .green,
-                        summary: outputSummary.summary,
-                        videoCount: 0
-                    )
+                    pathRow(label: "视频来源", value: videoURL, copyValue: videoURL)
                 }
                 if let out = (task.outputPath?.isEmpty == false ? task.outputPath : task.outputDir), !out.isEmpty {
-                    pathRow(label: "输出路径", value: out)
+                    pathRow(label: "输出路径", value: out, copyValue: out)
                 }
                 if let uploadInfo = uploadPathDisplay {
-                    pathRow(label: uploadInfo.label, value: uploadInfo.value, valueColor: uploadInfo.color)
+                    pathRow(
+                        label: uploadInfo.label,
+                        value: uploadInfo.value,
+                        valueColor: AppTheme.readableTint(uploadInfo.color, for: colorScheme),
+                        copyValue: uploadInfo.color == .red ? nil : uploadInfo.value
+                    )
                 }
                 if let workDir = task.workDir, !workDir.isEmpty {
-                    pathRow(label: "工作目录", value: workDir)
+                    pathRow(label: "工作目录", value: workDir, copyValue: workDir)
                 }
                 if task.localOnly != true && !task.tmuxSession.isEmpty {
                     pathRow(label: "tmux 会话", value: "\(task.tmuxSession) (\(task.tmuxAlive ? "运行中" : "已退出"))")
@@ -663,24 +676,55 @@ struct JasnaTaskDetailSheet: View {
                 .foregroundColor(.secondary)
             Spacer(minLength: 8)
             Text(value)
-                .font(.caption.monospaced())
+                .font(.caption.monospacedDigit().weight(.medium))
                 .foregroundColor(valueColor)
-                .textSelection(.enabled)
         }
     }
 
-    private func pathRow(label: String, value: String, valueColor: Color = .primary) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.caption2.weight(.medium))
-                .foregroundColor(.secondary)
+    @ViewBuilder
+    private func pathRow(label: String, value: String, valueColor: Color = .primary, copyValue: String? = nil) -> some View {
+        let content = VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(label)
+                    .font(.caption2.weight(.medium))
+                    .foregroundColor(.secondary)
+                Spacer(minLength: 8)
+                if let copyVal = copyValue, !copyVal.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = copyVal
+                        store.showToast(.info, title: "已复制路径")
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "doc.on.doc")
+                            Text("复制")
+                        }
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
             Text(value)
                 .font(.caption.monospaced())
                 .foregroundColor(valueColor)
                 .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        if let copyVal = copyValue, !copyVal.isEmpty {
+            content.contextMenu {
+                Button {
+                    UIPasteboard.general.string = copyVal
+                    store.showToast(.info, title: "已复制路径")
+                } label: {
+                    Label("复制路径", systemImage: "doc.on.doc")
+                }
+            }
+        } else {
+            content
+        }
     }
 
     private var noticesSection: some View {

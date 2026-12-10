@@ -16,6 +16,7 @@
 
 ### 功能与体验优化
 
+- **修复 iOS 任务详情页滚动回弹并重构原生分组视觉（[`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)、[`JasnaTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskDetailSheet.swift)）**：移除 `ScrollView` 内嵌套的 `LazyVGrid` 与路径 `.textSelection(.enabled)`（改为快捷复制按钮与长按菜单），消除向上滚动时触发动态刷新导致的自动弹回底部问题；合并状态/阶段卡与参数标签为统一概览卡、将操作栏固定停靠于底部，并将「时间与视频」（3 列干净指标网格，取代高饱和彩虹胶囊）、「文件路径」、「任务参数」与「调度执行记录」全部重构为 Apple 原生无嵌套分组列表布局（iOS 状态字段全面中文化）。
 - **批量部署 Jasna 与公共配置自动排除已部署节点（[`JasnaBatchDeployModal.tsx`](web/src/components/JasnaBatchDeployModal.tsx)、[`JasnaBatchDeploySheet.swift`](ios/ColabManager/Features/Jasna/JasnaBatchDeploySheet.swift)）**：Web 与 iOS 批量部署弹窗自动过滤所有已安装 Jasna 的算力节点（不再展示在可选列表或被默认回退勾选，并实时剔除刚完成部署的节点），同步移除冗余的「仅选未部署」与「同步检查更新 (`update`)」开关；当所有节点均已部署时展示明确提示，并继续支持右侧/下方修改参数后点击「仅保存为默认配置」。
 - **移除 Web 侧边栏及移动端抽屉中的节点切换器（[`Layout.tsx`](web/src/components/Layout.tsx)、[`App.tsx`](web/src/App.tsx)）**：清理左侧边栏顶部冗余的「全部算力节点」下拉切换器，并在初始化时自动重置残留的 `provider:*` 筛选缓存（保留导航栏独立「算力节点」与「Colab 账号」入口以及顶栏状态栏中的账号切选能力）。
 - **调度等待状态移除 Key 名额已满提示（[`scheduler.go`](internal/jasna/scheduler.go)）**：任务排队等待原因（`wait_reason` / 调度状态）不再展示各节点 Key 名额已满或「或 Key 满载」信息（仍保留内部 Key 并发上限控制与 15 分钟冷却状态）。

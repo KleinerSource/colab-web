@@ -240,15 +240,15 @@ type AppOverrides struct {
 	SessionConfigPath string
 }
 
-// NewStore loads or initializes AppConfig at ~/.config/colab-web/config.json (or customPath).
+// NewStore loads or initializes AppConfig at <project-or-binary>/data/config.json (or customPath).
 func NewStore(customPath string, overrides AppOverrides) (*Store, error) {
 	p := customPath
 	if p == "" {
-		home, err := os.UserHomeDir()
+		dataDir, err := DefaultDataDir()
 		if err != nil {
 			return nil, err
 		}
-		p = filepath.Join(home, ".config", "colab-web", "config.json")
+		p = filepath.Join(dataDir, "config.json")
 	}
 
 	s := &Store{
@@ -263,6 +263,86 @@ func NewStore(customPath string, overrides AppOverrides) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+func isGoTempExecutable(exePath string) bool {
+	if strings.TrimSpace(exePath) == "" {
+		return true
+	}
+	norm := filepath.ToSlash(strings.ToLower(filepath.Clean(exePath)))
+	base := path.Base(norm)
+	if strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe") {
+		return true
+	}
+	if strings.Contains(norm, "/go-build") {
+		return true
+	}
+	if tmpDir := strings.TrimSpace(os.TempDir()); tmpDir != "" {
+		tmpNorm := strings.TrimRight(filepath.ToSlash(strings.ToLower(filepath.Clean(tmpDir))), "/")
+		if tmpNorm != "" && strings.HasPrefix(norm, tmpNorm+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// DefaultDataDir returns the local persistent storage directory for Jasna Studio:
+// JASNA_STUDIO_DATA_DIR env if set, <binary-dir>/data for compiled binaries, or <project-root>/data for go run/test.
+func DefaultDataDir() (string, error) {
+	if envDir := strings.TrimSpace(os.Getenv("JASNA_STUDIO_DATA_DIR")); envDir != "" {
+		return filepath.Abs(ExpandPath(envDir))
+	}
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && strings.TrimSpace(resolved) != "" {
+			exe = resolved
+		}
+		if !isGoTempExecutable(exe) {
+			return filepath.Abs(filepath.Join(filepath.Dir(exe), "data"))
+		}
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	root := wd
+	dir := wd
+	for {
+		if st, statErr := os.Stat(filepath.Join(dir, "go.mod")); statErr == nil && !st.IsDir() {
+			root = dir
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return filepath.Abs(filepath.Join(root, "data"))
+}
+
+// rebaseLegacyManagedPath rewrites historical ~/.config/colab-web/... paths inside manually copied config.json
+// onto targetDataDir without reading or migrating the legacy directory.
+func rebaseLegacyManagedPath(rawPath, targetDataDir string) string {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" || strings.TrimSpace(targetDataDir) == "" {
+		return rawPath
+	}
+	norm := strings.ReplaceAll(trimmed, `\`, "/")
+	low := strings.ToLower(norm)
+	const marker = "/.config/colab-web/"
+	idx := strings.Index(low, marker)
+	if idx < 0 {
+		return rawPath
+	}
+	rawRel := strings.TrimLeft(norm[idx+len(marker):], "/")
+	cleaned := path.Clean(rawRel)
+	if cleaned == "" || cleaned == "." {
+		return filepath.Clean(targetDataDir)
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return rawPath
+	}
+	return filepath.Join(targetDataDir, filepath.FromSlash(cleaned))
 }
 
 func (s *Store) load() error {
@@ -306,6 +386,15 @@ func (s *Store) load() error {
 	}
 	_ = json.Unmarshal(data, &legacy)
 	normalizeConfig(&cfg)
+	dataDir := s.ConfigDir()
+	cfg.SSHIdentityPath = rebaseLegacyManagedPath(cfg.SSHIdentityPath, dataDir)
+	for i := range cfg.Accounts {
+		cfg.Accounts[i].CredentialsPath = rebaseLegacyManagedPath(cfg.Accounts[i].CredentialsPath, dataDir)
+		cfg.Accounts[i].SessionConfigPath = rebaseLegacyManagedPath(cfg.Accounts[i].SessionConfigPath, dataDir)
+	}
+	for i := range cfg.SSHNodes {
+		cfg.SSHNodes[i].KeyPath = rebaseLegacyManagedPath(cfg.SSHNodes[i].KeyPath, dataDir)
+	}
 	s.cfg = cfg
 	hasLegacySecrets := strings.TrimSpace(legacy.Jasna.LicenseCode) != "" ||
 		strings.TrimSpace(legacy.Jasna.RcloneConfig) != "" ||
@@ -1207,7 +1296,7 @@ func (s *Store) GetLocked() AppConfig {
 	return cfg
 }
 
-// ConfigDir returns ~/.config/colab-web (parent directory of config.json).
+// ConfigDir returns the local persistent data directory (parent directory of config.json).
 func (s *Store) ConfigDir() string {
 	return filepath.Dir(s.path)
 }

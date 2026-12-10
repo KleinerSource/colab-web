@@ -29,3 +29,6 @@ ios/.spm-cache/
 *.ipa
 *.xcarchive
 
+# Local runtime data
+/data/
+

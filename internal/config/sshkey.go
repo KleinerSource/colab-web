@@ -34,7 +34,7 @@ type SSHKeyStatus struct {
 	Warning     string       `json:"warning,omitempty"`
 }
 
-// ManagedKeyPath returns ~/.config/colab-web/id_ed25519.
+// ManagedKeyPath returns <data-dir>/id_ed25519.
 func (s *Store) ManagedKeyPath() string {
 	return filepath.Join(s.ConfigDir(), "id_ed25519")
 }
@@ -170,7 +170,7 @@ func readSignerFromFile(privPath string) (ssh.Signer, error) {
 	return signer, nil
 }
 
-// GenerateManagedEd25519Key creates an OpenSSH-format Ed25519 key pair in ~/.config/colab-web/.
+// GenerateManagedEd25519Key creates an OpenSSH-format Ed25519 key pair in <data-dir>/.
 func (s *Store) GenerateManagedEd25519Key(overwrite bool) (SSHKeyInfo, error) {
 	privPath := s.ManagedKeyPath()
 	pubPath := privPath + ".pub"

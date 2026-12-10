@@ -41,6 +41,7 @@ func main() {
 	var (
 		addr      = flag.String("addr", "127.0.0.1:8787", "HTTP listen address")
 		token     = flag.String("token", defaultToken, "Optional access token (or JASNA_STUDIO_TOKEN / COLAB_WEB_TOKEN env)")
+		dataDir   = flag.String("data-dir", os.Getenv("JASNA_STUDIO_DATA_DIR"), "Override local data storage directory (default: <project>/data)")
 		colabBin  = flag.String("colab-bin", "", "Override colab CLI binary path")
 		authMode  = flag.String("auth", "", "Override global --auth mode (oauth2 or adc)")
 		cfgPath   = flag.String("config", "", "Override --config session state JSON path")
@@ -56,7 +57,11 @@ func main() {
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	store, err := config.NewStore("", config.AppOverrides{
+	customStorePath := ""
+	if trimmedDataDir := strings.TrimSpace(*dataDir); trimmedDataDir != "" {
+		customStorePath = filepath.Join(config.ExpandPath(trimmedDataDir), "config.json")
+	}
+	store, err := config.NewStore(customStorePath, config.AppOverrides{
 		ColabBin:          *colabBin,
 		AuthMode:          *authMode,
 		SessionConfigPath: *cfgPath,
@@ -66,6 +71,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer store.Close()
+	logger.Info("storage directory initialized", "data_dir", store.ConfigDir())
 
 	for _, acc := range store.ListAccounts() {
 		if acc.AuthType != config.AuthTypeOAuthManaged {

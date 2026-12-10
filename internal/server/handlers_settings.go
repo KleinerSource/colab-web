@@ -27,6 +27,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"telegram_token_masked": config.MaskSecret(token),
 		"resolved_bin":          bin,
 		"bin_found":             binErr == nil,
+		"data_dir":              s.store.ConfigDir(),
 		"session_file_path":     s.store.ResolveSessionFilePath(),
 		"colab_config_dir":      s.store.ResolveColabConfigDir(),
 	})

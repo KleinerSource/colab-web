@@ -922,3 +922,118 @@ func TestColabDispatchLimitsAndAutoReleaseConfigNormalization(t *testing.T) {
 		t.Fatalf("expected free tier (Pro/Standard group) L4 dispatch limit 35m, got %d", th)
 	}
 }
+
+func TestDefaultDataDirAndNewStoreUsesDataDir(t *testing.T) {
+	t.Setenv("JASNA_STUDIO_DATA_DIR", "")
+	dir, err := DefaultDataDir()
+	if err != nil {
+		t.Fatalf("DefaultDataDir failed: %v", err)
+	}
+	if filepath.Base(dir) != "data" {
+		t.Fatalf("expected DefaultDataDir to end in data, got %q", dir)
+	}
+	low := strings.ToLower(filepath.ToSlash(dir))
+	if strings.Contains(low, "/.config/colab-web") {
+		t.Fatalf("expected DefaultDataDir not to use .config/colab-web, got %q", dir)
+	}
+
+	// Custom data directory via env var directs NewStore("", ...) cleanly without touching legacy ~/.config/colab-web.
+	customDataDir := filepath.Join(t.TempDir(), "custom-data")
+	t.Setenv("JASNA_STUDIO_DATA_DIR", customDataDir)
+	envDir, err := DefaultDataDir()
+	if err != nil {
+		t.Fatalf("DefaultDataDir(env) failed: %v", err)
+	}
+	if envDir != customDataDir {
+		t.Fatalf("expected env DefaultDataDir %q, got %q", customDataDir, envDir)
+	}
+
+	store, err := NewStore("", AppOverrides{})
+	if err != nil {
+		t.Fatalf("NewStore with empty path failed: %v", err)
+	}
+	defer store.Close()
+
+	if store.ConfigDir() != customDataDir {
+		t.Fatalf("expected store.ConfigDir()=%q, got %q", customDataDir, store.ConfigDir())
+	}
+	if _, err := store.Update(func(c *AppConfig) { c.AuthMode = "adc" }); err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(customDataDir, "config.json")); err != nil {
+		t.Fatalf("expected config.json written in %q: %v", customDataDir, err)
+	}
+}
+
+func TestLoadRebasesLegacyManagedPathsWithoutTouchingOldDir(t *testing.T) {
+	newDataDir := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(newDataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(newDataDir, "config.json")
+	movedJSON := `{
+  "auth_mode": "oauth2",
+  "ssh_identity_path": "C:\\Users\\Alice\\.config\\colab-web\\id_ed25519",
+  "accounts": [
+    {
+      "id": "acc_1",
+      "name": "Account 1",
+      "auth_type": "oauth_managed",
+      "credentials_path": "C:\\Users\\Alice\\.config\\colab-web\\accounts\\acc_1\\credentials.json",
+      "session_config_path": "/home/alice/.config/colab-web/accounts/acc_1/sessions.json",
+      "enabled": true
+    }
+  ],
+  "ssh_nodes": [
+    {
+      "id": "n1",
+      "name": "GPU-1",
+      "host": "10.0.0.2",
+      "user": "root",
+      "key_path": "/home/alice/.config/colab-web/id_ed25519",
+      "enabled": true
+    },
+    {
+      "id": "n2",
+      "name": "GPU-2",
+      "host": "10.0.0.3",
+      "user": "root",
+      "key_path": "~/.ssh/id_custom",
+      "enabled": true
+    }
+  ]
+}`
+	if err := os.WriteFile(cfgPath, []byte(movedJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewStore(cfgPath, AppOverrides{})
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	defer store.Close()
+
+	cfg := store.Get()
+	wantIDKey := filepath.Join(newDataDir, "id_ed25519")
+	if cfg.SSHIdentityPath != wantIDKey {
+		t.Fatalf("expected rebased SSHIdentityPath=%q, got %q", wantIDKey, cfg.SSHIdentityPath)
+	}
+	wantCreds := filepath.Join(newDataDir, "accounts", "acc_1", "credentials.json")
+	if cfg.Accounts[0].CredentialsPath != wantCreds {
+		t.Fatalf("expected rebased CredentialsPath=%q, got %q", wantCreds, cfg.Accounts[0].CredentialsPath)
+	}
+	wantSess := filepath.Join(newDataDir, "accounts", "acc_1", "sessions.json")
+	if cfg.Accounts[0].SessionConfigPath != wantSess {
+		t.Fatalf("expected rebased SessionConfigPath=%q, got %q", wantSess, cfg.Accounts[0].SessionConfigPath)
+	}
+	if cfg.SSHNodes[0].KeyPath != wantIDKey {
+		t.Fatalf("expected rebased node KeyPath=%q, got %q", wantIDKey, cfg.SSHNodes[0].KeyPath)
+	}
+	if cfg.SSHNodes[1].KeyPath != "~/.ssh/id_custom" {
+		t.Fatalf("expected unrelated SSH key path preserved, got %q", cfg.SSHNodes[1].KeyPath)
+	}
+	// Traversal outside legacy marker must never escape dataDir.
+	if got := rebaseLegacyManagedPath("/home/alice/.config/colab-web/../../etc/passwd", newDataDir); got != "/home/alice/.config/colab-web/../../etc/passwd" {
+		t.Fatalf("expected traversal path rejected, got %q", got)
+	}
+}

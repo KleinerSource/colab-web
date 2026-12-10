@@ -17,6 +17,9 @@
 
 ### 功能与体验优化
 
+- **调整服务端本地持久化存储目录至项目 `data/` 目录（[`config.go`](internal/config/config.go)、[`main.go`](cmd/jasna-studio/main.go)、[`handlers_settings.go`](internal/server/handlers_settings.go)、[`.gitignore`](.gitignore)）**：
+  - 将服务端默认存储目录从 `~/.config/colab-web` 统一切换为当前项目/可执行文件同级 `data/` 目录（支持通过 `-data-dir` 启动参数或 `JASNA_STUDIO_DATA_DIR` 环境变量自定义，同时在 `/api/settings` 中返回 `data_dir`），所有持久化配置、Key 池、任务池/历史日志、事件日志、运行时告警及托管账号凭据与 SSH 密钥均存放于 `data/` 下，并将 `/data/` 加入 `.gitignore`；
+  - 不对旧 `~/.config/colab-web` 目录执行自动迁移或读取；当检测到用户手动迁入 `data/config.json` 中残留 `.config/colab-web/...` 历史绝对路径时自动在内存重定位至当前 `data/` 目录，避免仍误读写旧目录。
 - **彻底移除前后端与 Worker 的 Jasna Key 解绑/反激活残留代码，并修正 15 分钟在线授权冷却计时与名额占位模型（Go + Web + iOS，[`keys_store.go`](internal/jasna/keys_store.go)、[`keys_manager.go`](internal/jasna/keys_manager.go)、[`scheduler.go`](internal/jasna/scheduler.go)、[`handlers_jasna_keys.go`](internal/server/handlers_jasna_keys.go)、[`JasnaKeyManagerModal.tsx`](web/src/components/JasnaKeyManagerModal.tsx)、[`JasnaKeyManagerSheet.swift`](ios/ColabManager/Features/Jasna/JasnaKeyManagerSheet.swift)）**：
   - 鉴于 Jasna 在线激活不支持客户端解绑或吊销，完全移除 `DELETE /api/sessions/{name}/jasna/keys/{keyId}`、服务端 `DeactivateNodeKey` / `RemoveBinding`、Worker `deactivate-key` 子命令以及 Web/iOS 对应 API 客户端方法；
   - 将 15 分钟在线授权冷却计时锚定为 **Jasna 视频任务启动时间（`jasnaStartedAt + 15 分钟`）**：当异常终止（`failed` / `cancelled` / 远端状态丢失 / 节点离线或回收）发生时仅在运行未满 15 分钟的剩余窗口内占用 1 个冷却名额，已运行满 15 分钟的任务直接豁免并支持立即原地重试（正常 `succeeded` 完成与 `trial` 模式任务同样不产生冷却占位）；

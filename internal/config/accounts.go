@@ -338,7 +338,7 @@ func normalizeAccountsConfig(cfg *AppConfig) {
 	cfg.DefaultAccountID = defID
 }
 
-// AccountDir returns the managed per-account storage directory (~/.config/colab-web/accounts/<id>).
+// AccountDir returns the managed per-account storage directory (<data-dir>/accounts/<id>).
 func (s *Store) AccountDir(accountID string) string {
 	id := strings.ToLower(strings.TrimSpace(accountID))
 	if !IsValidAccountID(id) {
@@ -530,7 +530,7 @@ func (s *Store) UpdateAccount(id string, fn func(*AccountProfile)) (AccountProfi
 	return updated, nil
 }
 
-// DeleteAccount removes an account and cleans up its managed directory under ~/.config/colab-web/accounts/<id>.
+// DeleteAccount removes an account and cleans up its managed directory under <data-dir>/accounts/<id>.
 func (s *Store) DeleteAccount(id string) error {
 	want := strings.ToLower(strings.TrimSpace(id))
 	if want == "" {

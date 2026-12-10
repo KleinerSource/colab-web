@@ -46,16 +46,12 @@ function getKeyStatusMeta(status: string, enabled: boolean): { label: string; ba
         label: '已满载',
         badgeClass: 'border-rose-500/35 bg-rose-500/15 text-rose-500 dark:text-rose-400',
       };
-    case 'cooldown':
-      return {
-        label: '设备冷却中',
-        badgeClass: 'border-amber-500/35 bg-amber-500/15 text-amber-600 dark:text-amber-400',
-      };
     case 'busy':
       return {
         label: '运行中',
         badgeClass: 'border-sky-500/35 bg-sky-500/15 text-sky-600 dark:text-sky-400',
       };
+    case 'cooldown':
     default:
       return {
         label: '可用',
@@ -96,14 +92,6 @@ function parseBatchKeyLines(raw: string): CreateJasnaKeyInput[] {
     }
     return { license_code: line };
   });
-}
-
-function formatCooldownShort(iso?: string): string {
-  if (!iso) return '';
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return '';
-  const diffMin = Math.max(1, Math.ceil((ts - Date.now()) / 60000));
-  return `剩余 ${diffMin} 分钟冷却`;
 }
 
 export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
@@ -620,9 +608,11 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
               maxSlots > 0
                 ? Math.min(100, Math.round((k.active_processes / maxSlots) * 100))
                 : 100;
+            const cooldownSlots = k.cooldown_slots ?? 0;
+            const runningProcs = Math.max(0, k.active_processes - cooldownSlots);
             const isEditing = editingKeyId === k.id;
             const isBindExpanded = bindExpandKeyId === k.id;
-            const deleteBlocked = k.active_processes > 0 || k.in_flight_slots > 0;
+            const deleteBlocked = runningProcs > 0 || k.in_flight_slots > 0;
             const boundSet = new Set(k.nodes.map((u) => u.node_key));
             const candidateBindNodes = nodes.filter(
               (n) => n.online && n.jasna_installed && !boundSet.has(n.node_key)
@@ -633,8 +623,6 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
               ? 'bg-slate-400'
               : k.status === 'full'
               ? 'bg-rose-500'
-              : k.status === 'cooldown'
-              ? 'bg-amber-500'
               : k.status === 'busy'
               ? 'bg-sky-500'
               : 'bg-emerald-500';
@@ -774,50 +762,42 @@ export const JasnaKeyManagerModal: React.FC<JasnaKeyManagerModalProps> = ({
                 {/* Bound Machines Grid (read-only; Jasna licenses cannot be revoked) */}
                 {k.nodes.length > 0 && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-4">
-                    {k.nodes.map((u) => {
-                      const cdText = formatCooldownShort(u.cooldown_until);
-                      return (
-                        <div
-                          key={u.node_key}
-                          className="flex items-center justify-between gap-2 rounded-lg bg-slate-100/80 dark:bg-slate-900/70 px-2.5 py-1.5 text-[11px]"
-                        >
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                u.online ? 'bg-emerald-500' : 'bg-slate-400'
-                              }`}
-                            />
-                            <Server className="w-3 h-3 text-slate-400 shrink-0" />
-                            <span
-                              className="font-mono font-medium text-slate-800 dark:text-slate-100 truncate"
-                              title={u.node_name || u.node_key}
-                            >
-                              {u.node_name || u.node_key}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
-                            {u.active_processes > 0 ? (
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold">
-                                {u.active_processes} 进程运行
-                              </span>
-                            ) : u.in_flight_slots > 0 ? (
-                              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-400">
-                                调度中 +{u.in_flight_slots}
-                              </span>
-                            ) : (
-                              <span className="text-slate-400 dark:text-slate-500 font-sans">
-                                {u.online ? '空闲' : '离线'}
-                              </span>
-                            )}
-                            {cdText && (
-                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 font-sans">
-                                {cdText}
-                              </span>
-                            )}
-                          </div>
+                    {k.nodes.map((u) => (
+                      <div
+                        key={u.node_key}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-slate-100/80 dark:bg-slate-900/70 px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              u.online ? 'bg-emerald-500' : 'bg-slate-400'
+                            }`}
+                          />
+                          <Server className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span
+                            className="font-mono font-medium text-slate-800 dark:text-slate-100 truncate"
+                            title={u.node_name || u.node_key}
+                          >
+                            {u.node_name || u.node_key}
+                          </span>
                         </div>
-                      );
-                    })}
+                        <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
+                          {u.active_processes > 0 ? (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold">
+                              {u.active_processes} 进程运行
+                            </span>
+                          ) : u.in_flight_slots > 0 ? (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-400">
+                              调度中 +{u.in_flight_slots}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 dark:text-slate-500 font-sans">
+                              {u.online ? '空闲' : '离线'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
 

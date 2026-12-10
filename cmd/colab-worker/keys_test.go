@@ -67,7 +67,7 @@ func TestClampMaxConcSupportsMultiKeyExpansion(t *testing.T) {
 	}
 }
 
-func TestCmdActivateWithKeyAndDeactivateKey(t *testing.T) {
+func TestCmdActivateWithKeyRedactsSecretAndAvoidsLocalKeyFiles(t *testing.T) {
 	tmp := t.TempDir()
 	prevState := stateBase
 	prevRunWithKeyFn := activateRunJasnaWithKeyFn
@@ -173,29 +173,5 @@ func TestCmdActivateWithKeyAndDeactivateKey(t *testing.T) {
 		"license_code": secretCode,
 	}, cmdActivate); actErr == nil || strings.Contains(actErr.Error(), secretCode) || !strings.Contains(actErr.Error(), "***") {
 		t.Fatalf("expected redacted activation error, got: %v", actErr)
-	}
-
-	// Pre-create both standard config-online and a leftover legacy keys/<key_id> dir; cmdDeactivateKey removes both.
-	legacyTokenFile := filepath.Join(jasnaOnlineConfigDirOverride, "jasna", "license.token")
-	if err := os.MkdirAll(filepath.Dir(legacyTokenFile), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacyTokenFile, []byte("activated"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(keyDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := runStdin(map[string]string{
-		"jasna_root": jasnaRoot,
-		"key_id":     "jkey_01",
-	}, cmdDeactivateKey); err != nil {
-		t.Fatalf("cmdDeactivateKey failed: %v", err)
-	}
-	if dirExists(jasnaOnlineConfigDirOverride) {
-		t.Fatalf("expected standard config-online dir %s to be removed after deactivate-key", jasnaOnlineConfigDirOverride)
-	}
-	if dirExists(keyDir) {
-		t.Fatalf("expected leftover key dir %s to be removed after deactivate-key", keyDir)
 	}
 }

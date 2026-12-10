@@ -1269,12 +1269,6 @@ final class APIClient {
         return try await request("/api/jasna/keys/batch-activate", method: "POST", body: payload, timeout: 180)
     }
 
-    func deactivateNodeJasnaKey(session: String, keyId: String) async throws -> JasnaKeyDeleteResponse {
-        let sSeg = Self.encodePathSegment(session)
-        let kSeg = Self.encodePathSegment(keyId)
-        return try await request("/api/sessions/\(sSeg)/jasna/keys/\(kSeg)", method: "DELETE", timeout: 30)
-    }
-
     func jasnaUpgradeWorker(session: String) async throws -> JasnaWorkerUpgradeResult {
         let seg = Self.encodePathSegment(session)
         return try await request("/api/sessions/\(seg)/jasna/upgrade-worker", method: "POST", timeout: 90)

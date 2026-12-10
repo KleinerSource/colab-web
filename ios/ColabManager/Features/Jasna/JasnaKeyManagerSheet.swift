@@ -186,7 +186,8 @@ struct JasnaKeyManagerSheet: View {
                 .padding(.vertical, 24)
             } else {
                 ForEach(keys) { key in
-                    let canDelete = key.activeProcesses == 0 && key.inFlightSlots == 0
+                    let runningProcs = max(0, key.activeProcesses - key.cooldownSlots)
+                    let canDelete = runningProcs == 0 && key.inFlightSlots == 0
                     NavigationLink {
                         JasnaKeyDetailView(keyId: key.id)
                             .environmentObject(store)
@@ -269,7 +270,7 @@ struct JasnaKeyManagerSheet: View {
         let maxSlots = max(0, key.maxSlots)
         let procRatio = maxSlots > 0 ? Double(key.activeProcesses) / Double(maxSlots) : 0
         let tint = Self.statusColor(for: key)
-        let shouldShowStatusBadge = !key.enabled || key.status == "cooldown" || key.status == "busy"
+        let shouldShowStatusBadge = !key.enabled || key.status == "busy"
         let nodeSummary = key.nodes.map { $0.nodeName.isEmpty ? $0.nodeKey : $0.nodeName }.joined(separator: "、")
 
         return HStack(spacing: 12) {
@@ -362,8 +363,8 @@ struct JasnaKeyManagerSheet: View {
         if !key.enabled || key.status == "disabled" { return .secondary }
         switch key.status {
         case "full": return .red
-        case "cooldown": return .orange
         case "busy": return .blue
+        case "cooldown":
         default: return .green
         }
     }
@@ -490,7 +491,8 @@ private struct JasnaKeyDetailView: View {
     private func detailList(for key: JasnaKeyStatus) -> some View {
         let maxSlots = max(0, key.maxSlots)
         let tint = JasnaKeyManagerSheet.statusColor(for: key)
-        let canDelete = key.activeProcesses == 0 && key.inFlightSlots == 0
+        let runningProcs = max(0, key.activeProcesses - key.cooldownSlots)
+        let canDelete = runningProcs == 0 && key.inFlightSlots == 0
         let boundKeysSet = Set(key.nodes.map(\.nodeKey))
         let bindCandidates = allNodes.filter { $0.online && $0.jasnaInstalled && !boundKeysSet.contains($0.nodeKey) }
 
@@ -623,10 +625,6 @@ private struct JasnaKeyDetailView: View {
                                 HStack(spacing: 8) {
                                     Text(u.online ? "在线" : "离线")
                                         .foregroundStyle(u.online ? Color.green : Color.secondary)
-                                    if let cd = u.cooldownUntil, !cd.isEmpty {
-                                        Text("冷却中")
-                                            .foregroundStyle(Color.orange)
-                                    }
                                 }
                                 .font(.caption2)
                             }

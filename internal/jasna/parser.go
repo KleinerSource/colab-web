@@ -2533,6 +2533,9 @@ func ExtractFailureReasonFromLog(rawTail string) string {
 			(strings.Contains(low, "nvidia-smi") && strings.Contains(low, "fail")) {
 			return "GPU 驱动或 NVENC 编码器异常（" + truncateRunes(cleaned, 120) + "）"
 		}
+		if IsJasnaLicenseLimitError(cleaned) {
+			return "Jasna 激活码触发 3 设备 / 15 分钟并发限制（可能正在其他未登记设备使用）：" + truncateRunes(cleaned, 140)
+		}
 		if strings.Contains(low, "license") ||
 			strings.Contains(cleaned, "尚未完成 Jasna 在线激活") ||
 			strings.Contains(cleaned, "未激活") {
@@ -2670,6 +2673,55 @@ func isNonRetryableDownloadError(errMsg string) bool {
 		"未安装 rclone", "缺少有效的 rclone.conf",
 	} {
 		if strings.Contains(low, perm) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsJasnaLicenseLimitError reports whether msg indicates Jasna hit its 3-device / 15-minute online license concurrency limit.
+func IsJasnaLicenseLimitError(msg string) bool {
+	s := strings.TrimSpace(msg)
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	if strings.Contains(low, "in use on three devices") ||
+		strings.Contains(low, "in use on 3 devices") ||
+		strings.Contains(low, "wait 15 minutes") ||
+		strings.Contains(low, "wait up to 15 minutes") ||
+		strings.Contains(low, "too many devices") ||
+		strings.Contains(low, "maximum number of devices") ||
+		strings.Contains(low, "device limit") ||
+		strings.Contains(low, "all three devices") ||
+		strings.Contains(low, "all 3 devices") ||
+		strings.Contains(low, "3 devices at the same time") ||
+		strings.Contains(low, "three devices at the same time") {
+		return true
+	}
+	if strings.Contains(low, "already in use on") &&
+		(strings.Contains(low, "device") || strings.Contains(low, "3") || strings.Contains(low, "three")) {
+		return true
+	}
+	if strings.Contains(low, "license") &&
+		(strings.Contains(low, "in use") ||
+			strings.Contains(low, "three devices") ||
+			strings.Contains(low, "3 devices") ||
+			strings.Contains(low, "15 minutes") ||
+			strings.Contains(low, "limit reached") ||
+			strings.Contains(low, "already active") ||
+			strings.Contains(low, "too many")) {
+		return true
+	}
+	for _, zh := range []string{
+		"触发 15 分钟授权限制",
+		"3 设备 / 15 分钟",
+		"3 设备/15 分钟",
+		"已在 3 台设备",
+		"3 台设备并发上限",
+		"3 台设备上限",
+	} {
+		if strings.Contains(s, zh) {
 			return true
 		}
 	}

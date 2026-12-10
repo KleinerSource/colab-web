@@ -240,7 +240,6 @@ func (s *Server) registerRoutes(ui http.Handler) {
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/deploy/cancel", s.handleJasnaCancelDeploy)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/upgrade-worker", s.handleJasnaUpgradeWorker)
 	s.mux.HandleFunc("POST /api/sessions/{name}/jasna/activate", s.handleJasnaActivate)
-	s.mux.HandleFunc("DELETE /api/sessions/{name}/jasna/keys/{keyId}", s.handleDeactivateNodeJasnaKey)
 	s.mux.HandleFunc("GET /api/jasna/keys", s.handleListJasnaKeys)
 	s.mux.HandleFunc("POST /api/jasna/keys", s.handleCreateJasnaKey)
 	s.mux.HandleFunc("PUT /api/jasna/keys/{id}", s.handleUpdateJasnaKey)

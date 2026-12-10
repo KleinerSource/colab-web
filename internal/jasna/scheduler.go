@@ -48,7 +48,8 @@ func (e *gpuOverloadError) Unwrap() error {
 	return errGPUOverloadedLowVRAM
 }
 
-type nodeCooldownInfo struct {
+type nodeCooldownLease struct {
+	TaskID string
 	Until  time.Time
 	Reason string
 }
@@ -68,10 +69,13 @@ type Scheduler struct {
 	nodeMissingSince     map[string]time.Time
 	missingConfirmStreak int
 	missingConfirmGrace  time.Duration
-	nowFn                func() time.Time
-	nodeLicenseCooldown  map[string]nodeCooldownInfo
-	keyNodeCooldown      map[string]nodeCooldownInfo // keyID|nodeKey -> cooldownInfo
-	seenOverview        map[string]bool
+	nowFn                  func() time.Time
+	nodeLicenseCooldown    map[string][]nodeCooldownLease
+	keyNodeCooldown        map[string][]nodeCooldownLease // keyID|nodeKey -> residual 15m leases
+	keyLimitBlocked        map[string]nodeCooldownLease   // keyID -> 15m protection block on runtime limit error
+	nodeLimitBlocked       map[string]nodeCooldownLease   // legacy nodeKey -> 15m protection block
+	seenLicenseLimitEvents map[string]time.Time           // evKey -> first detected timestamp
+	seenOverview           map[string]bool
 	seenActivated       map[string]bool
 	externalTasks       map[string]ManagedTask
 	lastExternalSig   map[string]string
@@ -99,10 +103,13 @@ func NewScheduler(mgr *Manager, poolStore *TaskPoolStore) *Scheduler {
 		nodeMissingSince:     make(map[string]time.Time),
 		missingConfirmStreak: colabMissingConfirmStreak,
 		missingConfirmGrace:  colabMissingConfirmGrace,
-		nowFn:                time.Now,
-		nodeLicenseCooldown:  make(map[string]nodeCooldownInfo),
-		keyNodeCooldown:      make(map[string]nodeCooldownInfo),
-		seenOverview:        make(map[string]bool),
+		nowFn:                  time.Now,
+		nodeLicenseCooldown:    make(map[string][]nodeCooldownLease),
+		keyNodeCooldown:        make(map[string][]nodeCooldownLease),
+		keyLimitBlocked:        make(map[string]nodeCooldownLease),
+		nodeLimitBlocked:       make(map[string]nodeCooldownLease),
+		seenLicenseLimitEvents: make(map[string]time.Time),
+		seenOverview:           make(map[string]bool),
 		seenActivated:       make(map[string]bool),
 		externalTasks:       make(map[string]ManagedTask),
 		lastExternalSig:   make(map[string]string),
@@ -485,10 +492,16 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			inFlightKeyNodeCopy[k] = v
 		}
 	}
-	keyNodeCDCopy := make(map[string]nodeCooldownInfo, len(s.keyNodeCooldown))
-	for k, v := range s.keyNodeCooldown {
-		if now.Before(v.Until) {
-			keyNodeCDCopy[k] = v
+	keyNodeCDCopy := make(map[string][]nodeCooldownLease, len(s.keyNodeCooldown))
+	for k, leases := range s.keyNodeCooldown {
+		if active := mergeCooldownLeases(now, leases); len(active) > 0 {
+			keyNodeCDCopy[k] = active
+		}
+	}
+	keyLimitBlockedCopy := make(map[string]nodeCooldownLease, len(s.keyLimitBlocked))
+	for k, info := range s.keyLimitBlocked {
+		if info.Until.After(now) {
+			keyLimitBlockedCopy[k] = info
 		}
 	}
 	s.mu.Unlock()
@@ -502,7 +515,7 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		}
 	}
 
-	globalKeyUsage := s.buildGlobalKeyRuntimeUsage(now, activeSessions, poolActiveByNode, inFlightKeyCopy, inFlightKeyNodeCopy, keyNodeCDCopy)
+	globalKeyUsage := s.buildGlobalKeyRuntimeUsage(now, activeSessions, poolActiveByNode, inFlightKeyCopy, inFlightKeyNodeCopy, keyNodeCDCopy, keyLimitBlockedCopy)
 
 	out := make([]NodeScheduleCandidate, 0, len(activeSessions))
 	var needRefresh []string
@@ -822,35 +835,29 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			trialReasons = append(trialReasons, "正在部署中")
 		}
 
-		// Legacy/unkeyed 15-minute cooldown check
-		cdInfo, hasCD := s.activeNodeLicenseCooldown(nodeKey, now)
+		// Legacy/unkeyed 15-minute cooldown check (slot-level against maxKeyConcurrent=3)
+		var legacyTaskLeases []nodeCooldownLease
 		for _, rt := range ov.Tasks {
-			if rt.LocalOnly || isRemoteTaskActive(rt) || strings.TrimSpace(rt.JasnaStartedAt) == "" {
-				continue
-			}
-			if rt.Stage != "failed" && rt.Stage != "cancelled" {
-				continue
-			}
-			// Only attribute non-keyed failed tasks (or when node has no managed keys) to legacy node cooldown
+			// Only attribute non-keyed failed/cancelled tasks (or when node has no managed keys) to legacy node cooldown
 			if strings.TrimSpace(rt.KeyID) != "" && len(cand.ActivatedKeyIDs) > 0 {
 				continue
 			}
-			if js, ok := parseTaskTimestamp(rt.JasnaStartedAt); ok {
-				until := js.Add(jasnaLicenseCooldown)
-				if until.After(now) && (!hasCD || until.After(cdInfo.Until)) {
-					cdInfo = nodeCooldownInfo{Until: until, Reason: "激活码冷却中"}
-					hasCD = true
-				}
+			if lease, ok := remoteTaskCooldownLease(rt, now); ok {
+				legacyTaskLeases = append(legacyTaskLeases, lease)
 			}
 		}
-		legacyInCooldown := activeWorkerCount == 0 && hasCD && cdInfo.Until.After(now)
+		legacyLeases := mergeCooldownLeases(now, s.activeNodeLicenseCooldownLeases(nodeKey, now), legacyTaskLeases)
+		legacyCooldownSlots := len(legacyLeases)
+		legacyLimitBlock, hasLegacyLimitBlock := s.activeNodeLimitBlock(nodeKey, now)
 
-		// Per-key global 3-process / 3-device quota & per-(key,node) cooldown evaluation
+		// Per-key global 3-process / 3-device quota including lingering 15-minute cooldown slots
 		managedPermittedSlots := 0
 		legacyPermittedSlots := 0
-		if cand.LegacyActivated && !legacyInCooldown {
-			legacyPermittedSlots = max(0, maxKeyConcurrent-cand.ActiveSlots)
+		if cand.LegacyActivated && !hasLegacyLimitBlock {
+			legacyPermittedSlots = max(0, maxKeyConcurrent-cand.ActiveSlots-legacyCooldownSlots)
 		}
+		legacyBlockedByCooldown := (legacyCooldownSlots > 0 || hasLegacyLimitBlock) && legacyPermittedSlots == 0
+
 		var earliestManagedCD time.Time
 		var managedBlockReasons []string
 		hasManagedCooldown := false
@@ -866,21 +873,29 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」已停用", kst.Name))
 				continue
 			}
+			if !kst.LimitBlockedUntil.IsZero() && kst.LimitBlockedUntil.After(now) {
+				hasManagedCooldown = true
+				if earliestManagedCD.IsZero() || kst.LimitBlockedUntil.Before(earliestManagedCD) {
+					earliestManagedCD = kst.LimitBlockedUntil
+				}
+				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」触发 3 设备 / 15 分钟限制（可能在其他未登记设备使用，至 %s 后恢复）", kst.Name, kst.LimitBlockedUntil.Local().Format("15:04:05")))
+				continue
+			}
 			if kst.MaxSlots <= 0 {
 				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」剩余可用次数为 0（已在外部设备占满）", kst.Name))
 				continue
 			}
-			procsHere := kst.ProcsByNode[nkKey]
-			if cdUntil, cooling := kst.CoolingUntilByNode[nkKey]; cooling && cdUntil.After(now) && procsHere == 0 {
-				hasManagedCooldown = true
-				if earliestManagedCD.IsZero() || cdUntil.Before(earliestManagedCD) {
-					earliestManagedCD = cdUntil
-				}
-				continue
-			}
 			freeKeyProcs := max(0, kst.MaxSlots-kst.ActiveProcs)
 			if freeKeyProcs == 0 {
-				managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」已达全局并行上限 (%d/%d 名额)", kst.Name, kst.ActiveProcs, kst.MaxSlots))
+				if kst.CooldownSlots > 0 && !kst.EarliestCooldownUntil.IsZero() && kst.EarliestCooldownUntil.After(now) {
+					hasManagedCooldown = true
+					if earliestManagedCD.IsZero() || kst.EarliestCooldownUntil.Before(earliestManagedCD) {
+						earliestManagedCD = kst.EarliestCooldownUntil
+					}
+					managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」已达全局并行上限 (%d/%d，含 %d 个 15 分钟冷却占位)", kst.Name, kst.ActiveProcs, kst.MaxSlots, kst.CooldownSlots))
+				} else {
+					managedBlockReasons = append(managedBlockReasons, fmt.Sprintf("绑定 Key「%s」已达全局并行上限 (%d/%d 名额)", kst.Name, kst.ActiveProcs, kst.MaxSlots))
+				}
 				continue
 			}
 			managedPermittedSlots += freeKeyProcs
@@ -889,26 +904,29 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 		totalKeyPermittedSlots := managedPermittedSlots + legacyPermittedSlots
 
 		inLicenseCooldown := false
-		if cand.Activated && totalKeyPermittedSlots == 0 {
-			if len(cand.ActivatedKeyIDs) == 0 && legacyInCooldown {
-				inLicenseCooldown = true
-			} else if len(cand.ActivatedKeyIDs) > 0 && hasManagedCooldown && len(managedBlockReasons) == 0 && legacyPermittedSlots == 0 {
-				inLicenseCooldown = true
-				if !earliestManagedCD.IsZero() && (!hasCD || earliestManagedCD.Before(cdInfo.Until)) {
-					cdInfo = nodeCooldownInfo{Until: earliestManagedCD, Reason: "激活码冷却中"}
+		var cdUntil time.Time
+		if totalKeyPermittedSlots == 0 {
+			if len(cand.ActivatedKeyIDs) == 0 && legacyBlockedByCooldown {
+				if hasLegacyLimitBlock {
+					inLicenseCooldown = true
+					cdUntil = legacyLimitBlock.Until
+				} else if len(legacyLeases) > 0 {
+					inLicenseCooldown = true
+					cdUntil = legacyLeases[0].Until
 				}
+			} else if len(cand.ActivatedKeyIDs) > 0 && hasManagedCooldown && !earliestManagedCD.IsZero() {
+				inLicenseCooldown = true
+				cdUntil = earliestManagedCD
 			}
-		} else if !cand.Activated && legacyInCooldown {
-			inLicenseCooldown = true
 		}
 
-		if inLicenseCooldown && !cdInfo.Until.IsZero() && cdInfo.Until.After(now) {
-			cand.LicenseCooldownUntil = cdInfo.Until.UTC().Format(time.RFC3339)
-			rem := cdInfo.Until.Sub(now)
-			cdReason := fmt.Sprintf("激活码冷却中（至 %s，约 %s 后可再次启动 Jasna）",
-				cdInfo.Until.Local().Format("15:04:05"),
+		var licenseCooldownReason string
+		if inLicenseCooldown && !cdUntil.IsZero() && cdUntil.After(now) {
+			cand.LicenseCooldownUntil = cdUntil.UTC().Format(time.RFC3339)
+			rem := cdUntil.Sub(now)
+			licenseCooldownReason = fmt.Sprintf("激活码名额冷却中（最早至 %s，约 %s 后释放可用名额）",
+				cdUntil.Local().Format("15:04:05"),
 				FormatDurationCN(int64(math.Ceil(rem.Seconds()))))
-			trialReasons = append(trialReasons, cdReason)
 		}
 
 		// Compute base available compute slots before applying idle-only Colab remaining time pause.
@@ -977,9 +995,12 @@ func (s *Scheduler) EvaluateNodes(ctx context.Context) []NodeScheduleCandidate {
 			trialReasons = append(trialReasons, cand.ColabDispatchBlockReason)
 		}
 
-		cand.EligibleForTrial = cand.Online && cand.OverviewReady && cand.JasnaInstalled && !cand.DeployBusy && !inLicenseCooldown && !cand.DispatchDisabled && !cand.ColabDispatchBlocked && len(trialReasons) == 0
+		cand.EligibleForTrial = cand.Online && cand.OverviewReady && cand.JasnaInstalled && !cand.DeployBusy && !cand.DispatchDisabled && !cand.ColabDispatchBlocked && len(trialReasons) == 0
 
 		runReasons := append([]string(nil), trialReasons...)
+		if licenseCooldownReason != "" {
+			runReasons = append(runReasons, licenseCooldownReason)
+		}
 		if cand.JasnaInstalled && !cand.Activated {
 			runReasons = append(runReasons, "未在线激活")
 		}
@@ -1153,12 +1174,12 @@ func checkNodeEligibleForTaskWithForce(cand NodeScheduleCandidate, task ManagedT
 	if cand.DispatchDisabled {
 		return false, manualNodeDispatchDisabledReason
 	}
-	if cand.LicenseCooldownUntil != "" {
+	if task.Spec.Mode != "trial" && cand.LicenseCooldownUntil != "" {
 		if until, ok := parseTaskTimestamp(cand.LicenseCooldownUntil); ok {
 			now := time.Now()
 			if now.Before(until) {
 				rem := until.Sub(now)
-				return false, fmt.Sprintf("激活码冷却中（至 %s，约 %s 后可再次启动 Jasna）",
+				return false, fmt.Sprintf("激活码名额冷却中（最早至 %s，约 %s 后释放可用名额）",
 					until.Local().Format("15:04:05"),
 					FormatDurationCN(int64(math.Ceil(rem.Seconds()))))
 			}
@@ -1438,6 +1459,7 @@ func (s *Scheduler) runDispatchCycle() {
 		}
 
 		now := time.Now()
+		cycleKeyUsage := s.buildCurrentGlobalKeyUsage(now)
 		// First re-dispatch any running tasks parked in Stage=="retrying" on their assigned node once cooldown/backoff expires.
 		activeNow := s.poolStore.ActiveTasks()
 		for _, task := range activeNow {
@@ -1485,7 +1507,7 @@ func (s *Scheduler) runDispatchCycle() {
 					continue
 				}
 			}
-			if nd.LicenseCooldownUntil != "" {
+			if task.Spec.Mode != "trial" && nd.LicenseCooldownUntil != "" {
 				if until, ok := parseTaskTimestamp(nd.LicenseCooldownUntil); ok && now.Before(until) {
 					continue
 				}
@@ -1496,12 +1518,20 @@ func (s *Scheduler) runDispatchCycle() {
 			if nd.InFlightSlots > 0 {
 				continue
 			}
+			if task.Spec.Mode != "trial" && nd.KeyBlockedReason != "" {
+				continue
+			}
 			// Parked retrying task counts for 1 ActiveSlot of its own when RemoteTaskID==""
 			if nd.ActiveSlots > 1 {
 				continue
 			}
 			flightKey := inFlightKey(nd.NodeKey)
 			retryKeyID := strings.TrimSpace(task.AssignedKeyID)
+			if task.Spec.Mode != "trial" && retryKeyID != "" {
+				if kst := cycleKeyUsage[retryKeyID]; kst != nil && (!kst.Enabled || (!kst.LimitBlockedUntil.IsZero() && kst.LimitBlockedUntil.After(now)) || kst.MaxSlots-kst.ActiveProcs <= 0) {
+					continue
+				}
+			}
 			s.mu.Lock()
 			s.inFlight[flightKey]++
 			if task.Spec.Mode != "trial" && retryKeyID != "" {
@@ -1542,6 +1572,14 @@ func (s *Scheduler) runDispatchCycle() {
 				s.mu.Unlock()
 				continue
 			}
+			if task.Spec.Mode != "trial" && retryKeyID != "" {
+				if kst := cycleKeyUsage[retryKeyID]; kst != nil {
+					kst.RunningProcs++
+					kst.ActiveProcs++
+					kst.ProcsByNode[flightKey]++
+					kst.ActiveDevices[flightKey] = struct{}{}
+				}
+			}
 			nodesSnapshot[nodeIdx].InFlightSlots++
 			nodesSnapshot[nodeIdx].FreeSlots = 0
 			changed = true
@@ -1558,7 +1596,6 @@ func (s *Scheduler) runDispatchCycle() {
 			return
 		}
 
-		cycleKeyUsage := s.buildCurrentGlobalKeyUsage(now)
 		busyGPUByNode := make(map[string]map[string]int, len(nodesSnapshot))
 		for _, nd := range nodesSnapshot {
 			m := make(map[string]int, len(nd.BusyGPUs))
@@ -1668,6 +1705,7 @@ func (s *Scheduler) runDispatchCycle() {
 
 			if task.Spec.Mode != "trial" && chosenKeyID != "" {
 				if kst := cycleKeyUsage[chosenKeyID]; kst != nil {
+					kst.RunningProcs++
 					kst.ActiveProcs++
 					kst.ProcsByNode[flightKey]++
 					kst.ActiveDevices[flightKey] = struct{}{}
@@ -1711,16 +1749,14 @@ func (s *Scheduler) runDispatchCycle() {
 					if task.Spec.Mode != "trial" && (len(nodesSnapshot[i].ActivatedKeyIDs) > 0 || nodesSnapshot[i].LegacyActivated) {
 						remKeySlots := 0
 						if nodesSnapshot[i].LegacyActivated {
-							remKeySlots += max(0, maxKeyConcurrent-nodesSnapshot[i].ActiveSlots)
+							if _, hasLB := s.activeNodeLimitBlock(nodesSnapshot[i].NodeKey, now); !hasLB {
+								legacyLeases := s.mergedLegacyCooldownLeases(nodesSnapshot[i].NodeKey, s.mgr.cachedOverviewClone(nodesSnapshot[i].NodeKey), now)
+								remKeySlots += max(0, maxKeyConcurrent-nodesSnapshot[i].ActiveSlots-len(legacyLeases))
+							}
 						}
-						nk := inFlightKey(nodesSnapshot[i].NodeKey)
 						for _, kid := range nodesSnapshot[i].ActivatedKeyIDs {
 							kst := cycleKeyUsage[kid]
-							if kst == nil || !kst.Enabled || kst.MaxSlots <= 0 {
-								continue
-							}
-							procsHere := kst.ProcsByNode[nk]
-							if cdUntil, cooling := kst.CoolingUntilByNode[nk]; cooling && cdUntil.After(now) && procsHere == 0 {
+							if kst == nil || !kst.Enabled || kst.MaxSlots <= 0 || (!kst.LimitBlockedUntil.IsZero() && kst.LimitBlockedUntil.After(now)) {
 								continue
 							}
 							remKeySlots += max(0, kst.MaxSlots-kst.ActiveProcs)
@@ -1881,7 +1917,7 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider, keyID s
 		})
 		if colabRequeuedNode != "" {
 			s.mgr.purgeSessionCaches(colabRequeuedNode)
-			s.clearNodeLicenseCooldown(colabRequeuedNode)
+			s.pruneExpiredNodeLicenseCooldown(colabRequeuedNode, time.Now().UTC())
 			s.recordPoolEvent(eventlog.LevelWarning, "jasna.requeued",
 				fmt.Sprintf("设备已移除，任务已回到队列 · %s", task.Title),
 				fmt.Sprintf("原节点 %s 已删除或到期移除（%s），任务已回到等待队列等待新设备调度。", nodeName, errMsg),
@@ -2688,6 +2724,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 	}
 
 	running := s.poolStore.RunningTasksForNode(nodeKey)
+	anyLimitTriggered := false
 
 	for _, mt := range running {
 		if mt.State == StateDispatching && mt.RemoteTaskID == "" {
@@ -2728,19 +2765,19 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			}
 			detailedLostErr := FormatManagedFailureReason(rawLostErr, lostStageKey, rt.Stages, mt.Spec.Mode, rt.ExitCode)
 			var requeueEventTitle, requeueEventDetail string
-			var lostCooldownStart time.Time
+			var lostCooldownStop time.Time
+			var lostCooldownUntil time.Time
+			var lostCooldownTaskID string
 			var lostCooldownReason string
+			var lostCooldownNeedSlotCheck bool
 			shouldNotifyLost := false
 			// Remote VM lost /tmp state while node is still alive:
 			// downloading failure -> immediately abandon to history & free device;
-			// runtime/Jasna loss -> keep on this device & retry in place (honoring 15m cooldown).
+			// runtime/Jasna loss -> keep on this device & retry in place (honoring 15m residual lease).
 			updated, ok := s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
 				if t.State != StateRunning || (t.RemoteTaskID != "" && t.RemoteTaskID != rt.ID) {
 					return false
 				}
-				prevStartedAt := t.StartedAt
-				prevJasnaStartedAt := t.JasnaStartedAt
-				prevDispatchedAt := t.DispatchedAt
 				t.TmuxAlive = false
 				finishLatestAttempt(t, "failed", detailedLostErr, nowISO)
 				if lostStageKey == "downloading" {
@@ -2748,25 +2785,49 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 					shouldNotifyLost = true
 					return true
 				}
-				retryAfter, elapsed, needsCooldown := computeJasnaLicenseRetryAfterWithJasnaStart(lostStageKey, prevJasnaStartedAt, prevStartedAt, prevDispatchedAt, nowISO, now)
-				if needsCooldown {
-					lostCooldownStart = retryAfter.Add(-jasnaLicenseCooldown)
-					lostCooldownReason = detailedLostErr
-				} else if !isJasnaLicenseCooldownStage(lostStageKey) {
+				var retryAfter time.Time
+				var elapsed time.Duration
+				var needsCooldown bool
+				isTrial := strings.EqualFold(strings.TrimSpace(t.Spec.Mode), "trial")
+				if !isTrial {
+					until, stopT, needCD := computeJasnaLicenseCooldownUntil(lostStageKey, t.JasnaStartedAt, nowISO, now)
+					if needCD {
+						needsCooldown = true
+						retryAfter = until
+						lostCooldownStop = stopT
+						lostCooldownUntil = until
+						lostCooldownTaskID = firstNonEmptyTrimmed(rt.ID, t.RemoteTaskID, t.ID)
+						lostCooldownReason = detailedLostErr
+						lostCooldownNeedSlotCheck = true
+					}
+				}
+				if !needsCooldown && !isJasnaLicenseCooldownStage(lostStageKey) {
 					retryAfter = now.Add(15 * time.Second)
 				}
 				nodeName := strings.TrimSpace(t.AssignedNodeName)
 				if nodeName == "" {
 					nodeName = nodeKey
 				}
-				parkManagedTaskForSameNodeRetry(t, nodeKey, nowISO, detailedLostErr, retryAfter, elapsed, needsCooldown, isJasnaLicenseCooldownStage(lostStageKey))
+				parkManagedTaskForSameNodeRetry(t, nodeKey, nowISO, detailedLostErr, retryAfter, elapsed, needsCooldown, !isTrial && isJasnaLicenseCooldownStage(lostStageKey))
 				requeueEventTitle = fmt.Sprintf("远端状态丢失，保留设备原地自动重试（第 %d 次）· %s", t.RetryCount, t.Title)
 				requeueEventDetail = fmt.Sprintf("节点 %s: %s", nodeName, t.WaitReason)
 				return true
 			})
 			if ok {
-				if !lostCooldownStart.IsZero() {
-					s.recordKeyNodeCooldown(updated.AssignedKeyID, nodeKey, lostCooldownStart, lostCooldownReason)
+				if !lostCooldownStop.IsZero() {
+					s.recordKeyNodeCooldownLease(updated.AssignedKeyID, nodeKey, lostCooldownTaskID, lostCooldownStop, lostCooldownReason)
+					if lostCooldownNeedSlotCheck {
+						freeSlots, earliestUntil := s.hasFreeLicenseSlotAfterCooldown(updated.AssignedKeyID, nodeKey, now)
+						if refreshed, okUpd := s.applyCooldownSlotRetrySchedule(mt.ID, lostCooldownUntil, freeSlots, earliestUntil, now); okUpd {
+							updated = refreshed
+							nodeName := strings.TrimSpace(updated.AssignedNodeName)
+							if nodeName == "" {
+								nodeName = nodeKey
+							}
+							requeueEventTitle = fmt.Sprintf("远端状态丢失，保留设备原地自动重试（第 %d 次）· %s", updated.RetryCount, updated.Title)
+							requeueEventDetail = fmt.Sprintf("节点 %s: %s", nodeName, updated.WaitReason)
+						}
+					}
 				}
 				if requeueEventTitle != "" {
 					s.recordPoolEvent(eventlog.LevelWarning, "jasna.retrying", requeueEventTitle, requeueEventDetail, nodeKey, mt.ID)
@@ -2783,10 +2844,20 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			continue
 		}
 
+		if !rt.LocalOnly {
+			if trig, _, _, _ := s.observeRemoteLicenseLimitError(nodeKey, rt, mt.AssignedKeyID, now); trig {
+				anyLimitTriggered = true
+				stateChanged = true
+			}
+		}
+
 		shouldNotifyTerminal := false
 		var requeueEventTitle, requeueEventDetail string
-		var nodeCooldownStart time.Time
+		var nodeCooldownStop time.Time
+		var nodeCooldownUntil time.Time
+		var nodeCooldownTaskID string
 		var nodeCooldownReason string
+		var nodeCooldownForRetry bool
 		updated, ok := s.poolStore.UpdateIfExists(mt.ID, func(t *ManagedTask) bool {
 			if isManagedTerminalState(t.State) {
 				return false
@@ -2801,9 +2872,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			prevUploadMode := t.EffectiveUploadMode
 			prevUploadDest := t.EffectiveUploadDest
 			prevUploadSuffix := t.EffectiveUploadSuffix
-			prevStartedAt := t.StartedAt
 			prevJasnaStartedAt := t.JasnaStartedAt
-			prevDispatchedAt := t.DispatchedAt
 			prevProgress := t.Progress
 			prevStageProgress := t.StageProgress
 			prevText := t.ProgressText
@@ -2867,10 +2936,6 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			if effectiveJasnaStarted == "" {
 				effectiveJasnaStarted = prevJasnaStartedAt
 			}
-			effectiveStarted := strings.TrimSpace(rt.StartedAt)
-			if effectiveStarted == "" {
-				effectiveStarted = prevStartedAt
-			}
 
 			switch rt.Stage {
 			case "succeeded":
@@ -2883,16 +2948,6 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 					t.FinishedAt = nowISO
 				}
 				finishLatestAttempt(t, "succeeded", "", t.FinishedAt)
-				succStage := resolveFailedStageKey(rt.LastStage, rt.Stages, prevLastStage, t.Spec.Mode, t.Spec.Model, t.Spec.Upscale)
-				if succStage == "" && prevStage != "" && prevStage != "succeeded" {
-					succStage = prevStage
-				}
-				if effectiveJasnaStarted != "" || isJasnaLicenseCooldownStage(succStage) {
-					if retryAfter, _, needsCD := computeJasnaLicenseRetryAfterWithJasnaStart(succStage, effectiveJasnaStarted, effectiveStarted, prevDispatchedAt, t.FinishedAt, now); needsCD {
-						nodeCooldownStart = retryAfter.Add(-jasnaLicenseCooldown)
-						nodeCooldownReason = "任务已完成"
-					}
-				}
 			case "failed":
 				failedStageKey := resolveFailedStageKey(rt.LastStage, rt.Stages, "", t.Spec.Mode, t.Spec.Model, t.Spec.Upscale)
 				if failedStageKey == "" {
@@ -2921,14 +2976,26 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 					return true
 				}
 				// Jasna/runtime failure never abandons the task and never returns to Waiting Queue while device exists.
-				retryAfter, elapsed, needsCooldown := computeJasnaLicenseRetryAfterWithJasnaStart(failedStageKey, effectiveJasnaStarted, effectiveStarted, prevDispatchedAt, finAt, now)
-				if needsCooldown {
-					nodeCooldownStart = retryAfter.Add(-jasnaLicenseCooldown)
-					nodeCooldownReason = detailedErr
-				} else if !isJasnaLicenseCooldownStage(failedStageKey) {
+				var retryAfter time.Time
+				var elapsed time.Duration
+				var needsCooldown bool
+				isTrial := strings.EqualFold(strings.TrimSpace(t.Spec.Mode), "trial")
+				if !isTrial {
+					until, stopT, needCD := computeJasnaLicenseCooldownUntil(failedStageKey, effectiveJasnaStarted, finAt, now)
+					if needCD {
+						needsCooldown = true
+						retryAfter = until
+						nodeCooldownStop = stopT
+						nodeCooldownUntil = until
+						nodeCooldownTaskID = firstNonEmptyTrimmed(rt.ID, t.RemoteTaskID, t.ID)
+						nodeCooldownReason = detailedErr
+						nodeCooldownForRetry = true
+					}
+				}
+				if !needsCooldown && !isJasnaLicenseCooldownStage(failedStageKey) {
 					retryAfter = now.Add(15 * time.Second)
 				}
-				parkManagedTaskForSameNodeRetry(t, nodeKey, nowISO, detailedErr, retryAfter, elapsed, needsCooldown, isJasnaLicenseCooldownStage(failedStageKey))
+				parkManagedTaskForSameNodeRetry(t, nodeKey, nowISO, detailedErr, retryAfter, elapsed, needsCooldown, !isTrial && isJasnaLicenseCooldownStage(failedStageKey))
 				requeueEventTitle = fmt.Sprintf("Jasna 运行异常，保留设备原地自动重试（第 %d 次）· %s", t.RetryCount, t.Title)
 				requeueEventDetail = fmt.Sprintf("节点 %s: %s", mt.AssignedNodeName, t.WaitReason)
 				stateChanged = true
@@ -2941,13 +3008,17 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				} else {
 					t.FinishedAt = nowISO
 				}
-				cancelStage := resolveFailedStageKey(rt.LastStage, rt.Stages, prevLastStage, t.Spec.Mode, t.Spec.Model, t.Spec.Upscale)
-				if cancelStage == "" && prevStage != "" && prevStage != "cancelled" {
-					cancelStage = prevStage
-				}
-				if retryAfter, _, needsCD := computeJasnaLicenseRetryAfterWithJasnaStart(cancelStage, effectiveJasnaStarted, effectiveStarted, prevDispatchedAt, t.FinishedAt, now); needsCD {
-					nodeCooldownStart = retryAfter.Add(-jasnaLicenseCooldown)
-					nodeCooldownReason = "任务已取消"
+				if !strings.EqualFold(strings.TrimSpace(t.Spec.Mode), "trial") {
+					cancelStage := resolveFailedStageKey(rt.LastStage, rt.Stages, prevLastStage, t.Spec.Mode, t.Spec.Model, t.Spec.Upscale)
+					if cancelStage == "" && prevStage != "" && prevStage != "cancelled" {
+						cancelStage = prevStage
+					}
+					if until, stopT, needCD := computeJasnaLicenseCooldownUntil(cancelStage, effectiveJasnaStarted, t.FinishedAt, now); needCD {
+						nodeCooldownStop = stopT
+						nodeCooldownUntil = until
+						nodeCooldownTaskID = firstNonEmptyTrimmed(rt.ID, t.RemoteTaskID, t.ID)
+						nodeCooldownReason = "任务已取消"
+					}
 				}
 			default:
 				t.State = StateRunning
@@ -2981,12 +3052,19 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			return false
 		})
 		if ok {
-			if !nodeCooldownStart.IsZero() {
+			if !nodeCooldownStop.IsZero() {
 				cdKeyID := strings.TrimSpace(updated.AssignedKeyID)
 				if cdKeyID == "" {
 					cdKeyID = strings.TrimSpace(rt.KeyID)
 				}
-				s.recordKeyNodeCooldown(cdKeyID, nodeKey, nodeCooldownStart, nodeCooldownReason)
+				s.recordKeyNodeCooldownLease(cdKeyID, nodeKey, nodeCooldownTaskID, nodeCooldownStop, nodeCooldownReason)
+				if nodeCooldownForRetry {
+					freeSlots, earliestUntil := s.hasFreeLicenseSlotAfterCooldown(cdKeyID, nodeKey, now)
+					if refreshed, okUpd := s.applyCooldownSlotRetrySchedule(mt.ID, nodeCooldownUntil, freeSlots, earliestUntil, now); okUpd {
+						updated = refreshed
+						requeueEventDetail = fmt.Sprintf("节点 %s: %s", mt.AssignedNodeName, updated.WaitReason)
+					}
+				}
 			}
 			if requeueEventTitle != "" {
 				s.recordPoolEvent(eventlog.LevelWarning, "jasna.retrying", requeueEventTitle, requeueEventDetail, nodeKey, mt.ID)
@@ -3051,6 +3129,12 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			}
 			continue
 		}
+		if !rt.LocalOnly {
+			if trig, _, _, _ := s.observeRemoteLicenseLimitError(nodeKey, rt, "", now); trig {
+				anyLimitTriggered = true
+				stateChanged = true
+			}
+		}
 		if isRemoteTaskActive(rt) {
 			activeExtCount++
 		}
@@ -3088,6 +3172,10 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 
 	if ov.Env.JasnaInstalled && !deploying && len(s.poolStore.PendingTasksOrdered()) > 0 {
 		s.Nudge()
+	}
+
+	if anyLimitTriggered && s.mgr != nil {
+		s.mgr.EmitKeysSnapshot()
 	}
 
 	if stateChanged || firstOverview {
@@ -3133,41 +3221,187 @@ func effectiveErrorRetryLimit(t ManagedTask) int {
 	return defaultAutoErrorMaxRetries
 }
 
-func (s *Scheduler) recordNodeLicenseCooldown(nodeKey string, jasnaStart time.Time, reason string) {
+func firstNonEmptyTrimmed(vals ...string) string {
+	for _, v := range vals {
+		if tr := strings.TrimSpace(v); tr != "" {
+			return tr
+		}
+	}
+	return ""
+}
+
+func mergeCooldownLeases(now time.Time, groups ...[]nodeCooldownLease) []nodeCooldownLease {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	byKey := make(map[string]nodeCooldownLease)
+	for _, g := range groups {
+		for _, l := range g {
+			if !l.Until.After(now) {
+				continue
+			}
+			tid := strings.TrimSpace(l.TaskID)
+			dedupKey := "anon:" + l.Until.UTC().Truncate(time.Second).Format(time.RFC3339)
+			if tid != "" {
+				dedupKey = "task:" + tid
+			}
+			if cur, exists := byKey[dedupKey]; !exists || l.Until.After(cur.Until) {
+				byKey[dedupKey] = nodeCooldownLease{
+					TaskID: tid,
+					Until:  l.Until,
+					Reason: strings.TrimSpace(l.Reason),
+				}
+			}
+		}
+	}
+	if len(byKey) == 0 {
+		return nil
+	}
+	out := make([]nodeCooldownLease, 0, len(byKey))
+	for _, l := range byKey {
+		out = append(out, l)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Until.Equal(out[j].Until) {
+			return out[i].Until.Before(out[j].Until)
+		}
+		return out[i].TaskID < out[j].TaskID
+	})
+	if len(out) > maxKeyConcurrent*2 {
+		out = out[len(out)-maxKeyConcurrent*2:]
+	}
+	return out
+}
+
+func remoteTaskCooldownLease(rt TaskStatus, now time.Time) (nodeCooldownLease, bool) {
+	if rt.LocalOnly || isRemoteTaskActive(rt) || strings.EqualFold(strings.TrimSpace(rt.Mode), "trial") {
+		return nodeCooldownLease{}, false
+	}
+	if rt.Stage != "failed" && rt.Stage != "cancelled" {
+		return nodeCooldownLease{}, false
+	}
+	stageKey := resolveFailedStageKey(rt.LastStage, rt.Stages, "", rt.Mode, rt.Model, rt.Upscale)
+	if strings.TrimSpace(rt.JasnaStartedAt) == "" && !isJasnaLicenseCooldownStage(stageKey) {
+		return nodeCooldownLease{}, false
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	stopTime, okStop := parseTaskTimestamp(rt.FinishedAt)
+	if !okStop {
+		stopTime, okStop = parseTaskTimestamp(rt.UpdatedAt)
+	}
+	if !okStop {
+		stopTime, okStop = parseTaskTimestamp(rt.JasnaStartedAt)
+	}
+	if !okStop {
+		return nodeCooldownLease{}, false
+	}
+	until := stopTime.Add(jasnaLicenseCooldown)
+	if !until.After(now) {
+		return nodeCooldownLease{}, false
+	}
+	return nodeCooldownLease{
+		TaskID: firstNonEmptyTrimmed(rt.ID, rt.PoolTaskID),
+		Until:  until,
+		Reason: "激活码 15 分钟冷却占位中",
+	}, true
+}
+
+func computeJasnaLicenseCooldownUntil(stageKey, jasnaStartedAt, finishedAt string, now time.Time) (until time.Time, stopTime time.Time, needsCooldown bool) {
+	if strings.TrimSpace(jasnaStartedAt) == "" && !isJasnaLicenseCooldownStage(stageKey) {
+		return time.Time{}, time.Time{}, false
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var okStop bool
+	stopTime, okStop = parseTaskTimestamp(finishedAt)
+	if !okStop {
+		stopTime = now
+	} else if stopTime.After(now.Add(1 * time.Minute)) {
+		stopTime = now
+	}
+	until = stopTime.Add(jasnaLicenseCooldown)
+	if !until.After(now) {
+		return time.Time{}, stopTime, false
+	}
+	return until, stopTime, true
+}
+
+func (s *Scheduler) recordNodeLicenseCooldown(nodeKey string, stopTime time.Time, reason string) {
+	s.recordNodeLicenseCooldownLease(nodeKey, "", stopTime, reason)
+}
+
+func (s *Scheduler) recordNodeLicenseCooldownLease(nodeKey, taskID string, stopTime time.Time, reason string) {
 	nk := inFlightKey(nodeKey)
-	if nk == "" || jasnaStart.IsZero() {
+	if nk == "" || stopTime.IsZero() {
 		return
 	}
-	until := jasnaStart.Add(jasnaLicenseCooldown)
-	if !until.After(time.Now()) {
+	now := time.Now().UTC()
+	until := stopTime.Add(jasnaLicenseCooldown)
+	if !until.After(now) {
 		return
 	}
 	s.mu.Lock()
 	if s.nodeLicenseCooldown == nil {
-		s.nodeLicenseCooldown = make(map[string]nodeCooldownInfo)
+		s.nodeLicenseCooldown = make(map[string][]nodeCooldownLease)
 	}
-	if existing, ok := s.nodeLicenseCooldown[nk]; !ok || until.After(existing.Until) {
-		s.nodeLicenseCooldown[nk] = nodeCooldownInfo{Until: until, Reason: reason}
-	}
+	s.nodeLicenseCooldown[nk] = mergeCooldownLeases(now, s.nodeLicenseCooldown[nk], []nodeCooldownLease{{
+		TaskID: strings.TrimSpace(taskID),
+		Until:  until,
+		Reason: reason,
+	}})
 	s.mu.Unlock()
 }
 
-func (s *Scheduler) activeNodeLicenseCooldown(nodeKey string, now time.Time) (nodeCooldownInfo, bool) {
+func (s *Scheduler) activeNodeLicenseCooldownLeases(nodeKey string, now time.Time) []nodeCooldownLease {
 	nk := inFlightKey(nodeKey)
 	if nk == "" {
-		return nodeCooldownInfo{}, false
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	info, ok := s.nodeLicenseCooldown[nk]
-	if !ok {
-		return nodeCooldownInfo{}, false
-	}
-	if !now.Before(info.Until) {
+	active := mergeCooldownLeases(now, s.nodeLicenseCooldown[nk])
+	if len(active) == 0 {
 		delete(s.nodeLicenseCooldown, nk)
-		return nodeCooldownInfo{}, false
+		return nil
 	}
-	return info, true
+	s.nodeLicenseCooldown[nk] = active
+	return active
+}
+
+func (s *Scheduler) mergedLegacyCooldownLeases(nodeKey string, ov *DeviceOverview, now time.Time) []nodeCooldownLease {
+	var taskLeases []nodeCooldownLease
+	if ov != nil {
+		for _, rt := range ov.Tasks {
+			if lease, ok := remoteTaskCooldownLease(rt, now); ok {
+				taskLeases = append(taskLeases, lease)
+			}
+		}
+	}
+	return mergeCooldownLeases(now, s.activeNodeLicenseCooldownLeases(nodeKey, now), taskLeases)
+}
+
+func (s *Scheduler) pruneExpiredNodeLicenseCooldown(nodeKey string, now time.Time) {
+	nk := inFlightKey(nodeKey)
+	if nk == "" {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	s.mu.Lock()
+	active := mergeCooldownLeases(now, s.nodeLicenseCooldown[nk])
+	if len(active) == 0 {
+		delete(s.nodeLicenseCooldown, nk)
+	} else {
+		s.nodeLicenseCooldown[nk] = active
+	}
+	s.mu.Unlock()
 }
 
 func (s *Scheduler) clearNodeLicenseCooldown(nodeKey string) {
@@ -3180,19 +3414,208 @@ func (s *Scheduler) clearNodeLicenseCooldown(nodeKey string) {
 	s.mu.Unlock()
 }
 
+func (s *Scheduler) activeNodeLimitBlock(nodeKey string, now time.Time) (nodeCooldownLease, bool) {
+	nk := inFlightKey(nodeKey)
+	if nk == "" {
+		return nodeCooldownLease{}, false
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	info, ok := s.nodeLimitBlocked[nk]
+	if !ok {
+		return nodeCooldownLease{}, false
+	}
+	if !info.Until.After(now) {
+		delete(s.nodeLimitBlocked, nk)
+		return nodeCooldownLease{}, false
+	}
+	return info, true
+}
+
+func (s *Scheduler) clearKeyLimitBlock(keyID string) {
+	kid := strings.TrimSpace(keyID)
+	if kid == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.keyLimitBlocked, kid)
+	s.mu.Unlock()
+	if s.mgr != nil {
+		if ks := s.mgr.GetKeyStore(); ks != nil {
+			ks.ClearKeyLimitBlock(kid)
+		}
+	}
+}
+
+func (s *Scheduler) clearNodeLimitBlock(nodeKey string) {
+	nk := inFlightKey(nodeKey)
+	if nk == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.nodeLimitBlocked, nk)
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) observeRemoteLicenseLimitError(nodeKey string, rt TaskStatus, preferredKeyID string, now time.Time) (triggered bool, until time.Time, keyID string, keyName string) {
+	if rt.LocalOnly || strings.EqualFold(strings.TrimSpace(rt.Mode), "trial") {
+		return false, time.Time{}, "", ""
+	}
+	stageLow := strings.ToLower(strings.TrimSpace(rt.Stage))
+	if stageLow != "failed" && stageLow != "retrying" {
+		return false, time.Time{}, "", ""
+	}
+	if !IsJasnaLicenseLimitError(rt.Error) && !IsJasnaLicenseLimitError(rt.ProgressText) {
+		return false, time.Time{}, "", ""
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	detectedAt := now
+	if stageLow == "failed" {
+		if fin, okFin := parseTaskTimestamp(rt.FinishedAt); okFin && !fin.After(now.Add(1*time.Minute)) {
+			detectedAt = fin
+		}
+	}
+	until = detectedAt.Add(jasnaLicenseCooldown)
+	if !until.After(now) {
+		return false, time.Time{}, "", ""
+	}
+
+	kid := firstNonEmptyTrimmed(preferredKeyID, rt.KeyID)
+	var ks *JasnaKeyStore
+	if s.mgr != nil {
+		ks = s.mgr.GetKeyStore()
+	}
+	if (kid == "" || kid == "legacy") && ks != nil {
+		if bound := ks.KeyIDsForNode(nodeKey); len(bound) == 1 {
+			kid = bound[0]
+		}
+	}
+	if kid == "legacy" {
+		kid = ""
+	}
+
+	nk := inFlightKey(nodeKey)
+	if nk == "" {
+		nk = strings.TrimSpace(nodeKey)
+	}
+	keyScope := kid
+	if keyScope == "" {
+		keyScope = "legacy:" + nk
+	}
+	evKey := fmt.Sprintf("%s|%s|%s|%s",
+		keyScope,
+		firstNonEmptyTrimmed(rt.ID, rt.PoolTaskID, "unknown"),
+		stageLow,
+		firstNonEmptyTrimmed(rt.JasnaStartedAt, rt.FinishedAt, rt.StartedAt))
+
+	s.mu.Lock()
+	if s.seenLicenseLimitEvents == nil {
+		s.seenLicenseLimitEvents = make(map[string]time.Time)
+	}
+	for k, seenAt := range s.seenLicenseLimitEvents {
+		if now.Sub(seenAt) > 2*time.Hour {
+			delete(s.seenLicenseLimitEvents, k)
+		}
+	}
+	if _, alreadySeen := s.seenLicenseLimitEvents[evKey]; alreadySeen {
+		s.mu.Unlock()
+		return false, time.Time{}, kid, ""
+	}
+	s.seenLicenseLimitEvents[evKey] = now
+
+	reason := "运行中触发 Jasna 3 设备 / 15 分钟限制（可能在其他未登记设备使用）"
+	if kid != "" {
+		if s.keyLimitBlocked == nil {
+			s.keyLimitBlocked = make(map[string]nodeCooldownLease)
+		}
+		if cur, ok := s.keyLimitBlocked[kid]; !ok || until.After(cur.Until) {
+			s.keyLimitBlocked[kid] = nodeCooldownLease{
+				TaskID: firstNonEmptyTrimmed(rt.ID, rt.PoolTaskID),
+				Until:  until,
+				Reason: reason,
+			}
+		} else {
+			until = cur.Until
+		}
+	} else if nk != "" {
+		if s.nodeLimitBlocked == nil {
+			s.nodeLimitBlocked = make(map[string]nodeCooldownLease)
+		}
+		if cur, ok := s.nodeLimitBlocked[nk]; !ok || until.After(cur.Until) {
+			s.nodeLimitBlocked[nk] = nodeCooldownLease{
+				TaskID: firstNonEmptyTrimmed(rt.ID, rt.PoolTaskID),
+				Until:  until,
+				Reason: reason,
+			}
+		} else {
+			until = cur.Until
+		}
+	}
+	s.mu.Unlock()
+
+	nodeName := nk
+	if s.mgr != nil {
+		namesMap, _ := s.mgr.sessionDisplayNameMap()
+		if dn := strings.TrimSpace(namesMap[nk]); dn != "" {
+			nodeName = dn
+		}
+	}
+
+	if kid != "" {
+		if ks != nil {
+			if persistedUntil, _ := ks.RecordKeyLimitBlock(kid, nodeName, reason, detectedAt, jasnaLicenseCooldown); !persistedUntil.IsZero() && persistedUntil.After(until) {
+				until = persistedUntil
+			}
+		}
+		if s.mgr != nil {
+			keyName = s.mgr.lookupKeyName(kid)
+		}
+		displayKey := firstNonEmptyTrimmed(keyName, kid)
+		s.recordPoolEvent(
+			eventlog.LevelWarning,
+			"jasna.key_license_limit",
+			fmt.Sprintf("Key「%s」触发 15 分钟授权限制，已暂停新任务派发", displayKey),
+			fmt.Sprintf("节点 %s 运行任务时触发 Jasna 3 设备 / 15 分钟限制（可能在其他未登记设备占用），已自动保护该 Key 至 %s（约 15 分钟）后恢复派发。", nodeName, until.Local().Format("15:04:05")),
+			nodeKey,
+			firstNonEmptyTrimmed(rt.PoolTaskID, rt.ID),
+		)
+	} else {
+		s.recordPoolEvent(
+			eventlog.LevelWarning,
+			"jasna.node_license_limit",
+			fmt.Sprintf("节点 %s 触发 15 分钟授权限制，已暂停新任务派发", nodeName),
+			fmt.Sprintf("节点 %s 运行任务时触发 Jasna 3 设备 / 15 分钟限制（可能在其他未登记设备占用），已自动保护至 %s（约 15 分钟）后恢复派发。", nodeName, until.Local().Format("15:04:05")),
+			nodeKey,
+			firstNonEmptyTrimmed(rt.PoolTaskID, rt.ID),
+		)
+	}
+	return true, until, kid, keyName
+}
+
 type globalKeyRuntimeState struct {
-	ID                 string
-	Name               string
-	Enabled            bool
-	MaxSlots           int
-	ActiveProcs        int
-	ProcsByNode        map[string]int
-	ActiveDevices      map[string]struct{}
-	CoolingUntilByNode map[string]time.Time
+	ID                    string
+	Name                  string
+	Enabled               bool
+	MaxSlots              int
+	RunningProcs          int
+	CooldownSlots         int
+	ActiveProcs           int
+	ProcsByNode           map[string]int
+	CooldownSlotsByNode   map[string]int
+	ActiveDevices         map[string]struct{}
+	CoolingUntilByNode    map[string]time.Time
+	EarliestCooldownUntil time.Time
+	LimitBlockedUntil     time.Time
+	LimitBlockedReason    string
 }
 
 func (s *Scheduler) snapshotKeyRuntimeState() schedulerKeyRuntimeSnapshot {
-	now := time.Now()
+	now := time.Now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	byKey := make(map[string]int, len(s.inFlightByKey))
@@ -3207,22 +3630,32 @@ func (s *Scheduler) snapshotKeyRuntimeState() schedulerKeyRuntimeSnapshot {
 			byKeyNode[k] = v
 		}
 	}
-	cd := make(map[string]nodeCooldownInfo, len(s.keyNodeCooldown))
-	for k, v := range s.keyNodeCooldown {
-		if now.Before(v.Until) {
-			cd[k] = v
+	cd := make(map[string][]nodeCooldownLease, len(s.keyNodeCooldown))
+	for k, leases := range s.keyNodeCooldown {
+		if active := mergeCooldownLeases(now, leases); len(active) > 0 {
+			cd[k] = active
+			s.keyNodeCooldown[k] = active
 		} else {
 			delete(s.keyNodeCooldown, k)
+		}
+	}
+	lb := make(map[string]nodeCooldownLease, len(s.keyLimitBlocked))
+	for k, info := range s.keyLimitBlocked {
+		if info.Until.After(now) {
+			lb[k] = info
+		} else {
+			delete(s.keyLimitBlocked, k)
 		}
 	}
 	return schedulerKeyRuntimeSnapshot{
 		inFlightByKey:     byKey,
 		inFlightByKeyNode: byKeyNode,
 		keyNodeCooldown:   cd,
+		keyLimitBlocked:   lb,
 	}
 }
 
-func (s *Scheduler) clearKeyNodeCooldownForNode(nodeKey string) bool {
+func (s *Scheduler) pruneExpiredKeyNodeCooldownForNode(nodeKey string, now time.Time) bool {
 	canon := canonicalSessionKey(nodeKey)
 	if canon == "" {
 		canon = strings.TrimSpace(nodeKey)
@@ -3230,13 +3663,23 @@ func (s *Scheduler) clearKeyNodeCooldownForNode(nodeKey string) bool {
 	if canon == "" && strings.TrimSpace(nodeKey) == "" {
 		return false
 	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
 	removed := false
 	s.mu.Lock()
-	for bk := range s.keyNodeCooldown {
+	for bk, leases := range s.keyNodeCooldown {
 		if _, nk, ok := strings.Cut(bk, "|"); ok {
 			if nk == canon || nk == nodeKey || canonicalSessionKey(nk) == canon {
-				delete(s.keyNodeCooldown, bk)
-				removed = true
+				active := mergeCooldownLeases(now, leases)
+				if len(active) != len(leases) {
+					removed = true
+				}
+				if len(active) == 0 {
+					delete(s.keyNodeCooldown, bk)
+				} else {
+					s.keyNodeCooldown[bk] = active
+				}
 			}
 		}
 	}
@@ -3244,36 +3687,164 @@ func (s *Scheduler) clearKeyNodeCooldownForNode(nodeKey string) bool {
 	return removed
 }
 
-func (s *Scheduler) recordKeyNodeCooldown(keyID, nodeKey string, jasnaStart time.Time, reason string) {
+func (s *Scheduler) recordKeyNodeCooldown(keyID, nodeKey string, stopTime time.Time, reason string) {
+	s.recordKeyNodeCooldownLease(keyID, nodeKey, "", stopTime, reason)
+}
+
+func (s *Scheduler) recordKeyNodeCooldownLease(keyID, nodeKey, taskID string, stopTime time.Time, reason string) {
 	kid := strings.TrimSpace(keyID)
+	if (kid == "" || kid == "legacy") && s.mgr != nil {
+		if ks := s.mgr.GetKeyStore(); ks != nil {
+			if bound := ks.KeyIDsForNode(nodeKey); len(bound) == 1 {
+				kid = bound[0]
+			}
+		}
+	}
 	if kid == "" || kid == "legacy" {
-		s.recordNodeLicenseCooldown(nodeKey, jasnaStart, reason)
+		s.recordNodeLicenseCooldownLease(nodeKey, taskID, stopTime, reason)
 		return
 	}
 	nk := inFlightKey(nodeKey)
-	if nk == "" || jasnaStart.IsZero() {
+	if nk == "" || stopTime.IsZero() {
 		return
 	}
-	until := jasnaStart.Add(jasnaLicenseCooldown)
-	if !until.After(time.Now()) {
+	now := time.Now().UTC()
+	until := stopTime.Add(jasnaLicenseCooldown)
+	if !until.After(now) {
 		return
 	}
 	bk := kid + "|" + nk
+	tid := strings.TrimSpace(taskID)
 	s.mu.Lock()
 	if s.keyNodeCooldown == nil {
-		s.keyNodeCooldown = make(map[string]nodeCooldownInfo)
+		s.keyNodeCooldown = make(map[string][]nodeCooldownLease)
 	}
-	if existing, ok := s.keyNodeCooldown[bk]; !ok || until.After(existing.Until) {
-		s.keyNodeCooldown[bk] = nodeCooldownInfo{Until: until, Reason: reason}
-	}
+	s.keyNodeCooldown[bk] = mergeCooldownLeases(now, s.keyNodeCooldown[bk], []nodeCooldownLease{{
+		TaskID: tid,
+		Until:  until,
+		Reason: reason,
+	}})
 	s.mu.Unlock()
 
 	if s.mgr != nil {
 		if ks := s.mgr.GetKeyStore(); ks != nil {
 			namesMap, _ := s.mgr.sessionDisplayNameMap()
-			ks.RecordCooldown(kid, nk, namesMap[nk], jasnaStart, jasnaLicenseCooldown)
+			ks.RecordCooldownLease(kid, nk, namesMap[nk], tid, stopTime, jasnaLicenseCooldown, reason)
 		}
 	}
+}
+
+func (s *Scheduler) hasFreeLicenseSlotAfterCooldown(keyID, nodeKey string, now time.Time) (freeSlots int, earliestCooldownUntil time.Time) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	kid := strings.TrimSpace(keyID)
+	var ks *JasnaKeyStore
+	if s.mgr != nil {
+		ks = s.mgr.GetKeyStore()
+	}
+	if kid == "" && ks != nil {
+		if ids := ks.KeyIDsForNode(nodeKey); len(ids) > 0 {
+			usage := s.buildCurrentGlobalKeyUsage(now)
+			totalFree := 0
+			for _, id := range ids {
+				if kst := usage[id]; kst != nil && kst.Enabled {
+					if !kst.LimitBlockedUntil.IsZero() && kst.LimitBlockedUntil.After(now) {
+						if earliestCooldownUntil.IsZero() || kst.LimitBlockedUntil.Before(earliestCooldownUntil) {
+							earliestCooldownUntil = kst.LimitBlockedUntil
+						}
+						continue
+					}
+					if kst.MaxSlots <= 0 {
+						continue
+					}
+					rem := max(0, kst.MaxSlots-kst.ActiveProcs)
+					totalFree += rem
+					if rem == 0 && kst.CooldownSlots > 0 && !kst.EarliestCooldownUntil.IsZero() {
+						if earliestCooldownUntil.IsZero() || kst.EarliestCooldownUntil.Before(earliestCooldownUntil) {
+							earliestCooldownUntil = kst.EarliestCooldownUntil
+						}
+					}
+				}
+			}
+			return totalFree, earliestCooldownUntil
+		}
+	}
+	if kid != "" && kid != "legacy" {
+		usage := s.buildCurrentGlobalKeyUsage(now)
+		if kst := usage[kid]; kst != nil {
+			if !kst.Enabled {
+				return 0, kst.EarliestCooldownUntil
+			}
+			if !kst.LimitBlockedUntil.IsZero() && kst.LimitBlockedUntil.After(now) {
+				return 0, kst.LimitBlockedUntil
+			}
+			if kst.MaxSlots <= 0 {
+				return 0, kst.EarliestCooldownUntil
+			}
+			return max(0, kst.MaxSlots-kst.ActiveProcs), kst.EarliestCooldownUntil
+		}
+	}
+
+	if lb, hasLB := s.activeNodeLimitBlock(nodeKey, now); hasLB {
+		return 0, lb.Until
+	}
+
+	var ov *DeviceOverview
+	if s.mgr != nil {
+		ov = s.mgr.cachedOverviewClone(nodeKey)
+	}
+	legacyLeases := s.mergedLegacyCooldownLeases(nodeKey, ov, now)
+	activeWorkerSlots := 0
+	if ov != nil {
+		for _, rt := range ov.Tasks {
+			if !rt.LocalOnly && isRemoteTaskOccupyingComputeSlot(rt) && !strings.EqualFold(strings.TrimSpace(rt.Mode), "trial") {
+				activeWorkerSlots++
+			}
+		}
+	}
+	if len(legacyLeases) > 0 {
+		earliestCooldownUntil = legacyLeases[0].Until
+	}
+	return max(0, maxKeyConcurrent-activeWorkerSlots-len(legacyLeases)), earliestCooldownUntil
+}
+
+func (s *Scheduler) applyCooldownSlotRetrySchedule(taskID string, ownLeaseUntil time.Time, freeSlots int, earliestCooldownUntil time.Time, now time.Time) (ManagedTask, bool) {
+	if s.poolStore == nil {
+		return ManagedTask{}, false
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	return s.poolStore.UpdateIfExists(taskID, func(t *ManagedTask) bool {
+		if t.State != StateRunning || !strings.EqualFold(strings.TrimSpace(t.Stage), "retrying") {
+			return false
+		}
+		detail := strings.TrimSpace(t.Error)
+		if freeSlots > 0 {
+			retryAfter := now.Add(15 * time.Second)
+			t.RetryAfter = retryAfter.UTC().Format(time.RFC3339)
+			t.WaitReason = fmt.Sprintf("%s，原进程占用 1 个 15 分钟冷却名额（当前激活码仍有 %d 个可用名额），将在 15 秒后原地自动重试（第 %d 次）",
+				detail, freeSlots, t.RetryCount)
+		} else {
+			targetUntil := earliestCooldownUntil
+			if targetUntil.IsZero() || !targetUntil.After(now) {
+				targetUntil = ownLeaseUntil
+			}
+			if targetUntil.IsZero() || !targetUntil.After(now) {
+				retryAfter := now.Add(15 * time.Second)
+				t.RetryAfter = retryAfter.UTC().Format(time.RFC3339)
+				t.WaitReason = fmt.Sprintf("%s，保留当前设备并将在 15 秒后原地自动重试（第 %d 次）", detail, t.RetryCount)
+			} else {
+				rem := targetUntil.Sub(now)
+				t.RetryAfter = targetUntil.UTC().Format(time.RFC3339)
+				t.WaitReason = fmt.Sprintf("%s，当前激活码名额已满（含 15 分钟冷却占位），保留当前设备并将在 %s（约 %s 后）释放名额后原地自动重试（第 %d 次）",
+					detail, targetUntil.Local().Format("15:04:05"), FormatDurationCN(int64(math.Ceil(rem.Seconds()))), t.RetryCount)
+			}
+		}
+		t.ProgressText = t.WaitReason
+		return true
+	})
 }
 
 func (s *Scheduler) buildCurrentGlobalKeyUsage(now time.Time) map[string]*globalKeyRuntimeState {
@@ -3303,7 +3874,7 @@ func (s *Scheduler) buildCurrentGlobalKeyUsage(now time.Time) map[string]*global
 		}
 	}
 	rtSnap := s.snapshotKeyRuntimeState()
-	return s.buildGlobalKeyRuntimeUsage(now, activeSessions, poolActiveByNode, rtSnap.inFlightByKey, rtSnap.inFlightByKeyNode, rtSnap.keyNodeCooldown)
+	return s.buildGlobalKeyRuntimeUsage(now, activeSessions, poolActiveByNode, rtSnap.inFlightByKey, rtSnap.inFlightByKeyNode, rtSnap.keyNodeCooldown, rtSnap.keyLimitBlocked)
 }
 
 func (s *Scheduler) buildGlobalKeyRuntimeUsage(
@@ -3312,7 +3883,8 @@ func (s *Scheduler) buildGlobalKeyRuntimeUsage(
 	poolActiveByNode map[string][]ManagedTask,
 	inFlightByKey map[string]int,
 	inFlightByKeyNode map[string]int,
-	keyNodeCD map[string]nodeCooldownInfo,
+	keyNodeCD map[string][]nodeCooldownLease,
+	keyLimitBlocked map[string]nodeCooldownLease,
 ) map[string]*globalKeyRuntimeState {
 	res := make(map[string]*globalKeyRuntimeState)
 	if s.mgr == nil {
@@ -3328,15 +3900,33 @@ func (s *Scheduler) buildGlobalKeyRuntimeUsage(
 		return res
 	}
 	for _, rec := range records {
-		res[rec.ID] = &globalKeyRuntimeState{
-			ID:                 rec.ID,
-			Name:               rec.Name,
-			Enabled:            rec.Enabled,
-			MaxSlots:           rec.EffectiveMaxSlots(),
-			ProcsByNode:        make(map[string]int),
-			ActiveDevices:      make(map[string]struct{}),
-			CoolingUntilByNode: make(map[string]time.Time),
+		st := &globalKeyRuntimeState{
+			ID:                  rec.ID,
+			Name:                rec.Name,
+			Enabled:             rec.Enabled,
+			MaxSlots:            rec.EffectiveMaxSlots(),
+			ProcsByNode:         make(map[string]int),
+			CooldownSlotsByNode: make(map[string]int),
+			ActiveDevices:       make(map[string]struct{}),
+			CoolingUntilByNode:  make(map[string]time.Time),
 		}
+		if until, okTS := parseTaskTimestamp(rec.LimitBlockedUntil); okTS && until.After(now) {
+			st.LimitBlockedUntil = until
+			st.LimitBlockedReason = rec.LimitBlockedReason
+		}
+		if memLB, okMem := keyLimitBlocked[rec.ID]; okMem && memLB.Until.After(now) && memLB.Until.After(st.LimitBlockedUntil) {
+			st.LimitBlockedUntil = memLB.Until
+			if strings.TrimSpace(memLB.Reason) != "" {
+				st.LimitBlockedReason = memLB.Reason
+			}
+		}
+		res[rec.ID] = st
+	}
+
+	rawLeasesByKeyNode := make(map[string][]nodeCooldownLease)
+	appendLease := func(kid, nk string, l nodeCooldownLease) {
+		bk := kid + "|" + nk
+		rawLeasesByKeyNode[bk] = append(rawLeasesByKeyNode[bk], l)
 	}
 
 	// Apply persisted bindings & cooldown leases
@@ -3357,34 +3947,33 @@ func (s *Scheduler) buildGlobalKeyRuntimeUsage(
 				boundAtByNode[nk] = b.ActivatedAt
 			}
 		}
-		if until, ok := parseTaskTimestamp(b.CooldownUntil); ok && until.After(now) {
-			st.ActiveDevices[nk] = struct{}{}
-			if ex, hasEx := st.CoolingUntilByNode[nk]; !hasEx || until.After(ex) {
-				st.CoolingUntilByNode[nk] = until
+		for _, bl := range activeBindingCooldownLeases(b, now) {
+			if until, ok := parseTaskTimestamp(bl.Until); ok && until.After(now) {
+				appendLease(b.KeyID, nk, nodeCooldownLease{
+					TaskID: bl.TaskID,
+					Until:  until,
+					Reason: bl.Reason,
+				})
 			}
 		}
 	}
 
 	// Apply scheduler in-memory cooldowns and in-flight reservations
-	for bk, cd := range keyNodeCD {
-		if !cd.Until.After(now) {
-			continue
-		}
+	for bk, leases := range keyNodeCD {
 		kid, nk, ok := strings.Cut(bk, "|")
-		if !ok {
+		if !ok || res[kid] == nil {
 			continue
 		}
-		if st := res[kid]; st != nil {
-			st.ActiveDevices[nk] = struct{}{}
-			if ex, hasEx := st.CoolingUntilByNode[nk]; !hasEx || cd.Until.After(ex) {
-				st.CoolingUntilByNode[nk] = cd.Until
+		for _, l := range leases {
+			if l.Until.After(now) {
+				appendLease(kid, nk, l)
 			}
 		}
 	}
 	for kid, cnt := range inFlightByKey {
 		if cnt > 0 {
 			if st := res[kid]; st != nil {
-				st.ActiveProcs += cnt
+				st.RunningProcs += cnt
 			}
 		}
 	}
@@ -3473,25 +4062,18 @@ func (s *Scheduler) buildGlobalKeyRuntimeUsage(
 				}
 				st := res[kid]
 				if isRemoteTaskOccupyingComputeSlot(rt) {
-					st.ActiveProcs++
+					st.RunningProcs++
 					st.ProcsByNode[nk]++
 					st.ActiveDevices[nk] = struct{}{}
-				} else if (rt.Stage == "failed" || rt.Stage == "cancelled") && strings.TrimSpace(rt.JasnaStartedAt) != "" {
-					if js, ok := parseTaskTimestamp(rt.JasnaStartedAt); ok {
-						until := js.Add(jasnaLicenseCooldown)
-						if until.After(now) {
-							st.ActiveDevices[nk] = struct{}{}
-							if ex, hasEx := st.CoolingUntilByNode[nk]; !hasEx || until.After(ex) {
-								st.CoolingUntilByNode[nk] = until
-							}
-						}
-					}
+				} else if lease, ok := remoteTaskCooldownLease(rt, now); ok {
+					appendLease(kid, nk, lease)
 				}
 			}
 		}
 
 		for _, mt := range poolActiveByNode[nk] {
-			if mt.State == StateDispatching || strings.EqualFold(strings.TrimSpace(mt.Spec.Mode), "trial") || isManagedTaskUploadOnly(mt) {
+			if mt.State == StateDispatching || strings.EqualFold(strings.TrimSpace(mt.Spec.Mode), "trial") || isManagedTaskUploadOnly(mt) ||
+				(strings.EqualFold(strings.TrimSpace(mt.Stage), "retrying") && strings.TrimSpace(mt.RemoteTaskID) == "" && !mt.TmuxAlive) {
 				continue
 			}
 			_, seenRem := activeRemoteIDs[mt.RemoteTaskID]
@@ -3505,12 +4087,37 @@ func (s *Scheduler) buildGlobalKeyRuntimeUsage(
 			}
 			if kid != "" {
 				if st := res[kid]; st != nil {
-					st.ActiveProcs++
+					st.RunningProcs++
 					st.ProcsByNode[nk]++
 					st.ActiveDevices[nk] = struct{}{}
 				}
 			}
 		}
+	}
+
+	for bk, leases := range rawLeasesByKeyNode {
+		kid, nk, ok := strings.Cut(bk, "|")
+		if !ok {
+			continue
+		}
+		st := res[kid]
+		if st == nil {
+			continue
+		}
+		merged := mergeCooldownLeases(now, leases)
+		if len(merged) == 0 {
+			continue
+		}
+		st.CooldownSlots += len(merged)
+		st.CooldownSlotsByNode[nk] = len(merged)
+		st.CoolingUntilByNode[nk] = merged[len(merged)-1].Until
+		if st.EarliestCooldownUntil.IsZero() || merged[0].Until.Before(st.EarliestCooldownUntil) {
+			st.EarliestCooldownUntil = merged[0].Until
+		}
+		st.ActiveDevices[nk] = struct{}{}
+	}
+	for _, st := range res {
+		st.ActiveProcs = st.RunningProcs + st.CooldownSlots
 	}
 
 	return res
@@ -3531,16 +4138,19 @@ func (s *Scheduler) pickBestKeyForNode(cand NodeScheduleCandidate, task ManagedT
 		if !kst.Enabled {
 			return kst.Name, 0, 0, 0, false, fmt.Sprintf("绑定 Key「%s」已停用", kst.Name)
 		}
+		if !kst.LimitBlockedUntil.IsZero() && kst.LimitBlockedUntil.After(now) {
+			return kst.Name, 0, 0, 0, false, fmt.Sprintf("Key「%s」触发 3 设备 / 15 分钟限制，暂停派发至 %s", kst.Name, kst.LimitBlockedUntil.Local().Format("15:04:05"))
+		}
 		if kst.MaxSlots <= 0 {
 			return kst.Name, 0, 0, 0, false, fmt.Sprintf("绑定 Key「%s」剩余可用次数为 0（已在外部设备占满）", kst.Name)
 		}
 		procsHere = kst.ProcsByNode[nk]
-		if cdUntil, cooling := kst.CoolingUntilByNode[nk]; cooling && cdUntil.After(now) && procsHere == 0 {
-			return kst.Name, 0, 0, 0, false, fmt.Sprintf("Key「%s」在当前节点冷却中", kst.Name)
-		}
 		activeDevs = len(kst.ActiveDevices)
 		freeProcs = max(0, kst.MaxSlots-kst.ActiveProcs)
 		if freeProcs == 0 {
+			if kst.CooldownSlots > 0 {
+				return kst.Name, 0, procsHere, activeDevs, false, fmt.Sprintf("Key「%s」已达全局并行上限 (%d/%d，含 %d 个 15 分钟冷却占位)", kst.Name, kst.ActiveProcs, kst.MaxSlots, kst.CooldownSlots)
+			}
 			return kst.Name, 0, procsHere, activeDevs, false, fmt.Sprintf("Key「%s」已达全局并行上限 (%d/%d 名额)", kst.Name, kst.ActiveProcs, kst.MaxSlots)
 		}
 		return kst.Name, freeProcs, procsHere, activeDevs, true, ""
@@ -3610,7 +4220,7 @@ func (s *Scheduler) pickBestKeyForNode(cand NodeScheduleCandidate, task ManagedT
 		return usableList[0].id, usableList[0].name, true, ""
 	}
 
-	if cand.LegacyActivated && cand.LicenseCooldownUntil == "" && cand.ActiveSlots < maxKeyConcurrent {
+	if cand.LegacyActivated && cand.LicenseCooldownUntil == "" && cand.FreeSlots > 0 {
 		return "", "", true, ""
 	}
 	if len(failReasons) > 0 {
@@ -3648,13 +4258,11 @@ func computeJasnaLicenseRetryAfter(stageKey, startedAt, dispatchedAt, finishedAt
 }
 
 func computeJasnaLicenseRetryAfterWithJasnaStart(stageKey, jasnaStartedAt, startedAt, dispatchedAt, finishedAt string, now time.Time) (retryAfter time.Time, elapsed time.Duration, needsCooldown bool) {
+	until, stopTime, needCD := computeJasnaLicenseCooldownUntil(stageKey, jasnaStartedAt, finishedAt, now)
 	var start time.Time
 	var okStart bool
 	if strings.TrimSpace(jasnaStartedAt) != "" {
 		start, okStart = parseTaskTimestamp(jasnaStartedAt)
-	}
-	if !okStart && !isJasnaLicenseCooldownStage(stageKey) {
-		return time.Time{}, 0, false
 	}
 	if !okStart {
 		start, okStart = parseTaskTimestamp(startedAt)
@@ -3662,25 +4270,13 @@ func computeJasnaLicenseRetryAfterWithJasnaStart(stageKey, jasnaStartedAt, start
 	if !okStart {
 		start, okStart = parseTaskTimestamp(dispatchedAt)
 	}
-	if !okStart {
-		start = now
+	if okStart {
+		elapsed = stopTime.Sub(start)
+		if elapsed < 0 {
+			elapsed = 0
+		}
 	}
-	stop, okStop := parseTaskTimestamp(finishedAt)
-	if !okStop {
-		stop = now
-	}
-	elapsed = stop.Sub(start)
-	if elapsed < 0 {
-		elapsed = 0
-	}
-	if elapsed >= jasnaLicenseCooldown {
-		return time.Time{}, elapsed, false
-	}
-	target := start.Add(jasnaLicenseCooldown)
-	if !target.After(now) {
-		return time.Time{}, now.Sub(start), false
-	}
-	return target, elapsed, true
+	return until, elapsed, needCD
 }
 
 func abandonManagedTaskDownloadFailure(t *ManagedTask, finAt, detailedErr string) {
@@ -3695,7 +4291,7 @@ func abandonManagedTaskDownloadFailure(t *ManagedTask, finAt, detailedErr string
 	t.UpdatedAt = finAt
 }
 
-func parkManagedTaskForSameNodeRetry(t *ManagedTask, nodeKey, nowISO, detailedErr string, retryAfter time.Time, elapsed time.Duration, needsCooldown, isCooldownStage bool) {
+func parkManagedTaskForSameNodeRetry(t *ManagedTask, nodeKey, nowISO, detailedErr string, retryAfter time.Time, _ time.Duration, needsCooldown, isCooldownStage bool) {
 	now := time.Now()
 	t.State = StateRunning
 	t.Stage = "retrying"
@@ -3709,12 +4305,12 @@ func parkManagedTaskForSameNodeRetry(t *ManagedTask, nodeKey, nowISO, detailedEr
 	case needsCooldown && !retryAfter.IsZero():
 		remaining := retryAfter.Sub(now)
 		t.RetryAfter = retryAfter.UTC().Format(time.RFC3339)
-		t.WaitReason = fmt.Sprintf("%s，任务运行时长 %s（未满 15 分钟），保留当前设备并在激活码释放至 %s（约 %s 后）原地自动重试（第 %d 次）",
-			detailedErr, FormatDurationCN(int64(elapsed.Seconds())),
+		t.WaitReason = fmt.Sprintf("%s，原进程占用 1 个 15 分钟冷却名额，保留当前设备并将在 %s（约 %s 后）原地自动重试（第 %d 次）",
+			detailedErr,
 			retryAfter.Local().Format("15:04:05"), FormatDurationCN(int64(math.Ceil(remaining.Seconds()))), t.RetryCount)
 	case isCooldownStage:
 		t.RetryAfter = ""
-		t.WaitReason = fmt.Sprintf("%s（已运行满 15 分钟），保留当前设备并立即原地自动重试（第 %d 次）", detailedErr, t.RetryCount)
+		t.WaitReason = fmt.Sprintf("%s（15 分钟冷却期已满），保留当前设备并立即原地自动重试（第 %d 次）", detailedErr, t.RetryCount)
 	default:
 		if retryAfter.IsZero() {
 			retryAfter = now.Add(15 * time.Second)
@@ -3966,9 +4562,32 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 		delete(s.nodeMissingSince, nodeKey)
 	}
 	s.mu.Unlock()
-	s.clearNodeLicenseCooldown(nodeKey)
+	now := time.Now().UTC()
+	var running []ManagedTask
+	if s.poolStore != nil {
+		running = s.poolStore.RunningTasksForNode(nodeKey)
+	}
+	var fallbackKeyID string
+	if s.mgr != nil {
+		if ks := s.mgr.GetKeyStore(); ks != nil {
+			if bound := ks.KeyIDsForNode(nodeKey); len(bound) == 1 {
+				fallbackKeyID = bound[0]
+			}
+		}
+	}
+	for _, mt := range running {
+		if mt.State != StateRunning || strings.EqualFold(strings.TrimSpace(mt.Spec.Mode), "trial") {
+			continue
+		}
+		if strings.TrimSpace(mt.JasnaStartedAt) != "" || isJasnaLicenseCooldownStage(mt.Stage) || isJasnaLicenseCooldownStage(mt.LastStage) {
+			kid := firstNonEmptyTrimmed(mt.AssignedKeyID, fallbackKeyID)
+			s.recordKeyNodeCooldownLease(kid, nodeKey, firstNonEmptyTrimmed(mt.RemoteTaskID, mt.ID), now, "节点离线/回收")
+		}
+	}
+
+	s.pruneExpiredNodeLicenseCooldown(nodeKey, now)
 	if colabReclaimed || isColabNodeKey(nodeKey) {
-		s.clearKeyNodeCooldownForNode(nodeKey)
+		s.pruneExpiredKeyNodeCooldownForNode(nodeKey, now)
 		if s.mgr != nil {
 			s.mgr.CleanupReleasedColabKeyBindings(nodeKey)
 		}
@@ -3977,7 +4596,6 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 	if s.poolStore == nil {
 		return false
 	}
-	running := s.poolStore.RunningTasksForNode(nodeKey)
 	if len(running) == 0 {
 		s.emitSnapshot(false)
 		return false
@@ -4010,6 +4628,7 @@ func (s *Scheduler) handleNodeOffline(nodeKey string, confirmed bool, colabRecla
 		if mt.State != StateRunning && mt.State != StateDispatching {
 			continue
 		}
+
 		shouldNotifyTerminal := false
 		var requeueEventTitle string
 		var requeueEventDetail string

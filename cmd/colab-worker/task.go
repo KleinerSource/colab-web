@@ -1096,7 +1096,61 @@ func formatShortDurationCN(d time.Duration) string {
 	return fmt.Sprintf("%d 分 %d 秒", m, s)
 }
 
+func isWorkerJasnaLicenseLimitError(msg string) bool {
+	s := strings.TrimSpace(msg)
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	if strings.Contains(low, "in use on three devices") ||
+		strings.Contains(low, "in use on 3 devices") ||
+		strings.Contains(low, "wait 15 minutes") ||
+		strings.Contains(low, "wait up to 15 minutes") ||
+		strings.Contains(low, "too many devices") ||
+		strings.Contains(low, "maximum number of devices") ||
+		strings.Contains(low, "device limit") ||
+		strings.Contains(low, "all three devices") ||
+		strings.Contains(low, "all 3 devices") ||
+		strings.Contains(low, "3 devices at the same time") ||
+		strings.Contains(low, "three devices at the same time") {
+		return true
+	}
+	if strings.Contains(low, "already in use on") &&
+		(strings.Contains(low, "device") || strings.Contains(low, "3") || strings.Contains(low, "three")) {
+		return true
+	}
+	if strings.Contains(low, "license") &&
+		(strings.Contains(low, "in use") ||
+			strings.Contains(low, "three devices") ||
+			strings.Contains(low, "3 devices") ||
+			strings.Contains(low, "15 minutes") ||
+			strings.Contains(low, "limit reached") ||
+			strings.Contains(low, "already active") ||
+			strings.Contains(low, "too many")) {
+		return true
+	}
+	return strings.Contains(s, "触发 Jasna 3 设备 / 15 分钟授权限制") ||
+		strings.Contains(s, "3 设备 / 15 分钟")
+}
+
+func extractWorkerJasnaLicenseLimitLine(text string) string {
+	lines := strings.Split(text, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line != "" && !strings.HasPrefix(line, "[jasna-studio]") && isWorkerJasnaLicenseLimitError(line) {
+			return truncateStr(line, 300)
+		}
+	}
+	return ""
+}
+
 func summarizeWorkerErrTail(tail []string, runErr error) string {
+	for i := len(tail) - 1; i >= 0; i-- {
+		s := strings.TrimSpace(tail[i])
+		if s != "" && !strings.HasPrefix(s, "[jasna-studio]") && isWorkerJasnaLicenseLimitError(s) {
+			return truncateStr(s, 300)
+		}
+	}
 	for i := len(tail) - 1; i >= 0; i-- {
 		s := strings.TrimSpace(tail[i])
 		if s != "" && !strings.HasPrefix(s, "[jasna-studio]") {
@@ -1189,6 +1243,13 @@ func runJasnaWithInPlaceRetry(
 		}
 
 		errSummary := summarizeWorkerErrTail(tail, runErr)
+		isLicenseLimit := !strings.EqualFold(strings.TrimSpace(m.Mode), "trial") &&
+			(isWorkerJasnaLicenseLimitError(errSummary) || isWorkerJasnaLicenseLimitError(combined))
+		if isLicenseLimit && !isWorkerJasnaLicenseLimitError(errSummary) {
+			if extracted := extractWorkerJasnaLicenseLimitLine(combined); extracted != "" {
+				errSummary = extracted
+			}
+		}
 		if missing := parseMissingLTXWeightsFromOutput(combined); len(missing) > 0 {
 			logBoth("[jasna-studio] 检测到 Jasna 报告缺失模型权重，正在通过官方程序补全下载: " + strings.Join(missing, ", "))
 			if wErr := workerEnsureWeightsFn(ctx, m, logBoth); wErr != nil {
@@ -1200,6 +1261,22 @@ func runJasnaWithInPlaceRetry(
 		}
 
 		var waitDur time.Duration
+		if isLicenseLimit {
+			waitDur = workerJasnaCooldown
+			if !strings.Contains(errSummary, "触发 Jasna 3 设备") && !strings.Contains(errSummary, "3 设备 / 15 分钟") {
+				errSummary = "触发 Jasna 3 设备 / 15 分钟授权限制（可能在其他未登记设备使用）: " + errSummary
+			}
+			logBoth(fmt.Sprintf("[jasna-studio] 检测到 Jasna 触发 3 设备 / 15 分钟在线授权限制（%s），保留当前设备并将在 %s 后原地自动重试（第 %d 次）...", errSummary, formatShortDurationCN(waitDur), jasnaAttempt))
+			setStage("retrying", rc, errSummary, "", "")
+			ok := workerRetrySleepFn(ctx, waitDur, func(rem time.Duration) {
+				updateProgressText("retrying", fmt.Sprintf("触发 3 设备 / 15 分钟授权限制，保留当前设备并等待 %s 后原地自动重试（第 %d 次）", formatShortDurationCN(rem), jasnaAttempt))
+			})
+			if !ok {
+				return tail, 130, errors.New("用户手动取消")
+			}
+			continue
+		}
+
 		if !launchedAt.IsZero() {
 			rem := time.Until(launchedAt.Add(workerJasnaCooldown))
 			if rem > 10*time.Second {

@@ -727,6 +727,22 @@ export function managedTaskToJasnaStatus(mt: ManagedTask): JasnaTaskStatus {
   };
 }
 
+export function filterNodeDisplayReasons(reasons?: string[]): string[] {
+  if (!reasons || reasons.length === 0) return [];
+  return reasons
+    .map((r) => String(r || '').trim())
+    .filter(
+      (r) =>
+        r.length > 0 &&
+        !r.includes('冷却') &&
+        !r.includes('15 分钟') &&
+        !r.includes('15分钟') &&
+        !r.includes('3 设备') &&
+        !r.includes('3设备') &&
+        !r.includes('激活码'),
+    );
+}
+
 export function getNodeReadinessBadge(node: NodeScheduleCandidate): {
   label: string;
   cls: string;

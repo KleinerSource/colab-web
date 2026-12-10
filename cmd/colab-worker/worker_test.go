@@ -3625,3 +3625,94 @@ func TestWithStallWatchdogCancelsOnInactivity(t *testing.T) {
 		t.Fatalf("expected stalled() == true after timeout")
 	}
 }
+
+func TestWorkerDetectsLicenseLimitAndEnforcesFull15MinSleep(t *testing.T) {
+	if !isWorkerJasnaLicenseLimitError("Error: Your license is in use on three devices. Close Jasna on another device, or wait 15 minutes.") {
+		t.Fatalf("expected three devices message to match")
+	}
+	if !isWorkerJasnaLicenseLimitError("license is in use on 3 devices") {
+		t.Fatalf("expected 3 devices message to match")
+	}
+	if isWorkerJasnaLicenseLimitError("CUDA out of memory") {
+		t.Fatalf("unrelated CUDA OOM must not match license limit")
+	}
+
+	// summarizeWorkerErrTail prioritizes the license-limit line even if followed by generic exit lines.
+	tail := []string{
+		"Error: Your license is in use on three devices. Close Jasna on another device, or wait 15 minutes.",
+		"exit status 1",
+	}
+	gotErr := summarizeWorkerErrTail(tail, errors.New("exit status 1"))
+	if !isWorkerJasnaLicenseLimitError(gotErr) {
+		t.Fatalf("expected summarizeWorkerErrTail to preserve license-limit line, got %q", gotErr)
+	}
+
+	tmp := t.TempDir()
+	stPath := filepath.Join(tmp, "status.json")
+	if err := saveJSONAtomic(stPath, &TaskStatus{ID: "jasna_lim", Stage: "processing"}); err != nil {
+		t.Fatal(err)
+	}
+
+	prevEnsure := workerEnsureWeightsFn
+	prevRun := workerRunJasnaFn
+	prevSleep := workerRetrySleepFn
+	prevCooldown := workerJasnaCooldown
+	defer func() {
+		workerEnsureWeightsFn = prevEnsure
+		workerRunJasnaFn = prevRun
+		workerRetrySleepFn = prevSleep
+		workerJasnaCooldown = prevCooldown
+	}()
+
+	workerEnsureWeightsFn = func(ctx context.Context, m *TaskManifest, logBoth func(string)) error { return nil }
+	workerJasnaCooldown = 15 * time.Minute
+
+	var sleepCalls []time.Duration
+	workerRetrySleepFn = func(ctx context.Context, d time.Duration, _ func(time.Duration)) bool {
+		sleepCalls = append(sleepCalls, d)
+		return true
+	}
+
+	calls := 0
+	workerRunJasnaFn = func(m *TaskManifest, taskID, inputPath, outputPath string, isDir bool, logBoth func(string), logRaw func(string, byte), onLaunch func(time.Time)) ([]string, string, int, error) {
+		calls++
+		if calls == 1 {
+			// Even if launched 20m ago, hitting license limit mid-run MUST sleep full 15m!
+			if onLaunch != nil {
+				onLaunch(time.Now().Add(-20 * time.Minute))
+			}
+			line := "Error: Your license is in use on three devices. Close Jasna on another device, or wait 15 minutes."
+			return []string{line, "exit status 1"}, line + "\nexit status 1", 1, errors.New("exit status 1")
+		}
+		return nil, "", 0, nil
+	}
+
+	var st TaskStatus
+	_ = loadJSON(stPath, &st)
+	var errSeen string
+	setStage := func(stage string, rc int, errMsg, _, _ string) {
+		if stage == "retrying" {
+			errSeen = errMsg
+		}
+		_ = loadJSON(stPath, &st)
+		st.Stage = stage
+		st.Error = errMsg
+		_ = saveJSONAtomic(stPath, st)
+	}
+
+	m := &TaskManifest{
+		ID:        "jasna_lim",
+		JasnaRoot: filepath.Join(tmp, "jasna"),
+		Mode:      "run",
+		Model:     "ltx-undistilled",
+	}
+	if _, rc, err := runJasnaWithInPlaceRetry(context.Background(), m, &st, stPath, m.ID, "/in.mp4", "/out.mkv", false, setStage, func(string) {}, nil); err != nil || rc != 0 {
+		t.Fatalf("expected retry success, got rc=%d err=%v", rc, err)
+	}
+	if len(sleepCalls) != 1 || sleepCalls[0] != 15*time.Minute {
+		t.Fatalf("expected full 15m sleep on runtime license limit even after >15m elapsed, got %v", sleepCalls)
+	}
+	if !strings.Contains(errSeen, "触发 Jasna 3 设备 / 15 分钟授权限制") {
+		t.Fatalf("expected retrying error tagged with 15m license limit message, got %q", errSeen)
+	}
+}

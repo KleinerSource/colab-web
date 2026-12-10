@@ -1406,7 +1406,7 @@ func (m *Manager) pollOnlineSessions() {
 
 	if ks := m.GetKeyStore(); ks != nil {
 		for _, b := range ks.ListBindings() {
-			if !isOnlineKey(b.NodeKey) && isColabNodeKey(b.NodeKey) {
+			if b.ActivatedAt != "" && !isOnlineKey(b.NodeKey) && isColabNodeKey(b.NodeKey) {
 				candidateVanishedColab[b.NodeKey] = struct{}{}
 				persistedOfflineColabKeys[b.NodeKey] = struct{}{}
 			}
@@ -1417,15 +1417,6 @@ func (m *Manager) pollOnlineSessions() {
 			if !isOnlineKey(dev) && isColabNodeKey(dev) {
 				candidateVanishedColab[dev] = struct{}{}
 				persistedOfflineColabKeys[dev] = struct{}{}
-			}
-		}
-	}
-	if m.scheduler != nil {
-		rtSnap := m.scheduler.snapshotKeyRuntimeState()
-		for bk := range rtSnap.keyNodeCooldown {
-			if _, nk, ok := strings.Cut(bk, "|"); ok && !isOnlineKey(nk) && isColabNodeKey(nk) {
-				candidateVanishedColab[nk] = struct{}{}
-				persistedOfflineColabKeys[nk] = struct{}{}
 			}
 		}
 	}

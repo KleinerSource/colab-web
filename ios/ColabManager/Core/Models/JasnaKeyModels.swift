@@ -7,6 +7,7 @@ struct JasnaKeyNodeUsage: Codable, Identifiable, Equatable, Hashable {
     let online: Bool
     let activeProcesses: Int
     let inFlightSlots: Int
+    let cooldownSlots: Int
     let cooldownUntil: String?
     let activatedAt: String?
 
@@ -16,6 +17,7 @@ struct JasnaKeyNodeUsage: Codable, Identifiable, Equatable, Hashable {
         case online
         case activeProcesses = "active_processes"
         case inFlightSlots = "in_flight_slots"
+        case cooldownSlots = "cooldown_slots"
         case cooldownUntil = "cooldown_until"
         case activatedAt = "activated_at"
     }
@@ -27,6 +29,7 @@ struct JasnaKeyNodeUsage: Codable, Identifiable, Equatable, Hashable {
         online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
         activeProcesses = try c.decodeIfPresent(Int.self, forKey: .activeProcesses) ?? 0
         inFlightSlots = try c.decodeIfPresent(Int.self, forKey: .inFlightSlots) ?? 0
+        cooldownSlots = try c.decodeIfPresent(Int.self, forKey: .cooldownSlots) ?? 0
         cooldownUntil = try c.decodeIfPresent(String.self, forKey: .cooldownUntil)
         activatedAt = try c.decodeIfPresent(String.self, forKey: .activatedAt)
     }
@@ -43,6 +46,10 @@ struct JasnaKeyStatus: Codable, Identifiable, Equatable, Hashable {
     let externalUsedSlots: Int
     let activeProcesses: Int
     let inFlightSlots: Int
+    let cooldownSlots: Int
+    let cooldownUntil: String?
+    let limitBlockedUntil: String?
+    let limitBlockedReason: String?
     let activeDevices: Int
     let freeProcessSlots: Int
     let freeDeviceSlots: Int
@@ -63,6 +70,10 @@ struct JasnaKeyStatus: Codable, Identifiable, Equatable, Hashable {
         case externalUsedSlots = "external_used_slots"
         case activeProcesses = "active_processes"
         case inFlightSlots = "in_flight_slots"
+        case cooldownSlots = "cooldown_slots"
+        case cooldownUntil = "cooldown_until"
+        case limitBlockedUntil = "limit_blocked_until"
+        case limitBlockedReason = "limit_blocked_reason"
         case activeDevices = "active_devices"
         case freeProcessSlots = "free_process_slots"
         case freeDeviceSlots = "free_device_slots"
@@ -86,6 +97,10 @@ struct JasnaKeyStatus: Codable, Identifiable, Equatable, Hashable {
         externalUsedSlots = try c.decodeIfPresent(Int.self, forKey: .externalUsedSlots) ?? max(0, 3 - decodedMax)
         activeProcesses = try c.decodeIfPresent(Int.self, forKey: .activeProcesses) ?? 0
         inFlightSlots = try c.decodeIfPresent(Int.self, forKey: .inFlightSlots) ?? 0
+        cooldownSlots = try c.decodeIfPresent(Int.self, forKey: .cooldownSlots) ?? 0
+        cooldownUntil = try c.decodeIfPresent(String.self, forKey: .cooldownUntil)
+        limitBlockedUntil = try c.decodeIfPresent(String.self, forKey: .limitBlockedUntil)
+        limitBlockedReason = try c.decodeIfPresent(String.self, forKey: .limitBlockedReason)
         activeDevices = try c.decodeIfPresent(Int.self, forKey: .activeDevices) ?? 0
         freeProcessSlots = try c.decodeIfPresent(Int.self, forKey: .freeProcessSlots) ?? 0
         freeDeviceSlots = try c.decodeIfPresent(Int.self, forKey: .freeDeviceSlots) ?? 0
@@ -100,8 +115,8 @@ struct JasnaKeyStatus: Codable, Identifiable, Equatable, Hashable {
         if !enabled || status == "disabled" { return "已禁用" }
         switch status {
         case "full": return "已满载"
-        case "cooldown": return "设备冷却中"
         case "busy": return "运行中"
+        case "cooldown":
         default: return "可用"
         }
     }

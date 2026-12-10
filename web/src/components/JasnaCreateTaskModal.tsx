@@ -45,6 +45,7 @@ import { HelpTooltip } from './ui/HelpTooltip';
 import { Modal } from './ui/Modal';
 import {
   deriveStemFromPath,
+  filterNodeDisplayReasons,
   formatAdvancedSummary,
   formatGPUOptionLabel,
   getAdvancedParamTips,
@@ -1787,7 +1788,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                             : '满负荷'
                           : mode === 'trial' && n.eligible_for_trial && !n.activated
                           ? '未激活 (仅试用)'
-                          : n.ineligible_reasons?.[0] || '未就绪';
+                          : filterNodeDisplayReasons(n.ineligible_reasons)[0] || '未就绪';
                         return (
                           <label
                             key={n.node_key}
@@ -1817,7 +1818,7 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                                     : 'bg-emerald-500/15 text-emerald-400'
                                   : 'bg-slate-700/40 text-slate-400'
                               }`}
-                              title={n.ineligible_reasons?.join('；')}
+                              title={filterNodeDisplayReasons(n.ineligible_reasons).join('；')}
                             >
                               {statusBadge}
                             </span>
@@ -1856,10 +1857,10 @@ export const JasnaCreateTaskModal: React.FC<JasnaCreateTaskModalProps> = ({
                             : n.eligible_for_run
                             ? (n.free_slots ?? 0) > 0
                               ? '已就绪'
-                              : `满负荷 (${n.ineligible_reasons?.[0] || '暂无可用算力'})`
+                              : `满负荷 (${filterNodeDisplayReasons(n.ineligible_reasons)[0] || '暂无可用算力'})`
                             : mode === 'trial' && n.eligible_for_trial && !n.activated
                             ? '未激活 (仅试用)'
-                            : n.ineligible_reasons?.[0] || '未就绪';
+                            : filterNodeDisplayReasons(n.ineligible_reasons)[0] || '未就绪';
                           return (
                             <option key={n.node_key} value={n.node_key} disabled={disabled}>
                               {n.name} - {statusText}

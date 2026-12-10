@@ -2262,27 +2262,103 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 	}
 	setNodeIdle()
 
-	// Part 1: Test all 4 core Jasna stages (scanning, encoding, denoising, exporting) under <15m and >=15m directly
+	// Part 1: Verify 15-minute cooldown timing starts at abnormal stop/last heartbeat (stopTime + 15m), NOT jasnaStartedAt
 	now := time.Now().UTC()
 	for _, stage := range []string{"scanning", "encoding", "denoising", "exporting"} {
-		// < 15 minutes (4 minutes elapsed) -> requires cooldown until start + 15m
+		// Task ran 4m and stopped now -> requires cooldown until stopTime + 15m
 		start4m := now.Add(-4 * time.Minute).Format(time.RFC3339)
 		ra, elapsed, needsCD := computeJasnaLicenseRetryAfter(stage, start4m, "", now.Format(time.RFC3339), now)
-		if !needsCD || elapsed < 3*time.Minute || ra.Sub(now) < 10*time.Minute {
-			t.Fatalf("stage %s (4m elapsed): expected ~11m cooldown, got needs=%v elapsed=%v ra=%v", stage, needsCD, elapsed, ra)
+		if !needsCD || elapsed < 3*time.Minute || ra.Sub(now) < 14*time.Minute {
+			t.Fatalf("stage %s (stopped now after 4m): expected ~15m cooldown from stop, got needs=%v elapsed=%v ra=%v", stage, needsCD, elapsed, ra)
 		}
-		// >= 15 minutes (16 minutes elapsed) -> NO cooldown, immediate retry
-		start16m := now.Add(-16 * time.Minute).Format(time.RFC3339)
-		_, elapsed16, needsCD16 := computeJasnaLicenseRetryAfter(stage, start16m, "", now.Format(time.RFC3339), now)
-		if needsCD16 || elapsed16 < 15*time.Minute {
-			t.Fatalf("stage %s (16m elapsed): expected immediate retry without cooldown, got needs=%v elapsed=%v", stage, needsCD16, elapsed16)
+		// Task ran 20m (>= 15m) and stopped now -> STILL requires 15m cooldown from stopTime!
+		start20m := now.Add(-20 * time.Minute).Format(time.RFC3339)
+		ra20, elapsed20, needsCD20 := computeJasnaLicenseRetryAfter(stage, start20m, "", now.Format(time.RFC3339), now)
+		if !needsCD20 || elapsed20 < 19*time.Minute || ra20.Sub(now) < 14*time.Minute {
+			t.Fatalf("stage %s (stopped now after 20m): expected ~15m cooldown from stopTime, got needs=%v elapsed=%v ra=%v", stage, needsCD20, elapsed20, ra20)
+		}
+		// Task stopped 16m ago -> 15m lease already expired -> immediate retry without cooldown
+		stopped16m := now.Add(-16 * time.Minute).Format(time.RFC3339)
+		_, _, needsCDExpired := computeJasnaLicenseRetryAfter(stage, start20m, "", stopped16m, now)
+		if needsCDExpired {
+			t.Fatalf("stage %s (stopped 16m ago): expected expired lease without cooldown, got needs=true", stage)
 		}
 	}
+	// Downloading stage failure before Jasna starts produces NO license cooldown
+	if _, _, needsDl := computeJasnaLicenseRetryAfter("downloading", now.Add(-1*time.Minute).Format(time.RFC3339), "", now.Format(time.RFC3339), now); needsDl {
+		t.Fatalf("expected downloading stage failure NOT to require license cooldown")
+	}
 
-	// Part 2: End-to-end SyncNodeOverview + runDispatchCycle locks the node for 15m (NO second jasna task may launch),
-	// and once 15m passes, original task mt_cd_short keeps head-of-queue QueueOrder and retries FIRST!
-	start4mISO := now.Add(-4 * time.Minute).Format(time.RFC3339)
+	// Part 2a: On a 3/3 key, 1 crash takes 1 residual slot (2/3 still free) -> short retry (15s), NOT 15m node lock!
+	ks := mgr.GetKeyStore()
+	max1 := 1
+	kFullOn1, err := ks.Add(CreateJasnaKeyInput{Name: "Single-Slot-Key", LicenseCode: "KEY-FULL1-1234", MaxSlots: &max1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kThreeSlot, err := ks.Add(CreateJasnaKeyInput{Name: "Three-Slot-Key", LicenseCode: "KEY-THREE-5678"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks.SetNodeBinding(kThreeSlot.ID, "n_cd", "n_cd", now)
+
+	start25mISO := now.Add(-25 * time.Minute).Format(time.RFC3339)
 	nowISO := now.Format(time.RFC3339)
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:               "mt_partial_cd",
+			Title:            "partial-cooldown.mp4",
+			InputSource:      "url",
+			InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/partial.mp4"},
+			Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+			State:            StateRunning,
+			QueueOrder:       1,
+			AssignedNode:     "n_cd",
+			AssignedNodeName: "n_cd",
+			AssignedKeyID:    kThreeSlot.ID,
+			RemoteTaskID:     "jasna_part1",
+			Stage:            "denoising",
+			StartedAt:        start25mISO,
+			JasnaStartedAt:   start25mISO,
+			CreatedAt:        start25mISO,
+			UpdatedAt:        nowISO,
+		},
+	})
+	mgr.scheduler.SyncNodeOverview("n_cd", &DeviceOverview{
+		Session: "n_cd",
+		Tasks: []TaskStatus{{
+			ID:             "jasna_part1",
+			PoolTaskID:     "mt_partial_cd",
+			KeyID:          kThreeSlot.ID,
+			Mode:           "run",
+			Stage:          "failed",
+			LastStage:      "denoising",
+			Error:          "后台 tmux 进程意外退出，请检查处理日志",
+			StartedAt:      start25mISO,
+			JasnaStartedAt: start25mISO,
+			FinishedAt:     nowISO,
+		}},
+	})
+	partialAfter, _ := mgr.GetManagedTask("mt_partial_cd")
+	partialRA, okRA := parseTaskTimestamp(partialAfter.RetryAfter)
+	if partialAfter.State != StateRunning || partialAfter.Stage != "retrying" || !okRA || partialRA.Sub(now) > 2*time.Minute {
+		t.Fatalf("expected 1/3 cooling key to schedule ~15s quick retry (2 free slots remain), got stage=%s retryAfter=%q waitReason=%q",
+			partialAfter.Stage, partialAfter.RetryAfter, partialAfter.WaitReason)
+	}
+	if !strings.Contains(partialAfter.WaitReason, "仍有 2 个可用名额") {
+		t.Fatalf("expected WaitReason to explain 2 remaining free slots, got %q", partialAfter.WaitReason)
+	}
+	candsPartial := mgr.EvaluateNodeReadiness(context.Background())
+	if len(candsPartial) != 1 || !candsPartial[0].EligibleForRun || candsPartial[0].LicenseCooldownUntil != "" {
+		t.Fatalf("expected node with 2/3 remaining key slots to stay EligibleForRun=true, got %+v", candsPartial)
+	}
+	mgr.poolStore.Delete("mt_partial_cd")
+	ks.ClearCooldown(kThreeSlot.ID, "n_cd")
+
+	// Part 2b: Switch n_cd to MaxSlots=1 key -> 1 crash fills 1/1 -> parks ~15m, blocks mt_cd_other, and retries mt_cd_short first on expiry!
+	ks.SetNodeBinding(kFullOn1.ID, "n_cd", "n_cd", now)
+	start4mISO := now.Add(-4 * time.Minute).Format(time.RFC3339)
 	mgr.poolStore.AddBatch([]ManagedTask{
 		{
 			ID:               "mt_cd_short",
@@ -2295,6 +2371,7 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 			QueueOrder:       1,
 			AssignedNode:     "n_cd",
 			AssignedNodeName: "n_cd",
+			AssignedKeyID:    kFullOn1.ID,
 			RemoteTaskID:     "jasna_short1",
 			Stage:            "encoding",
 			StartedAt:        start4mISO,
@@ -2320,6 +2397,7 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 		Tasks: []TaskStatus{{
 			ID:         "jasna_short1",
 			PoolTaskID: "mt_cd_short",
+			KeyID:      kFullOn1.ID,
 			Mode:       "run",
 			Stage:      "failed",
 			LastStage:  "encoding",
@@ -2335,21 +2413,30 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 	shortAfter, _ := mgr.GetManagedTask("mt_cd_short")
 	otherAfter, _ := mgr.GetManagedTask("mt_cd_other")
 	if shortAfter.State != StateRunning || shortAfter.Stage != "retrying" || shortAfter.AssignedNode != "n_cd" || shortAfter.RetryCount != 1 || shortAfter.RetryAfter == "" {
-		t.Fatalf("expected mt_cd_short bound to n_cd in StateRunning/retrying during 15m cooldown, got state=%s stage=%s node=%q retry=%d retryAfter=%q",
+		t.Fatalf("expected mt_cd_short bound to n_cd in StateRunning/retrying during full-pool cooldown, got state=%s stage=%s node=%q retry=%d retryAfter=%q",
 			shortAfter.State, shortAfter.Stage, shortAfter.AssignedNode, shortAfter.RetryCount, shortAfter.RetryAfter)
+	}
+	if fullRA, okFullRA := parseTaskTimestamp(shortAfter.RetryAfter); !okFullRA || fullRA.Sub(now) < 13*time.Minute {
+		t.Fatalf("expected full-key cooldown RetryAfter ~15m from stop, got %q", shortAfter.RetryAfter)
 	}
 	if !strings.Contains(shortAfter.WaitReason, "保留当前设备") || !strings.Contains(shortAfter.WaitReason, "原地自动重试") {
 		t.Fatalf("expected in-place cooldown WaitReason, got %q", shortAfter.WaitReason)
 	}
 	if otherAfter.State != StatePending {
-		t.Fatalf("expected mt_cd_other NOT to launch on cooled-down node within 15m, got %s", otherAfter.State)
+		t.Fatalf("expected mt_cd_other NOT to launch on full-cooldown key within 15m, got %s", otherAfter.State)
 	}
-	if !strings.Contains(otherAfter.WaitReason, "激活码冷却中") {
-		t.Fatalf("expected mt_cd_other WaitReason to explain node license cooldown, got %q", otherAfter.WaitReason)
+	if !strings.Contains(otherAfter.WaitReason, "激活码") {
+		t.Fatalf("expected mt_cd_other WaitReason to explain license cooldown, got %q", otherAfter.WaitReason)
 	}
 
-	// Expire both node cooldown and mt_cd_short's RetryAfter -> mt_cd_short (original task) re-dispatches automatically onto n_cd!
-	mgr.scheduler.clearNodeLicenseCooldown("n_cd")
+	// Expire both key cooldown and mt_cd_short's RetryAfter -> mt_cd_short (original task) re-dispatches automatically onto n_cd!
+	mgr.mu.Lock()
+	mgr.overviewCache["n_cd"].data.Tasks = nil
+	mgr.mu.Unlock()
+	mgr.scheduler.mu.Lock()
+	delete(mgr.scheduler.keyNodeCooldown, kFullOn1.ID+"|n_cd")
+	mgr.scheduler.mu.Unlock()
+	ks.ClearCooldown(kFullOn1.ID, "n_cd")
 	_, _ = mgr.poolStore.Update("mt_cd_short", func(t *ManagedTask) error {
 		t.RetryAfter = time.Now().UTC().Add(-2 * time.Second).Format(time.RFC3339)
 		return nil
@@ -2361,45 +2448,34 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 	shortResumed, _ := mgr.GetManagedTask("mt_cd_short")
 	otherStillPending, _ := mgr.GetManagedTask("mt_cd_other")
 	if shortResumed.State != StateRunning || shortResumed.Stage == "retrying" || shortResumed.RetryAfter != "" {
-		t.Fatalf("expected mt_cd_short to dispatch onto n_cd after 15m cooldown expired, got state=%s stage=%s retryAfter=%q", shortResumed.State, shortResumed.Stage, shortResumed.RetryAfter)
+		t.Fatalf("expected mt_cd_short to dispatch onto n_cd after cooldown expired, got state=%s stage=%s retryAfter=%q", shortResumed.State, shortResumed.Stage, shortResumed.RetryAfter)
 	}
 	if otherStillPending.State != StatePending {
 		t.Fatalf("expected mt_cd_other to wait while original task mt_cd_short retries in place, got %s", otherStillPending.State)
 	}
 
-	// Part 3: Failure after >= 15m runtime (in denoising stage) stays on n_cd (retrying with RetryAfter=="") and re-dispatches immediately
-	start16mISO := time.Now().UTC().Add(-16 * time.Minute).Format(time.RFC3339)
+	// Part 3: Cleanly succeeded task (even completing in 2m) must record ZERO residual cooldown leases!
 	mgr.scheduler.SyncNodeOverview("n_cd", &DeviceOverview{
 		Session: "n_cd",
 		Tasks: []TaskStatus{{
 			ID:         shortResumed.RemoteTaskID,
 			PoolTaskID: "mt_cd_short",
+			KeyID:      kFullOn1.ID,
 			Mode:       "run",
-			Stage:      "failed",
-			LastStage:  "denoising",
-			Error:      "显存不足",
-			StartedAt:  start16mISO,
+			Stage:      "succeeded",
+			LastStage:  "exporting",
+			StartedAt:  time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339),
 			FinishedAt: time.Now().UTC().Format(time.RFC3339),
 		}},
 	})
-	shortAfter16, _ := mgr.GetManagedTask("mt_cd_short")
-	if shortAfter16.State != StateRunning || shortAfter16.Stage != "retrying" || shortAfter16.AssignedNode != "n_cd" || shortAfter16.RetryCount != 2 || shortAfter16.RetryAfter != "" {
-		t.Fatalf("expected >=15m failure to stay bound in retrying with RetryAfter=\"\", got state=%s stage=%s node=%q retry=%d retryAfter=%q",
-			shortAfter16.State, shortAfter16.Stage, shortAfter16.AssignedNode, shortAfter16.RetryCount, shortAfter16.RetryAfter)
-	}
-	if !strings.Contains(shortAfter16.WaitReason, "已运行满 15 分钟") {
-		t.Fatalf("expected immediate-retry note after 15m runtime, got %q", shortAfter16.WaitReason)
+	snapAfterSucc := mgr.GetKeyPoolSnapshot()
+	for _, k := range snapAfterSucc.Keys {
+		if k.ID == kFullOn1.ID && k.CooldownSlots != 0 {
+			t.Fatalf("expected cleanly succeeded task NOT to record any cooldown lease, got CooldownSlots=%d (%+v)", k.CooldownSlots, k)
+		}
 	}
 
-	// Part 4: JasnaStartedAt takes precedence over long downloading StartedAt, AND MaxRetries=0 Jasna processing failure STILL keeps retrying on n_cd (never abandons!)
-	dlStart20m := time.Now().UTC().Add(-20 * time.Minute).Format(time.RFC3339)
-	jasnaStart2m := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339)
-	raJasna, _, needsJasnaCD := computeJasnaLicenseRetryAfterWithJasnaStart("processing", jasnaStart2m, dlStart20m, dlStart20m, time.Now().UTC().Format(time.RFC3339), time.Now().UTC())
-	if !needsJasnaCD || raJasna.Sub(time.Now().UTC()) < 11*time.Minute {
-		t.Fatalf("expected JasnaStartedAt 2m ago to enforce ~13m cooldown despite 20m StartedAt, got needs=%v ra=%v", needsJasnaCD, raJasna)
-	}
-
-	mgr.scheduler.clearNodeLicenseCooldown("n_cd")
+	// Part 4: MaxRetries=0 Jasna processing failure STILL keeps retrying on n_cd (never abandons) and blocks next task when key is 1/1 full!
 	mgr.poolStore.Delete("mt_cd_short")
 	mgr.poolStore.Delete("mt_cd_other")
 	pinnedStart2m := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339)
@@ -2415,6 +2491,7 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 			QueueOrder:       1,
 			AssignedNode:     "n_cd",
 			AssignedNodeName: "n_cd",
+			AssignedKeyID:    kFullOn1.ID,
 			RemoteTaskID:     "jasna_pin0",
 			Stage:            "processing",
 			StartedAt:        pinnedStart2m,
@@ -2440,6 +2517,7 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 		Tasks: []TaskStatus{{
 			ID:             "jasna_pin0",
 			PoolTaskID:     "mt_pinned_0retry",
+			KeyID:          kFullOn1.ID,
 			Mode:           "run",
 			Stage:          "failed",
 			LastStage:      "processing",
@@ -2458,8 +2536,8 @@ func TestSchedulerApplies15MinLicenseCooldownForJasnaProcessingStages(t *testing
 	if pinAfter.State != StateRunning || pinAfter.Stage != "retrying" || pinAfter.AssignedNode != "n_cd" {
 		t.Fatalf("expected MaxRetries=0 Jasna failure NOT to abandon and stay retrying on n_cd, got state=%s stage=%s node=%q", pinAfter.State, pinAfter.Stage, pinAfter.AssignedNode)
 	}
-	if nextAfter.State != StatePending || !strings.Contains(nextAfter.WaitReason, "激活码冷却中") {
-		t.Fatalf("expected next task to be blocked by 15m node cooldown, got state=%s waitReason=%q", nextAfter.State, nextAfter.WaitReason)
+	if nextAfter.State != StatePending || !strings.Contains(nextAfter.WaitReason, "激活码") {
+		t.Fatalf("expected next task to be blocked by 15m key cooldown, got state=%s waitReason=%q", nextAfter.State, nextAfter.WaitReason)
 	}
 }
 
@@ -4100,7 +4178,12 @@ func TestSchedulerDoesNotShowLicenseCooldownWhileTaskRunning(t *testing.T) {
 		t.Fatalf("expected succeeded task NOT to show cooldown, got %+v", candsDone)
 	}
 
-	// 3. Failed task within 15m of JasnaStartedAt: MUST enforce & show license cooldown countdown.
+	// 3. Single failed task within 15m of FinishedAt takes 1/3 slots (leaving 2/3 free, EligibleForRun=true);
+	// 3 failed tasks within 15m fill all 3/3 slots and enforce & show earliest license cooldown countdown.
+	now := time.Now().UTC()
+	stopped3mAgo := now.Add(-3 * time.Minute).Format(time.RFC3339)
+	stopped2mAgo := now.Add(-2 * time.Minute).Format(time.RFC3339)
+	stopped1mAgo := now.Add(-1 * time.Minute).Format(time.RFC3339)
 	mgr.mu.Lock()
 	mgr.overviewCache["n_run"] = overviewCacheEntry{
 		fetchedAt: time.Now(),
@@ -4115,24 +4198,63 @@ func TestSchedulerDoesNotShowLicenseCooldownWhileTaskRunning(t *testing.T) {
 				Stage:          "failed",
 				LastStage:      "processing",
 				TmuxAlive:      false,
-				JasnaStartedAt: started1mAgo,
+				JasnaStartedAt: now.Add(-25 * time.Minute).Format(time.RFC3339),
+				FinishedAt:     stopped3mAgo,
 			}},
+		},
+	}
+	mgr.mu.Unlock()
+
+	candsOneFail := mgr.scheduler.EvaluateNodes(context.Background())
+	if len(candsOneFail) != 1 || !candsOneFail[0].EligibleForRun || candsOneFail[0].FreeSlots != 1 || candsOneFail[0].LicenseCooldownUntil != "" {
+		t.Fatalf("expected 1 failed task on 3-slot key to leave 2/3 key slots (1 GPU FreeSlot, EligibleForRun=true), got %+v", candsOneFail)
+	}
+
+	mgr.mu.Lock()
+	mgr.overviewCache["n_run"].data.Tasks = []TaskStatus{
+		{
+			ID:             "jasna_fail1",
+			Mode:           "run",
+			Stage:          "failed",
+			LastStage:      "processing",
+			JasnaStartedAt: now.Add(-25 * time.Minute).Format(time.RFC3339),
+			FinishedAt:     stopped3mAgo,
+		},
+		{
+			ID:             "jasna_fail2",
+			Mode:           "run",
+			Stage:          "cancelled",
+			LastStage:      "encoding",
+			JasnaStartedAt: now.Add(-20 * time.Minute).Format(time.RFC3339),
+			FinishedAt:     stopped2mAgo,
+		},
+		{
+			ID:             "jasna_fail3",
+			Mode:           "run",
+			Stage:          "failed",
+			LastStage:      "denoising",
+			JasnaStartedAt: now.Add(-18 * time.Minute).Format(time.RFC3339),
+			FinishedAt:     stopped1mAgo,
 		},
 	}
 	mgr.mu.Unlock()
 
 	candsFailed := mgr.scheduler.EvaluateNodes(context.Background())
 	if len(candsFailed) != 1 || candsFailed[0].LicenseCooldownUntil == "" || candsFailed[0].EligibleForRun {
-		t.Fatalf("expected failed task within 15m to enforce cooldown countdown, got %+v", candsFailed)
+		t.Fatalf("expected 3 failed tasks within 15m to exhaust 3/3 slots and enforce cooldown countdown, got %+v", candsFailed)
+	}
+	wantEarliest := now.Add(-3 * time.Minute).Add(jasnaLicenseCooldown).UTC().Format(time.RFC3339)
+	if candsFailed[0].LicenseCooldownUntil != wantEarliest {
+		t.Fatalf("expected earliest LicenseCooldownUntil=%q, got %q", wantEarliest, candsFailed[0].LicenseCooldownUntil)
 	}
 	foundCD := false
 	for _, r := range candsFailed[0].IneligibleReasons {
-		if strings.Contains(r, "激活码冷却中") {
+		if strings.Contains(r, "激活码名额冷却中") {
 			foundCD = true
 		}
 	}
 	if !foundCD {
-		t.Fatalf("expected failed task IneligibleReasons to contain cooldown countdown, got %v", candsFailed[0].IneligibleReasons)
+		t.Fatalf("expected exhausted 3/3 cooldown IneligibleReasons to contain cooldown countdown, got %v", candsFailed[0].IneligibleReasons)
 	}
 }
 
@@ -6565,5 +6687,52 @@ func TestPublishTasksDedupeConcurrentPublish(t *testing.T) {
 	if totalCreated.Load() != 1 || totalSkipped.Load() != workers-1 {
 		t.Fatalf("expected exactly 1 created and %d skipped under concurrent publish, got created=%d skipped=%d",
 			workers-1, totalCreated.Load(), totalSkipped.Load())
+	}
+}
+
+func TestLegacyNodeRuntimeLicenseLimitEnforces15MinNodeProtection(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	now := time.Now().UTC()
+	mgr.mu.Lock()
+	mgr.overviewCache["n_legacy"] = overviewCacheEntry{
+		fetchedAt: now,
+		data: &DeviceOverview{
+			Session:       "n_legacy",
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", MemTotalMB: 22528}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
+		},
+	}
+	mgr.mu.Unlock()
+
+	// Standalone non-pool task hitting "in use on three devices" triggers node-wide 15m protection block.
+	mgr.scheduler.SyncNodeOverview("n_legacy", &DeviceOverview{
+		Session:       "n_legacy",
+		MaxConcurrent: 1,
+		GPUs:          []GPUStatus{{Index: 0, Name: "NVIDIA L4", MemTotalMB: 22528}},
+		Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: minWorkerVersionForStaging, DiskFreeGB: 100},
+		Tasks: []TaskStatus{{
+			ID:             "standalone_1",
+			Mode:           "run",
+			Stage:          "failed",
+			LastStage:      "denoising",
+			Error:          "Error: Your license is in use on three devices. Close Jasna on another device, or wait 15 minutes.",
+			JasnaStartedAt: now.Add(-20 * time.Minute).Format(time.RFC3339),
+			FinishedAt:     now.Add(-30 * time.Second).Format(time.RFC3339),
+		}},
+	})
+
+	cands := mgr.scheduler.EvaluateNodes(context.Background())
+	if len(cands) != 1 || cands[0].EligibleForRun || cands[0].FreeSlots != 0 || cands[0].LicenseCooldownUntil == "" {
+		t.Fatalf("expected legacy node hitting license limit to enforce 15m node block (FreeSlots=0, EligibleForRun=false), got %+v", cands)
 	}
 }

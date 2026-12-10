@@ -83,8 +83,6 @@ func main() {
 		err = cmdDeployCancel(args)
 	case "activate":
 		err = cmdActivate()
-	case "deactivate-key":
-		err = cmdDeactivateKey()
 	case "test-upload":
 		err = cmdTestUpload()
 	case "sync-rclone":

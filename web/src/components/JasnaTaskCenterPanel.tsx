@@ -49,6 +49,7 @@ import {
   formatPctValue,
   formatTaskDuration,
   formatTaskTime,
+  filterNodeDisplayReasons,
   getNodeDropEligibility,
   getNodeReadinessBadge,
   isNodeLocalManagedTask,
@@ -1033,17 +1034,18 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
               const isManuallyDisabled = Boolean(node.dispatch_disabled);
               const isTogglingNode = togglingNodeKey === node.node_key;
               const isPaused = badge.label === '暂停';
+              const displayReasons = filterNodeDisplayReasons(node.ineligible_reasons);
               const badgeTooltip =
                 badge.label === '已停用'
-                  ? node.ineligible_reasons?.[0] || '节点已手动停用（停止接收新任务）'
+                  ? displayReasons[0] || '节点已手动停用（停止接收新任务）'
                   : badge.label === '暂停'
                   ? node.colab_dispatch_block_reason ||
-                    node.ineligible_reasons?.[0] ||
+                    displayReasons[0] ||
                     '剩余时间不足，暂停派发新任务'
                   : badge.label === '未就绪'
-                  ? node.ineligible_reasons?.join('；') || '节点暂未就绪'
+                  ? displayReasons.join('；') || '节点暂未就绪'
                   : badge.label === '满负荷'
-                  ? node.ineligible_reasons?.join('；') || '算力满负荷'
+                  ? displayReasons.join('；') || '算力满负荷'
                   : undefined;
               const showExtraReason =
                 !isDeploying &&
@@ -1053,7 +1055,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                 !node.colab_dispatch_blocked &&
                 ((!node.eligible_for_run && badge.label === '未就绪') ||
                   (badge.label === '满负荷' && !isRunningRepair)) &&
-                Boolean(node.ineligible_reasons && node.ineligible_reasons.length > 0);
+                displayReasons.length > 0;
               const diskSummary = summarizeDisks(
                 node.disks,
                 node.disk_used_gb || 0,
@@ -1169,8 +1171,8 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                   title={
                     node.deploy_error
                       ? node.deploy_error
-                      : node.ineligible_reasons && node.ineligible_reasons.length > 0
-                      ? node.ineligible_reasons.join('；')
+                      : displayReasons.length > 0
+                      ? displayReasons.join('；')
                       : '点击管理该节点环境'
                   }
                   className={`relative w-full flex flex-col justify-start items-stretch gap-1.5 text-left rounded-xl border p-3 cursor-pointer transition-all ${dropCardClass}`}
@@ -1440,7 +1442,7 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                     </div>
                   ) : showExtraReason ? (
                     <div className="text-[10px] text-amber-400/90 truncate">
-                      {node.ineligible_reasons![0]}
+                      {displayReasons[0]}
                     </div>
                   ) : null}
                   {onToggleNodeDispatch && (

@@ -72,7 +72,8 @@ type BatchActivateKeysResponse struct {
 type schedulerKeyRuntimeSnapshot struct {
 	inFlightByKey     map[string]int
 	inFlightByKeyNode map[string]int
-	keyNodeCooldown   map[string]nodeCooldownInfo
+	keyNodeCooldown   map[string][]nodeCooldownLease
+	keyLimitBlocked   map[string]nodeCooldownLease
 }
 
 // SetKeyStore injects a custom JasnaKeyStore (primarily for isolated tests).
@@ -181,7 +182,7 @@ func (m *Manager) CleanupReleasedColabKeyBindings(session string) bool {
 
 	removedCD := false
 	if m.scheduler != nil {
-		removedCD = m.scheduler.clearKeyNodeCooldownForNode(canon)
+		removedCD = m.scheduler.pruneExpiredKeyNodeCooldownForNode(canon, time.Now().UTC())
 	}
 
 	removedBindings := 0
@@ -585,7 +586,7 @@ func (m *Manager) buildKeyPoolSnapshotWithInFlight(now time.Time, inFlightAct ma
 
 	activeProcsByKeyNode := make(map[string]int)
 	activeKeySetByNode := make(map[string]map[string]struct{})
-	taskCooldownByKeyNode := make(map[string]time.Time)
+	taskLeasesByKeyNode := make(map[string][]nodeCooldownLease)
 	activeRemoteGlobal := make(map[string]struct{})
 	activePoolGlobal := make(map[string]struct{})
 
@@ -637,23 +638,17 @@ func (m *Manager) buildKeyPoolSnapshotWithInFlight(now time.Time, inFlightAct ma
 			}
 			if isRemoteTaskOccupyingComputeSlot(rt) {
 				activeProcsByKeyNode[keyBindingMapKey(kid, canonNode)]++
-			} else if (rt.Stage == "failed" || rt.Stage == "cancelled") && strings.TrimSpace(rt.JasnaStartedAt) != "" {
-				if js, ok := parseTaskTimestamp(rt.JasnaStartedAt); ok {
-					until := js.Add(jasnaLicenseCooldown)
-					if until.After(now) {
-						bk := keyBindingMapKey(kid, canonNode)
-						if existing, okEx := taskCooldownByKeyNode[bk]; !okEx || until.After(existing) {
-							taskCooldownByKeyNode[bk] = until
-						}
-					}
-				}
+			} else if lease, ok := remoteTaskCooldownLease(rt, now); ok {
+				bk := keyBindingMapKey(kid, canonNode)
+				taskLeasesByKeyNode[bk] = append(taskLeasesByKeyNode[bk], lease)
 			}
 		}
 	}
 
 	if m.scheduler != nil && m.scheduler.poolStore != nil {
 		for _, mt := range m.scheduler.poolStore.ActiveTasks() {
-			if mt.State == StateDispatching || strings.EqualFold(strings.TrimSpace(mt.Spec.Mode), "trial") || isManagedTaskUploadOnly(mt) {
+			if mt.State == StateDispatching || strings.EqualFold(strings.TrimSpace(mt.Spec.Mode), "trial") || isManagedTaskUploadOnly(mt) ||
+				(strings.EqualFold(strings.TrimSpace(mt.Stage), "retrying") && strings.TrimSpace(mt.RemoteTaskID) == "" && !mt.TmuxAlive) {
 				continue
 			}
 			_, seenRem := activeRemoteGlobal[mt.RemoteTaskID]
@@ -715,13 +710,13 @@ func (m *Manager) buildKeyPoolSnapshotWithInFlight(now time.Time, inFlightAct ma
 		for canonNode := range inFlightAct[rec.ID] {
 			nodeSet[canonNode] = struct{}{}
 		}
-		for bk, cd := range schedSnap.keyNodeCooldown {
-			if cd.Until.After(now) && strings.HasPrefix(bk, rec.ID+"|") {
+		for bk, leases := range schedSnap.keyNodeCooldown {
+			if len(mergeCooldownLeases(now, leases)) > 0 && strings.HasPrefix(bk, rec.ID+"|") {
 				nodeSet[strings.TrimPrefix(bk, rec.ID+"|")] = struct{}{}
 			}
 		}
-		for bk, until := range taskCooldownByKeyNode {
-			if until.After(now) && strings.HasPrefix(bk, rec.ID+"|") {
+		for bk, leases := range taskLeasesByKeyNode {
+			if len(mergeCooldownLeases(now, leases)) > 0 && strings.HasPrefix(bk, rec.ID+"|") {
 				nodeSet[strings.TrimPrefix(bk, rec.ID+"|")] = struct{}{}
 			}
 		}
@@ -730,10 +725,7 @@ func (m *Manager) buildKeyPoolSnapshotWithInFlight(now time.Time, inFlightAct ma
 				continue
 			}
 			isOnline := onlineMap[b.NodeKey]
-			hasCooldown := false
-			if until, okTS := parseTaskTimestamp(b.CooldownUntil); okTS && until.After(now) {
-				hasCooldown = true
-			}
+			hasCooldown := len(activeBindingCooldownLeases(b, now)) > 0
 			if isOnline || hasCooldown {
 				nodeSet[b.NodeKey] = struct{}{}
 			}
@@ -748,8 +740,9 @@ func (m *Manager) buildKeyPoolSnapshotWithInFlight(now time.Time, inFlightAct ma
 		nodesList := make([]JasnaKeyNodeUsage, 0, len(sortedNodes))
 		totalProcs := 0
 		totalInFlight := schedSnap.inFlightByKey[rec.ID]
+		totalCooldownSlots := 0
 		activeDevices := 0
-		anyCooling := false
+		var earliestKeyCooldown time.Time
 
 		for _, canonNode := range sortedNodes {
 			bk := keyBindingMapKey(rec.ID, canonNode)
@@ -766,27 +759,33 @@ func (m *Manager) buildKeyPoolSnapshotWithInFlight(now time.Time, inFlightAct ma
 			inFlight := schedSnap.inFlightByKeyNode[bk]
 			totalProcs += procs
 
-			var cdUntil time.Time
-			if cd, ok := schedSnap.keyNodeCooldown[bk]; ok && cd.Until.After(now) {
-				cdUntil = cd.Until
-			}
-			if tCD, ok := taskCooldownByKeyNode[bk]; ok && tCD.After(now) && tCD.After(cdUntil) {
-				cdUntil = tCD
-			}
+			var persistedLeases []nodeCooldownLease
 			if b, ok := bindingByKeyNode[bk]; ok {
-				if bCD, okTS := parseTaskTimestamp(b.CooldownUntil); okTS && bCD.After(now) && bCD.After(cdUntil) {
-					cdUntil = bCD
+				for _, bl := range activeBindingCooldownLeases(b, now) {
+					if u, okTS := parseTaskTimestamp(bl.Until); okTS && u.After(now) {
+						persistedLeases = append(persistedLeases, nodeCooldownLease{
+							TaskID: bl.TaskID,
+							Until:  u,
+							Reason: bl.Reason,
+						})
+					}
+				}
+			}
+			mergedLeases := mergeCooldownLeases(now, schedSnap.keyNodeCooldown[bk], taskLeasesByKeyNode[bk], persistedLeases)
+			cdSlots := len(mergedLeases)
+			totalCooldownSlots += cdSlots
+			var cdUntil time.Time
+			if cdSlots > 0 {
+				cdUntil = mergedLeases[cdSlots-1].Until
+				if earliestKeyCooldown.IsZero() || mergedLeases[0].Until.Before(earliestKeyCooldown) {
+					earliestKeyCooldown = mergedLeases[0].Until
 				}
 			}
 
 			_, isBoundOnNode := activeKeySetByNode[canonNode][rec.ID]
 			_, isActivatingHere := inFlightAct[rec.ID][canonNode]
-			inCooldown := !cdUntil.IsZero() && cdUntil.After(now) && procs == 0
-			if inCooldown {
-				anyCooling = true
-			}
 
-			countsTowardDevice := isBoundOnNode || isActivatingHere || procs > 0 || inFlight > 0 || !cdUntil.IsZero()
+			countsTowardDevice := isBoundOnNode || isActivatingHere || procs > 0 || inFlight > 0 || cdSlots > 0
 			if !countsTowardDevice {
 				if b, ok := bindingByKeyNode[bk]; ok && b.ActivatedAt != "" && isOnline {
 					countsTowardDevice = true
@@ -802,6 +801,7 @@ func (m *Manager) buildKeyPoolSnapshotWithInFlight(now time.Time, inFlightAct ma
 				Online:          isOnline,
 				ActiveProcesses: procs,
 				InFlightSlots:   inFlight,
+				CooldownSlots:   cdSlots,
 				ActivatedAt:     bindingByKeyNode[bk].ActivatedAt,
 			}
 			if !cdUntil.IsZero() && cdUntil.After(now) {
@@ -811,21 +811,37 @@ func (m *Manager) buildKeyPoolSnapshotWithInFlight(now time.Time, inFlightAct ma
 		}
 
 		limit := rec.EffectiveMaxSlots()
-		effectiveProcs := totalProcs + totalInFlight
+		effectiveProcs := totalProcs + totalInFlight + totalCooldownSlots
 		freeProcs := max(0, limit-effectiveProcs)
 		freeDevices := limit
+
+		var limitUntil time.Time
+		limitReason := strings.TrimSpace(rec.LimitBlockedReason)
+		if u, okTS := parseTaskTimestamp(rec.LimitBlockedUntil); okTS && u.After(now) {
+			limitUntil = u
+		}
+		if memLB, okMem := schedSnap.keyLimitBlocked[rec.ID]; okMem && memLB.Until.After(now) && memLB.Until.After(limitUntil) {
+			limitUntil = memLB.Until
+			if strings.TrimSpace(memLB.Reason) != "" {
+				limitReason = strings.TrimSpace(memLB.Reason)
+			}
+		}
+		hasLimitBlock := !limitUntil.IsZero() && limitUntil.After(now)
+		if hasLimitBlock {
+			freeProcs = 0
+		}
 
 		statusStr := "available"
 		if !rec.Enabled {
 			statusStr = "disabled"
 			freeProcs = 0
 			freeDevices = 0
-		} else if limit == 0 || effectiveProcs >= limit {
+		} else if limit == 0 || effectiveProcs >= limit || (hasLimitBlock && totalProcs+totalInFlight > 0) {
 			statusStr = "full"
-		} else if effectiveProcs > 0 {
-			statusStr = "busy"
-		} else if anyCooling {
+		} else if hasLimitBlock || totalCooldownSlots > 0 && totalProcs+totalInFlight == 0 {
 			statusStr = "cooldown"
+		} else if totalProcs+totalInFlight > 0 {
+			statusStr = "busy"
 		}
 
 		if rec.Enabled {
@@ -838,25 +854,41 @@ func (m *Manager) buildKeyPoolSnapshotWithInFlight(now time.Time, inFlightAct ma
 			summary.FreeDeviceSlots += freeDevices
 		}
 
+		keyCooldownUntilISO := ""
+		if !earliestKeyCooldown.IsZero() && earliestKeyCooldown.After(now) {
+			keyCooldownUntilISO = earliestKeyCooldown.UTC().Format(time.RFC3339)
+		}
+		limitBlockedUntilISO := ""
+		if hasLimitBlock {
+			limitBlockedUntilISO = limitUntil.UTC().Format(time.RFC3339)
+			if keyCooldownUntilISO == "" {
+				keyCooldownUntilISO = limitBlockedUntilISO
+			}
+		}
+
 		statuses = append(statuses, JasnaKeyStatus{
-			ID:                rec.ID,
-			Name:              rec.Name,
-			MaskedCode:        MaskLicenseCode(rec.LicenseCode),
-			CodeFingerprint:   rec.CodeFingerprint,
-			Enabled:           rec.Enabled,
-			Notes:             rec.Notes,
-			MaxSlots:          limit,
-			ExternalUsedSlots: MaxSlotsPerJasnaKey - limit,
-			ActiveProcesses:   effectiveProcs,
-			InFlightSlots:     totalInFlight,
-			ActiveDevices:     activeDevices,
-			FreeProcessSlots:  freeProcs,
-			FreeDeviceSlots:   freeDevices,
-			Status:            statusStr,
-			Nodes:             nodesList,
-			CreatedAt:         rec.CreatedAt,
-			UpdatedAt:         rec.UpdatedAt,
-			LastUsedAt:        rec.LastUsedAt,
+			ID:                 rec.ID,
+			Name:               rec.Name,
+			MaskedCode:         MaskLicenseCode(rec.LicenseCode),
+			CodeFingerprint:    rec.CodeFingerprint,
+			Enabled:            rec.Enabled,
+			Notes:              rec.Notes,
+			MaxSlots:           limit,
+			ExternalUsedSlots:  MaxSlotsPerJasnaKey - limit,
+			ActiveProcesses:    effectiveProcs,
+			InFlightSlots:      totalInFlight,
+			CooldownSlots:      totalCooldownSlots,
+			CooldownUntil:      keyCooldownUntilISO,
+			LimitBlockedUntil:  limitBlockedUntilISO,
+			LimitBlockedReason: limitReason,
+			ActiveDevices:      activeDevices,
+			FreeProcessSlots:   freeProcs,
+			FreeDeviceSlots:    freeDevices,
+			Status:             statusStr,
+			Nodes:              nodesList,
+			CreatedAt:          rec.CreatedAt,
+			UpdatedAt:          rec.UpdatedAt,
+			LastUsedAt:         rec.LastUsedAt,
 		})
 	}
 
@@ -882,79 +914,6 @@ func formatActivateWorkerError(err error, out string) string {
 		return "在线激活失败，请检查激活码是否有效或网络连接是否正常"
 	}
 	return cleanErr
-}
-
-// DeactivateNodeKey removes standard Jasna online activation from a compute node and clears its server-side binding.
-func (m *Manager) DeactivateNodeKey(ctx context.Context, session, keyID string) error {
-	kid := strings.TrimSpace(keyID)
-	if kid == "" {
-		return errors.New("key_id 不能为空")
-	}
-	if kid != "legacy" && !IsValidJasnaKeyID(kid) {
-		return fmt.Errorf("无效的 Key ID: %q", kid)
-	}
-
-	online := m.requireOnlineSession(session) == nil
-	ks := m.GetKeyStore()
-	if online {
-		m.mu.Lock()
-		ce, hasOv := m.overviewCache[session]
-		m.mu.Unlock()
-		if hasOv && ce.data != nil {
-			var boundSingle string
-			if ks != nil {
-				if bound := ks.KeyIDsForNode(session); len(bound) == 1 {
-					boundSingle = bound[0]
-				}
-			}
-			for _, rt := range ce.data.Tasks {
-				if !isRemoteTaskOccupyingComputeSlot(rt) || strings.EqualFold(strings.TrimSpace(rt.Mode), "trial") {
-					continue
-				}
-				rtKey := strings.TrimSpace(rt.KeyID)
-				if rtKey == "" {
-					if boundSingle != "" {
-						rtKey = boundSingle
-					} else {
-						rtKey = "legacy"
-					}
-				}
-				if rtKey == kid || kid == "legacy" {
-					return errors.New("该 Key 当前仍有运行中的 Jasna 任务，请先等待任务完成或取消后再解绑")
-				}
-			}
-		}
-
-		cfg := m.sessionJasnaConfig(session)
-		if _, err := m.execWorker(ctx, session, []string{"deactivate-key"}, map[string]string{
-			"jasna_root": cfg.JasnaRoot,
-			"key_id":     "legacy",
-		}, 30); err != nil {
-			return err
-		}
-	}
-
-	if ks != nil {
-		if kid != "legacy" {
-			ks.RemoveBinding(kid, session, time.Now())
-		}
-		if !online {
-			ks.RemoveBindingsForNode(session)
-		}
-	}
-	m.mu.Lock()
-	delete(m.envCompatCache, session)
-	m.mu.Unlock()
-	m.markOverviewEnvAndRefresh(session, func(env *EnvStatus) {
-		env.LegacyActivated = false
-		env.ActivatedKeyIDs = nil
-		env.Activated = false
-	})
-	m.EmitKeysSnapshot()
-	if m.scheduler != nil {
-		m.scheduler.Nudge()
-	}
-	return nil
 }
 
 // AllocateKeysForNodes computes a balanced node-to-key allocation respecting the 3-device limit per key.

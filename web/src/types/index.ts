@@ -1683,6 +1683,7 @@ export interface JasnaKeyNodeUsage {
   online: boolean;
   active_processes: number;
   in_flight_slots: number;
+  cooldown_slots?: number;
   cooldown_until?: string;
   activated_at?: string;
 }
@@ -1700,6 +1701,10 @@ export interface JasnaKeyStatus {
   external_used_slots?: number;
   active_processes: number;
   in_flight_slots: number;
+  cooldown_slots?: number;
+  cooldown_until?: string;
+  limit_blocked_until?: string;
+  limit_blocked_reason?: string;
   active_devices: number;
   free_process_slots: number;
   free_device_slots: number;

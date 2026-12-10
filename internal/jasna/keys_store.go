@@ -25,16 +25,19 @@ var reJasnaKeyID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 // JasnaKeyRecord represents a persisted Jasna license key in jasna_keys.json (mode 0600).
 type JasnaKeyRecord struct {
-	ID                string `json:"id"`
-	Name              string `json:"name"`
-	LicenseCode       string `json:"license_code"`
-	CodeFingerprint   string `json:"code_fingerprint"`
-	Enabled           bool   `json:"enabled"`
-	ExternalUsedSlots int    `json:"external_used_slots,omitempty"` // 0..3 slots already consumed outside Jasna Studio
-	Notes             string `json:"notes,omitempty"`
-	CreatedAt         string `json:"created_at"`
-	UpdatedAt         string `json:"updated_at"`
-	LastUsedAt        string `json:"last_used_at,omitempty"`
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	LicenseCode        string `json:"license_code"`
+	CodeFingerprint    string `json:"code_fingerprint"`
+	Enabled            bool   `json:"enabled"`
+	ExternalUsedSlots  int    `json:"external_used_slots,omitempty"` // 0..3 slots already consumed outside Jasna Studio
+	Notes              string `json:"notes,omitempty"`
+	LimitBlockedUntil  string `json:"limit_blocked_until,omitempty"`
+	LimitBlockedReason string `json:"limit_blocked_reason,omitempty"`
+	LimitBlockedNode   string `json:"limit_blocked_node,omitempty"`
+	CreatedAt          string `json:"created_at"`
+	UpdatedAt          string `json:"updated_at"`
+	LastUsedAt         string `json:"last_used_at,omitempty"`
 }
 
 // EffectiveMaxSlots returns the remaining slots (0..MaxSlotsPerJasnaKey) allocated to Jasna Studio.
@@ -59,14 +62,24 @@ func resolveExternalUsedFromMaxSlots(maxSlots *int) (int, error) {
 	return MaxSlotsPerJasnaKey - v, nil
 }
 
+// KeyCooldownLease represents one lingering 15-minute online license slot
+// after a non-trial Jasna process exits abnormally (crash, cancel, remote lost, VM reclaim).
+type KeyCooldownLease struct {
+	TaskID    string `json:"task_id,omitempty"`
+	StoppedAt string `json:"stopped_at,omitempty"`
+	Until     string `json:"until"`
+	Reason    string `json:"reason,omitempty"`
+}
+
 // KeyNodeBinding persists active node bindings and 15-minute cooldown leases for a key.
 type KeyNodeBinding struct {
-	KeyID              string `json:"key_id"`
-	NodeKey            string `json:"node_key"`
-	NodeName           string `json:"node_name,omitempty"`
-	ActivatedAt        string `json:"activated_at,omitempty"`
-	LastJasnaStartedAt string `json:"last_jasna_started_at,omitempty"`
-	CooldownUntil      string `json:"cooldown_until,omitempty"`
+	KeyID              string             `json:"key_id"`
+	NodeKey            string             `json:"node_key"`
+	NodeName           string             `json:"node_name,omitempty"`
+	ActivatedAt        string             `json:"activated_at,omitempty"`
+	LastJasnaStartedAt string             `json:"last_jasna_started_at,omitempty"`
+	CooldownUntil      string             `json:"cooldown_until,omitempty"`
+	CooldownLeases     []KeyCooldownLease `json:"cooldown_leases,omitempty"`
 }
 
 type persistedJasnaKeysFile struct {
@@ -82,30 +95,35 @@ type JasnaKeyNodeUsage struct {
 	Online          bool   `json:"online"`
 	ActiveProcesses int    `json:"active_processes"`
 	InFlightSlots   int    `json:"in_flight_slots"`
+	CooldownSlots   int    `json:"cooldown_slots,omitempty"`
 	CooldownUntil   string `json:"cooldown_until,omitempty"`
 	ActivatedAt     string `json:"activated_at,omitempty"`
 }
 
 // JasnaKeyStatus is the API-safe view of a managed Jasna key (never contains plaintext license_code).
 type JasnaKeyStatus struct {
-	ID               string              `json:"id"`
-	Name             string              `json:"name"`
-	MaskedCode       string              `json:"masked_code"`
-	CodeFingerprint  string              `json:"code_fingerprint"`
-	Enabled          bool                `json:"enabled"`
-	Notes             string              `json:"notes,omitempty"`
-	MaxSlots          int                 `json:"max_slots"`
-	ExternalUsedSlots int                 `json:"external_used_slots"`
-	ActiveProcesses   int                 `json:"active_processes"`
-	InFlightSlots    int                 `json:"in_flight_slots"`
-	ActiveDevices    int                 `json:"active_devices"`
-	FreeProcessSlots int                 `json:"free_process_slots"`
-	FreeDeviceSlots  int                 `json:"free_device_slots"`
-	Status           string              `json:"status"` // available | busy | full | cooldown | disabled
-	Nodes            []JasnaKeyNodeUsage `json:"nodes"`
-	CreatedAt        string              `json:"created_at"`
-	UpdatedAt        string              `json:"updated_at"`
-	LastUsedAt       string              `json:"last_used_at,omitempty"`
+	ID                 string              `json:"id"`
+	Name               string              `json:"name"`
+	MaskedCode         string              `json:"masked_code"`
+	CodeFingerprint    string              `json:"code_fingerprint"`
+	Enabled            bool                `json:"enabled"`
+	Notes              string              `json:"notes,omitempty"`
+	MaxSlots           int                 `json:"max_slots"`
+	ExternalUsedSlots  int                 `json:"external_used_slots"`
+	ActiveProcesses    int                 `json:"active_processes"`
+	InFlightSlots      int                 `json:"in_flight_slots"`
+	CooldownSlots      int                 `json:"cooldown_slots,omitempty"`
+	CooldownUntil      string              `json:"cooldown_until,omitempty"`
+	LimitBlockedUntil  string              `json:"limit_blocked_until,omitempty"`
+	LimitBlockedReason string              `json:"limit_blocked_reason,omitempty"`
+	ActiveDevices      int                 `json:"active_devices"`
+	FreeProcessSlots   int                 `json:"free_process_slots"`
+	FreeDeviceSlots    int                 `json:"free_device_slots"`
+	Status             string              `json:"status"` // available | busy | full | cooldown | disabled
+	Nodes              []JasnaKeyNodeUsage `json:"nodes"`
+	CreatedAt          string              `json:"created_at"`
+	UpdatedAt          string              `json:"updated_at"`
+	LastUsedAt         string              `json:"last_used_at,omitempty"`
 }
 
 // JasnaKeyPoolSummary aggregates capacity and occupancy across all enabled keys.
@@ -717,7 +735,15 @@ func (s *JasnaKeyStore) SetNodeBinding(keyID, nodeKey, nodeName string, now time
 			continue
 		}
 		if b.NodeKey == canonNode || canonicalSessionKey(b.NodeKey) == canonNode {
-			delete(s.bindings, bk)
+			activeLeases := activeBindingCooldownLeases(b, now)
+			if len(activeLeases) == 0 {
+				delete(s.bindings, bk)
+			} else {
+				b.ActivatedAt = ""
+				b.CooldownLeases = activeLeases
+				b.CooldownUntil = activeLeases[len(activeLeases)-1].Until
+				s.bindings[bk] = b
+			}
 		}
 	}
 	rec.LastUsedAt = nowISO
@@ -734,7 +760,8 @@ func (s *JasnaKeyStore) SetNodeBinding(keyID, nodeKey, nodeName string, now time
 	_ = s.persistLocked()
 }
 
-// RemoveBindingsForNode removes every key binding and cooldown entry associated with nodeKey.
+// RemoveBindingsForNode clears active key bindings for nodeKey while preserving unexpired
+// 15-minute online license cooldown leases until they naturally expire.
 func (s *JasnaKeyStore) RemoveBindingsForNode(nodeKey string) int {
 	canonNode := canonicalSessionKey(nodeKey)
 	if canonNode == "" {
@@ -743,16 +770,35 @@ func (s *JasnaKeyStore) RemoveBindingsForNode(nodeKey string) int {
 	if canonNode == "" {
 		return 0
 	}
+	now := time.Now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	removed := 0
+	changed := false
 	for bk, b := range s.bindings {
 		if b.NodeKey == canonNode || canonicalSessionKey(b.NodeKey) == canonNode || strings.TrimSpace(b.NodeKey) == strings.TrimSpace(nodeKey) {
-			delete(s.bindings, bk)
-			removed++
+			activeLeases := activeBindingCooldownLeases(b, now)
+			if len(activeLeases) == 0 {
+				delete(s.bindings, bk)
+				removed++
+				changed = true
+				continue
+			}
+			hadActiveBinding := b.ActivatedAt != ""
+			leasesTrimmed := len(activeLeases) != len(b.CooldownLeases)
+			if hadActiveBinding || leasesTrimmed {
+				b.ActivatedAt = ""
+				b.CooldownLeases = activeLeases
+				b.CooldownUntil = activeLeases[len(activeLeases)-1].Until
+				s.bindings[bk] = b
+				changed = true
+				if hadActiveBinding {
+					removed++
+				}
+			}
 		}
 	}
-	if removed > 0 {
+	if changed {
 		_ = s.persistLocked()
 	}
 	return removed
@@ -791,64 +837,177 @@ func (s *JasnaKeyStore) KeyIDsForNode(nodeKey string) []string {
 	return ids
 }
 
-// RemoveBinding removes an active node binding for keyID (preserving cooldown until expired if still active).
-func (s *JasnaKeyStore) RemoveBinding(keyID, nodeKey string, now time.Time) {
-	keyID = strings.TrimSpace(keyID)
-	canonNode := canonicalSessionKey(nodeKey)
-	if keyID == "" || canonNode == "" {
-		return
-	}
+// activeBindingCooldownLeases returns deduplicated, unexpired cooldown leases for a binding sorted ascending by Until.
+func activeBindingCooldownLeases(b KeyNodeBinding, now time.Time) []KeyCooldownLease {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	bk := keyBindingMapKey(keyID, canonNode)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	b, ok := s.bindings[bk]
-	if !ok {
-		return
+	var candidates []KeyCooldownLease
+	for _, l := range b.CooldownLeases {
+		candidates = append(candidates, l)
 	}
-	if until, okTS := parseTaskTimestamp(b.CooldownUntil); okTS && until.After(now) {
-		b.ActivatedAt = ""
-		s.bindings[bk] = b
-	} else {
-		delete(s.bindings, bk)
+	if len(candidates) == 0 && strings.TrimSpace(b.CooldownUntil) != "" {
+		if until, okTS := parseTaskTimestamp(b.CooldownUntil); okTS && until.After(now) {
+			candidates = append(candidates, KeyCooldownLease{
+				TaskID:    "legacy_cooldown",
+				StoppedAt: b.LastJasnaStartedAt,
+				Until:     until.UTC().Format(time.RFC3339),
+			})
+		}
 	}
-	_ = s.persistLocked()
+	return mergeKeyCooldownLeases(candidates, now)
+}
+
+func mergeKeyCooldownLeases(leases []KeyCooldownLease, now time.Time) []KeyCooldownLease {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	type item struct {
+		lease KeyCooldownLease
+		until time.Time
+	}
+	byKey := make(map[string]item)
+	for _, l := range leases {
+		until, okTS := parseTaskTimestamp(l.Until)
+		if !okTS || !until.After(now) {
+			continue
+		}
+		norm := KeyCooldownLease{
+			TaskID:    strings.TrimSpace(l.TaskID),
+			StoppedAt: strings.TrimSpace(l.StoppedAt),
+			Until:     until.UTC().Format(time.RFC3339),
+			Reason:    strings.TrimSpace(l.Reason),
+		}
+		dedupKey := "anon:" + until.UTC().Truncate(time.Second).Format(time.RFC3339)
+		if norm.TaskID != "" {
+			dedupKey = "task:" + norm.TaskID
+		}
+		if cur, exists := byKey[dedupKey]; !exists || until.After(cur.until) {
+			byKey[dedupKey] = item{lease: norm, until: until}
+		}
+	}
+	if len(byKey) == 0 {
+		return nil
+	}
+	items := make([]item, 0, len(byKey))
+	for _, v := range byKey {
+		items = append(items, v)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].until.Equal(items[j].until) {
+			return items[i].until.Before(items[j].until)
+		}
+		return items[i].lease.TaskID < items[j].lease.TaskID
+	})
+	if len(items) > MaxSlotsPerJasnaKey*2 {
+		items = items[len(items)-MaxSlotsPerJasnaKey*2:]
+	}
+	out := make([]KeyCooldownLease, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.lease)
+	}
+	return out
 }
 
 // RecordCooldown records or extends a 15-minute cooldown lease for (keyID, nodeKey).
-func (s *JasnaKeyStore) RecordCooldown(keyID, nodeKey, nodeName string, jasnaStart time.Time, cooldown time.Duration) {
+func (s *JasnaKeyStore) RecordCooldown(keyID, nodeKey, nodeName string, stopTime time.Time, cooldown time.Duration) {
+	s.RecordCooldownLease(keyID, nodeKey, nodeName, "", stopTime, cooldown, "")
+}
+
+// RecordCooldownLease records one lingering 15-minute license lease from an abnormally stopped task.
+func (s *JasnaKeyStore) RecordCooldownLease(keyID, nodeKey, nodeName, taskID string, stopTime time.Time, cooldown time.Duration, reason string) {
 	keyID = strings.TrimSpace(keyID)
 	canonNode := canonicalSessionKey(nodeKey)
 	if keyID == "" || canonNode == "" {
 		return
 	}
-	if jasnaStart.IsZero() {
-		jasnaStart = time.Now().UTC()
+	now := time.Now().UTC()
+	if stopTime.IsZero() {
+		stopTime = now
 	}
-	until := jasnaStart.Add(cooldown)
+	until := stopTime.Add(cooldown)
+	taskID = strings.TrimSpace(taskID)
+
 	bk := keyBindingMapKey(keyID, canonNode)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.keys[keyID]; !ok {
 		return
 	}
-	b := s.bindings[bk]
+	b, existed := s.bindings[bk]
+	leases := activeBindingCooldownLeases(b, now)
+	if !until.After(now) {
+		if existed && len(leases) != len(b.CooldownLeases) {
+			if len(leases) == 0 && b.ActivatedAt == "" {
+				delete(s.bindings, bk)
+			} else {
+				b.CooldownLeases = leases
+				if len(leases) > 0 {
+					b.CooldownUntil = leases[len(leases)-1].Until
+				} else {
+					b.CooldownUntil = ""
+				}
+				s.bindings[bk] = b
+			}
+			_ = s.persistLocked()
+		}
+		return
+	}
+
 	b.KeyID = keyID
 	b.NodeKey = canonNode
 	if strings.TrimSpace(nodeName) != "" {
 		b.NodeName = strings.TrimSpace(nodeName)
 	}
-	b.LastJasnaStartedAt = jasnaStart.UTC().Format(time.RFC3339)
-	if existingUntil, okTS := parseTaskTimestamp(b.CooldownUntil); !okTS || until.After(existingUntil) {
-		b.CooldownUntil = until.UTC().Format(time.RFC3339)
+	stopISO := stopTime.UTC().Format(time.RFC3339)
+	untilISO := until.UTC().Format(time.RFC3339)
+	b.LastJasnaStartedAt = stopISO
+
+	updatedExisting := false
+	if taskID == "" {
+		for i := range leases {
+			if leases[i].TaskID != "" {
+				continue
+			}
+			if prevStop, okStop := parseTaskTimestamp(leases[i].StoppedAt); okStop {
+				diff := stopTime.Sub(prevStop)
+				if diff < 0 {
+					diff = -diff
+				}
+				if diff <= 2*time.Second {
+					if prevUntil, okU := parseTaskTimestamp(leases[i].Until); !okU || until.After(prevUntil) {
+						leases[i].StoppedAt = stopISO
+						leases[i].Until = untilISO
+						if strings.TrimSpace(reason) != "" {
+							leases[i].Reason = strings.TrimSpace(reason)
+						}
+					}
+					updatedExisting = true
+					break
+				}
+			}
+		}
+	}
+	if !updatedExisting {
+		leases = append(leases, KeyCooldownLease{
+			TaskID:    taskID,
+			StoppedAt: stopISO,
+			Until:     untilISO,
+			Reason:    strings.TrimSpace(reason),
+		})
+	}
+	leases = mergeKeyCooldownLeases(leases, now)
+	b.CooldownLeases = leases
+	if len(leases) > 0 {
+		b.CooldownUntil = leases[len(leases)-1].Until
+	} else {
+		b.CooldownUntil = ""
 	}
 	s.bindings[bk] = b
 	_ = s.persistLocked()
 }
 
-// ClearCooldown clears any persisted cooldown lease for (keyID, nodeKey).
+// ClearCooldown clears all persisted cooldown leases for (keyID, nodeKey).
 func (s *JasnaKeyStore) ClearCooldown(keyID, nodeKey string) {
 	keyID = strings.TrimSpace(keyID)
 	canonNode := canonicalSessionKey(nodeKey)
@@ -863,11 +1022,80 @@ func (s *JasnaKeyStore) ClearCooldown(keyID, nodeKey string) {
 		return
 	}
 	b.CooldownUntil = ""
+	b.CooldownLeases = nil
 	b.LastJasnaStartedAt = ""
 	if b.ActivatedAt == "" {
 		delete(s.bindings, bk)
 	} else {
 		s.bindings[bk] = b
 	}
+	_ = s.persistLocked()
+}
+
+// RecordKeyLimitBlock persists a key-wide 15-minute dispatch protection block after hitting Jasna's
+// 3-device / 15-minute runtime limit error (e.g. from unregistered external usage).
+func (s *JasnaKeyStore) RecordKeyLimitBlock(keyID, nodeName, reason string, detectedAt time.Time, duration time.Duration) (time.Time, bool) {
+	keyID = strings.TrimSpace(keyID)
+	if keyID == "" || duration <= 0 {
+		return time.Time{}, false
+	}
+	now := time.Now().UTC()
+	if detectedAt.IsZero() {
+		detectedAt = now
+	}
+	until := detectedAt.Add(duration)
+	if !until.After(now) {
+		return time.Time{}, false
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.keys[keyID]
+	if !ok {
+		return time.Time{}, false
+	}
+	if existingUntil, okTS := parseTaskTimestamp(rec.LimitBlockedUntil); okTS && existingUntil.After(now) && !until.After(existingUntil) {
+		changedMeta := false
+		if strings.TrimSpace(rec.LimitBlockedReason) == "" && strings.TrimSpace(reason) != "" {
+			rec.LimitBlockedReason = strings.TrimSpace(reason)
+			changedMeta = true
+		}
+		if strings.TrimSpace(rec.LimitBlockedNode) == "" && strings.TrimSpace(nodeName) != "" {
+			rec.LimitBlockedNode = strings.TrimSpace(nodeName)
+			changedMeta = true
+		}
+		if changedMeta {
+			s.keys[keyID] = rec
+			_ = s.persistLocked()
+		}
+		return existingUntil, false
+	}
+	rec.LimitBlockedUntil = until.UTC().Format(time.RFC3339)
+	rec.LimitBlockedReason = strings.TrimSpace(reason)
+	rec.LimitBlockedNode = strings.TrimSpace(nodeName)
+	s.keys[keyID] = rec
+	_ = s.persistLocked()
+	return until, true
+}
+
+// ClearKeyLimitBlock clears any key-wide 15-minute runtime limit protection block for keyID.
+func (s *JasnaKeyStore) ClearKeyLimitBlock(keyID string) {
+	keyID = strings.TrimSpace(keyID)
+	if keyID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.keys[keyID]
+	if !ok {
+		return
+	}
+	if rec.LimitBlockedUntil == "" && rec.LimitBlockedReason == "" && rec.LimitBlockedNode == "" {
+		return
+	}
+	rec.LimitBlockedUntil = ""
+	rec.LimitBlockedReason = ""
+	rec.LimitBlockedNode = ""
+	s.keys[keyID] = rec
 	_ = s.persistLocked()
 }

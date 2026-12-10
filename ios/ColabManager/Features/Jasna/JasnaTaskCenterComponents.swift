@@ -243,6 +243,22 @@ enum TaskCenterHelpers {
         return String(format: "%dh %02dm", hours, remMins)
     }
 
+    static func filteredNodeDisplayReasons(_ reasons: [String]) -> [String] {
+        reasons.compactMap { raw in
+            let r = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !r.isEmpty else { return nil }
+            if r.contains("冷却") ||
+                r.contains("15 分钟") ||
+                r.contains("15分钟") ||
+                r.contains("3 设备") ||
+                r.contains("3设备") ||
+                r.contains("激活码") {
+                return nil
+            }
+            return r
+        }
+    }
+
     static func readinessBadge(_ node: NodeScheduleCandidate) -> (label: String, color: Color) {
         if !node.online { return ("离线", .secondary) }
         if node.deployStage == "queued" { return ("下发部署中", .blue) }
@@ -500,14 +516,18 @@ struct TaskCenterNodeCard: View {
         node.dispatchDisabled
     }
 
+    private var displayReasons: [String] {
+        TaskCenterHelpers.filteredNodeDisplayReasons(node.ineligibleReasons)
+    }
+
     private var pauseReasonText: String? {
         if isDisabled {
-            let reason = (node.ineligibleReasons.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let reason = (displayReasons.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return reason.isEmpty ? "节点已手动停用（停止接收新任务）" : reason
         }
         let reason = (node.colabDispatchBlockReason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !reason.isEmpty { return reason }
-        let fallback = (node.ineligibleReasons.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = (displayReasons.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return fallback.isEmpty ? nil : fallback
     }
 
@@ -805,11 +825,11 @@ struct TaskCenterNodeCard: View {
                 }
             } else if node.eligibleForRun || isPaused {
                 let ver = node.jasnaVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let showOverloadReason = node.eligibleForRun && isFullLoad && !isRunningTask && !node.ineligibleReasons.isEmpty
+                let showOverloadReason = node.eligibleForRun && isFullLoad && !isRunningTask && !displayReasons.isEmpty
                 if showOverloadReason || !ver.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         if showOverloadReason {
-                            Text(node.ineligibleReasons[0])
+                            Text(displayReasons[0])
                                 .font(.caption2)
                                 .foregroundColor(AppTheme.readableTint(.orange, for: colorScheme))
                                 .lineLimit(2)
@@ -825,11 +845,11 @@ struct TaskCenterNodeCard: View {
                         }
                     }
                 }
-            } else if !isDisabled, badge.label == "未就绪", !node.ineligibleReasons.isEmpty {
+            } else if !isDisabled, badge.label == "未就绪", !displayReasons.isEmpty {
                 InfoTooltipBadge(
                     label: "未就绪原因",
                     title: "节点暂不可调度",
-                    message: node.ineligibleReasons.joined(separator: "\n"),
+                    message: displayReasons.joined(separator: "\n"),
                     icon: "info.circle",
                     tint: .secondary
                 )

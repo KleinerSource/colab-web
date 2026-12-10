@@ -288,21 +288,34 @@ func TestSchedulerPerKey3DevicesAndMultiKeyExpansion(t *testing.T) {
 		t.Fatalf("unexpected key pool summary: %+v", snap.Summary)
 	}
 
-	// Verify Scenario D: per-(key, node) cooldown isolation on multi-key node!
-	// Put (k1, ssh::nmulti) into 15-minute cooldown; nmulti must STILL have 3 FreeSlots via k2!
-	mgr.scheduler.recordKeyNodeCooldown(k1.ID, "ssh::nmulti", time.Now().Add(-1*time.Minute), "模拟 k1 冷却")
+	// Verify Scenario D: slot-level 15-minute cooldown lease occupancy across multi-key node!
+	// 1 residual cooldown lease on k1 (max 3) leaves 2/3 on k1 + 3/3 on k2 = 5 FreeSlots.
+	mgr.scheduler.recordKeyNodeCooldownLease(k1.ID, "ssh::nmulti", "t1", time.Now().Add(-1*time.Minute), "模拟 k1 冷却 1")
 	cands3 := mgr.EvaluateNodeReadiness(context.Background())
 	for _, c := range cands3 {
 		if c.NodeKey == "ssh::nmulti" {
+			if c.FreeSlots != 5 || !c.EligibleForRun {
+				t.Fatalf("expected nmulti to keep 5 FreeSlots (2 from k1 + 3 from k2) with 1 k1 cooldown slot, got FreeSlots=%d Eligible=%v Reasons=%v",
+					c.FreeSlots, c.EligibleForRun, c.IneligibleReasons)
+			}
+		}
+	}
+
+	// Fill remaining 2 slots on k1 with distinct crashed task leases -> k1 is 3/3 full, nmulti keeps 3 FreeSlots via k2.
+	mgr.scheduler.recordKeyNodeCooldownLease(k1.ID, "ssh::nmulti", "t2", time.Now().Add(-40*time.Second), "模拟 k1 冷却 2")
+	mgr.scheduler.recordKeyNodeCooldownLease(k1.ID, "ssh::nmulti", "t3", time.Now().Add(-20*time.Second), "模拟 k1 冷却 3")
+	cands3Full := mgr.EvaluateNodeReadiness(context.Background())
+	for _, c := range cands3Full {
+		if c.NodeKey == "ssh::nmulti" {
 			if c.FreeSlots != 3 || !c.EligibleForRun {
-				t.Fatalf("expected nmulti to keep 3 FreeSlots via k2 while k1 cools down, got FreeSlots=%d Eligible=%v Reasons=%v",
+				t.Fatalf("expected nmulti to keep 3 FreeSlots via k2 once k1 has 3 cooldown slots, got FreeSlots=%d Eligible=%v Reasons=%v",
 					c.FreeSlots, c.EligibleForRun, c.IneligibleReasons)
 			}
 		}
 	}
 
 	// Verify k1 cooldown lease persists in KeyPoolSnapshot even if node goes offline / Colab deleted
-	ks.RecordCooldown(k1.ID, "colab::default::ephemeral", "Colab-T4", time.Now().Add(-2*time.Minute), jasnaLicenseCooldown)
+	ks.RecordCooldownLease(k1.ID, "colab::default::ephemeral", "Colab-T4", "t_colab1", time.Now().Add(-2*time.Minute), jasnaLicenseCooldown, "Colab 回收")
 	snapAfterColabDel := mgr.GetKeyPoolSnapshot()
 	var k1St JasnaKeyStatus
 	for _, k := range snapAfterColabDel.Keys {
@@ -313,12 +326,15 @@ func TestSchedulerPerKey3DevicesAndMultiKeyExpansion(t *testing.T) {
 	}
 	foundCoolingColab := false
 	for _, u := range k1St.Nodes {
-		if u.NodeKey == "colab::default::ephemeral" && u.CooldownUntil != "" {
+		if u.NodeKey == "colab::default::ephemeral" && u.CooldownUntil != "" && u.CooldownSlots == 1 {
 			foundCoolingColab = true
 		}
 	}
 	if !foundCoolingColab {
-		t.Fatalf("expected deleted Colab cooldown lease to remain visible in KeyPoolSnapshot, got %+v", k1St.Nodes)
+		t.Fatalf("expected deleted Colab cooldown lease (CooldownSlots=1) to remain visible in KeyPoolSnapshot, got %+v", k1St.Nodes)
+	}
+	if k1St.CooldownSlots < 4 || k1St.ActiveProcesses < k1St.CooldownSlots || k1St.FreeProcessSlots != 0 {
+		t.Fatalf("expected k1 CooldownSlots >= 4 and FreeProcessSlots=0, got %+v", k1St)
 	}
 }
 
@@ -400,8 +416,8 @@ func TestSchedulerDispatchRespectsKey3ProcessLimitInSameCycle(t *testing.T) {
 		t.Fatalf("expected 5 tasks, got %d", len(resp.Tasks))
 	}
 
-	// Run a single dispatch cycle synchronously
-	mgr.scheduler.runDispatchCycle()
+	// PublishTasks synchronously executes a single dispatch cycle. Wait for launched goroutines to settle.
+	mgr.scheduler.wg.Wait()
 
 	dispatched := 0
 	pending := 0
@@ -886,26 +902,52 @@ func TestColabReleaseAutoCleansKeyBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Explicit Colab release via InvalidateSession cleans Colab binding & cooldown, preserves SSH binding.
-	ks.SetNodeBinding(k1.ID, "default::g4", "g4", time.Now())
+	// 1a. Explicit idle Colab release via InvalidateSession deletes binding row completely, preserves SSH binding.
+	ks.SetNodeBinding(k1.ID, "default::g4_idle", "g4_idle", time.Now())
 	ks.SetNodeBinding(k1.ID, "ssh::n1", "SSH-N1", time.Now())
-	mgr.scheduler.recordKeyNodeCooldown(k1.ID, "default::g4", time.Now().Add(-1*time.Minute), "模拟冷却")
+	mgr.InvalidateSession("default::g4_idle")
 
-	mgr.InvalidateSession("default::g4")
-
-	if gotColab := ks.KeyIDsForNode("default::g4"); len(gotColab) != 0 {
-		t.Fatalf("expected default::g4 key binding cleaned on InvalidateSession, got %v", gotColab)
+	if gotColab := ks.KeyIDsForNode("default::g4_idle"); len(gotColab) != 0 {
+		t.Fatalf("expected default::g4_idle key binding cleaned on InvalidateSession, got %v", gotColab)
+	}
+	for _, b := range ks.ListBindings() {
+		if canonicalSessionKey(b.NodeKey) == canonicalSessionKey("default::g4_idle") {
+			t.Fatalf("expected idle Colab binding row deleted completely for default::g4_idle, got %+v", b)
+		}
 	}
 	if gotSSH := ks.KeyIDsForNode("ssh::n1"); len(gotSSH) != 1 || gotSSH[0] != k1.ID {
 		t.Fatalf("expected ssh::n1 key binding preserved, got %v", gotSSH)
 	}
-	for _, b := range ks.ListBindings() {
-		if canonicalSessionKey(b.NodeKey) == "default::g4" {
-			t.Fatalf("expected all persisted binding/cooldown rows removed for default::g4, got %+v", b)
-		}
-	}
 	if sseCount.Load() == 0 {
 		t.Fatalf("expected SSE keys change hook to fire on Colab key cleanup")
+	}
+
+	// 1b. Colab release WITH active 15m residual cooldown clears ActivatedAt while preserving unexpired CooldownLeases idempotently.
+	ks.SetNodeBinding(k1.ID, "default::g4", "g4", time.Now())
+	mgr.scheduler.recordKeyNodeCooldownLease(k1.ID, "default::g4", "jasna_colab_cd1", time.Now().Add(-1*time.Minute), "模拟冷却")
+
+	mgr.InvalidateSession("default::g4")
+
+	if gotColab := ks.KeyIDsForNode("default::g4"); len(gotColab) != 0 {
+		t.Fatalf("expected default::g4 active binding cleared on InvalidateSession, got %v", gotColab)
+	}
+	foundPreservedLease := false
+	for _, b := range ks.ListBindings() {
+		if canonicalSessionKey(b.NodeKey) == canonicalSessionKey("default::g4") {
+			if b.ActivatedAt != "" {
+				t.Fatalf("expected ActivatedAt cleared while preserving cooldown lease, got %+v", b)
+			}
+			if len(b.CooldownLeases) != 1 || b.CooldownLeases[0].TaskID != "jasna_colab_cd1" {
+				t.Fatalf("expected 1 preserved cooldown lease jasna_colab_cd1, got %+v", b.CooldownLeases)
+			}
+			foundPreservedLease = true
+		}
+	}
+	if !foundPreservedLease {
+		t.Fatalf("expected unexpired cooldown lease row preserved for released Colab default::g4")
+	}
+	if secondChanged := mgr.CleanupReleasedColabKeyBindings("default::g4"); secondChanged {
+		t.Fatalf("expected repeated CleanupReleasedColabKeyBindings to be idempotent and return false")
 	}
 
 	// 2. Unreadable/corrupted sessions.json must NOT spuriously wipe Colab bindings during pollOnlineSessions.
@@ -918,7 +960,7 @@ func TestColabReleaseAutoCleansKeyBindings(t *testing.T) {
 		t.Fatalf("expected default::g4 binding preserved when sessions.json is unreadable, got %v", gotColab)
 	}
 
-	// 3. External Colab reclaim (clean empty sessions.json even with no cached overview) auto-cleans Colab binding.
+	// 3. External Colab reclaim (clean empty sessions.json even with no cached overview) auto-cleans active Colab binding.
 	if err := os.WriteFile(sessFile, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -932,5 +974,326 @@ func TestColabReleaseAutoCleansKeyBindings(t *testing.T) {
 	}
 	if gotSSH := ks.KeyIDsForNode("ssh::n1"); len(gotSSH) != 1 {
 		t.Fatalf("expected ssh::n1 binding still preserved after Colab reclaim, got %v", gotSSH)
+	}
+}
+
+func TestKeyPoolSnapshotCooldownSlotCountingAndDeduplication(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if _, err := store.AddSSHNode(config.SSHNodeConfig{
+		ID: "ncd", Name: "SSH-CD", Host: "10.9.0.1", User: "root", Enabled: true, MaxConcurrent: 4,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	defer mgr.Shutdown()
+
+	ks := mgr.GetKeyStore()
+	k1, err := ks.Add(CreateJasnaKeyInput{Name: "Cooldown-Dedup-Key", LicenseCode: "KEY-DEDUP-1234"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	ks.SetNodeBinding(k1.ID, "ssh::ncd", "SSH-CD", now)
+
+	// Record the SAME crashed task jasna_dup1 (ran 25m before failing 2m ago) in KeyStore + Scheduler + ov.Tasks.
+	started25mAgo := now.Add(-25 * time.Minute)
+	stopped2mAgo := now.Add(-2 * time.Minute)
+	mgr.scheduler.recordKeyNodeCooldownLease(k1.ID, "ssh::ncd", "jasna_dup1", stopped2mAgo, "crash 1")
+
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::ncd"] = overviewCacheEntry{
+		fetchedAt: now,
+		data: &DeviceOverview{
+			Session:       "ssh::ncd",
+			MaxConcurrent: 4,
+			GPUs:          []GPUStatus{{Index: 0, Name: "RTX 4090", MemTotalMB: 24576}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, WorkerVersion: MinWorkerVersionForMultiKey, DiskFreeGB: 100},
+			Tasks: []TaskStatus{
+				{
+					ID:             "jasna_dup1",
+					KeyID:          k1.ID,
+					Mode:           "run",
+					Stage:          "failed",
+					LastStage:      "denoising",
+					JasnaStartedAt: started25mAgo.Format(time.RFC3339),
+					FinishedAt:     stopped2mAgo.Format(time.RFC3339),
+				},
+			},
+		},
+	}
+	mgr.mu.Unlock()
+
+	snap1 := mgr.GetKeyPoolSnapshotAt(now)
+	var st1 JasnaKeyStatus
+	for _, k := range snap1.Keys {
+		if k.ID == k1.ID {
+			st1 = k
+			break
+		}
+	}
+	if st1.CooldownSlots != 1 || st1.ActiveProcesses != 1 || st1.FreeProcessSlots != 2 || st1.Status != "cooldown" {
+		t.Fatalf("expected 3 sources for jasna_dup1 deduplicated to 1 CooldownSlot (1/3 used, status=cooldown), got %+v", st1)
+	}
+
+	// Add a second crashed task (jasna_dup2, stopped 1m ago) + 1 live running task + 1 cleanly succeeded task -> 2 cooldown + 1 running = 3/3 full!
+	stopped1mAgo := now.Add(-1 * time.Minute)
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::ncd"].data.Tasks = append(mgr.overviewCache["ssh::ncd"].data.Tasks,
+		TaskStatus{
+			ID:             "jasna_dup2",
+			KeyID:          k1.ID,
+			Mode:           "run",
+			Stage:          "cancelled",
+			LastStage:      "encoding",
+			JasnaStartedAt: now.Add(-18 * time.Minute).Format(time.RFC3339),
+			FinishedAt:     stopped1mAgo.Format(time.RFC3339),
+		},
+		TaskStatus{
+			ID:             "jasna_live",
+			KeyID:          k1.ID,
+			Mode:           "run",
+			Stage:          "denoising",
+			TmuxAlive:      true,
+			JasnaStartedAt: now.Add(-30 * time.Second).Format(time.RFC3339),
+		},
+		TaskStatus{
+			ID:             "jasna_ok",
+			KeyID:          k1.ID,
+			Mode:           "run",
+			Stage:          "succeeded",
+			JasnaStartedAt: now.Add(-3 * time.Minute).Format(time.RFC3339),
+			FinishedAt:     now.Add(-30 * time.Second).Format(time.RFC3339),
+		},
+	)
+	mgr.mu.Unlock()
+
+	snap2 := mgr.GetKeyPoolSnapshotAt(now)
+	var st2 JasnaKeyStatus
+	for _, k := range snap2.Keys {
+		if k.ID == k1.ID {
+			st2 = k
+			break
+		}
+	}
+	if st2.CooldownSlots != 2 || st2.ActiveProcesses != 3 || st2.FreeProcessSlots != 0 || st2.Status != "full" {
+		t.Fatalf("expected 2 cooldown + 1 running = 3/3 full (ignoring succeeded task), got %+v", st2)
+	}
+	wantEarliest := stopped2mAgo.Add(jasnaLicenseCooldown).UTC().Format(time.RFC3339)
+	if st2.CooldownUntil != wantEarliest {
+		t.Fatalf("expected key earliest CooldownUntil = %q, got %q", wantEarliest, st2.CooldownUntil)
+	}
+}
+
+func TestRuntimeLicenseLimitProtectsUnregisteredKeyAcrossAllNodes(t *testing.T) {
+	if !IsJasnaLicenseLimitError("Error: Your license is in use on three devices. Close Jasna on another device, or wait 15 minutes.") {
+		t.Fatalf("expected official three devices error to match IsJasnaLicenseLimitError")
+	}
+	if formatted := ExtractFailureReasonFromLog("in use on 3 devices. wait 15 minutes"); !strings.Contains(formatted, "触发 3 设备 / 15 分钟并发限制") {
+		t.Fatalf("unexpected ExtractFailureReasonFromLog output: %q", formatted)
+	}
+
+	tmp := t.TempDir()
+	store, err := config.NewStore(filepath.Join(tmp, "config.json"), config.AppOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	for _, id := range []string{"n1", "n2"} {
+		if _, err := store.AddSSHNode(config.SSHNodeConfig{
+			ID: id, Name: "SSH-" + strings.ToUpper(id), Host: "10.8.0." + id[1:], User: "root", Enabled: true, MaxConcurrent: 2,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg := nodes.NewRegistry(store, nil)
+	nowSec := time.Now().Unix()
+	for _, id := range []string{"n1", "n2"} {
+		reg.UpdateProbeCache("ssh::"+id, nodes.ProbeSummary{Online: true, GPUNames: []string{"RTX 4090"}, GPUCount: 1, ProbedAtSec: nowSec})
+	}
+
+	mgr := NewManager(&spyRunner{}, store, nil, nil)
+	mgr.SetRegistry(reg)
+	defer mgr.Shutdown()
+
+	ks := mgr.GetKeyStore()
+	// jsn1 has MaxSlots=3 (0 external registered), bound to BOTH n1 and n2. jsn2 is healthy on n2 only.
+	jsn1, err := ks.Add(CreateJasnaKeyInput{Name: "JSN1", LicenseCode: "KEY-LIMIT-1111"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsn2, err := ks.Add(CreateJasnaKeyInput{Name: "JSN2", LicenseCode: "KEY-HEALTHY-2222"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks.SetNodeBinding(jsn1.ID, "ssh::n1", "SSH-N1", time.Now())
+	ks.RecordActivation(jsn1.ID, "ssh::n2", "SSH-N2", time.Now())
+
+	now := time.Now().UTC()
+	started2mAgo := now.Add(-2 * time.Minute).Format(time.RFC3339)
+
+	mgr.mu.Lock()
+	mgr.overviewCache["ssh::n1"] = overviewCacheEntry{
+		fetchedAt: now,
+		data: &DeviceOverview{
+			Session:       "ssh::n1",
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "RTX 4090", MemTotalMB: 24576}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, ActivatedKeyIDs: []string{jsn1.ID}, WorkerVersion: MinWorkerVersionForMultiKey, DiskFreeGB: 100},
+		},
+	}
+	mgr.overviewCache["ssh::n2"] = overviewCacheEntry{
+		fetchedAt: now,
+		data: &DeviceOverview{
+			Session:       "ssh::n2",
+			MaxConcurrent: 1,
+			GPUs:          []GPUStatus{{Index: 0, Name: "RTX 4090", MemTotalMB: 24576}},
+			Env:           EnvStatus{JasnaInstalled: true, Activated: true, ActivatedKeyIDs: []string{jsn1.ID}, WorkerVersion: MinWorkerVersionForMultiKey, DiskFreeGB: 100},
+		},
+	}
+	mgr.mu.Unlock()
+
+	mgr.poolStore.AddBatch([]ManagedTask{
+		{
+			ID:               "mt_hit_limit",
+			Title:            "hit-limit.mp4",
+			InputSource:      "url",
+			InputItem:        &TaskInputItem{Source: "url", URL: "https://cdn.example.com/hit.mp4"},
+			Spec:             TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:         DispatchPolicy{Mode: DispatchModePinned, TargetNode: "ssh::n1", MaxRetries: 3},
+			State:            StateRunning,
+			QueueOrder:       1,
+			AssignedNode:     "ssh::n1",
+			AssignedNodeName: "SSH-N1",
+			AssignedKeyID:    jsn1.ID,
+			RemoteTaskID:     "jasna_hit1",
+			Stage:            "processing",
+			StartedAt:        started2mAgo,
+			JasnaStartedAt:   started2mAgo,
+			CreatedAt:        started2mAgo,
+			UpdatedAt:        started2mAgo,
+		},
+		{
+			ID:          "mt_should_not_use_jsn1",
+			Title:       "wait-on-jsn1.mp4",
+			InputSource: "url",
+			InputItem:   &TaskInputItem{Source: "url", URL: "https://cdn.example.com/wait_jsn1.mp4"},
+			Spec:        TaskSpec{Mode: "run", Model: "ltx-undistilled", UploadMode: "none"},
+			Dispatch:    DispatchPolicy{Mode: DispatchModeAuto, AllowAutoReassign: true, MaxRetries: 3},
+			State:       StatePending,
+			QueueOrder:  2,
+			CreatedAt:   started2mAgo,
+			UpdatedAt:   started2mAgo,
+		},
+	})
+
+	// Simulate Worker reporting Worker-side retrying after hitting unregistered 3-device limit on ssh::n1.
+	mgr.scheduler.SyncNodeOverview("ssh::n1", &DeviceOverview{
+		Session: "ssh::n1",
+		Tasks: []TaskStatus{{
+			ID:             "jasna_hit1",
+			PoolTaskID:     "mt_hit_limit",
+			KeyID:          jsn1.ID,
+			Mode:           "run",
+			Stage:          "retrying",
+			Error:          "触发 Jasna 3 设备 / 15 分钟授权限制（可能在其他未登记设备使用）: Error: Your license is in use on three devices. Close Jasna on another device, or wait 15 minutes.",
+			ProgressText:   "触发 3 设备 / 15 分钟授权限制，保留当前设备并等待 15m 后原地自动重试（第 1 次）",
+			TmuxAlive:      true,
+			StartedAt:      started2mAgo,
+			JasnaStartedAt: started2mAgo,
+			UpdatedAt:      now.Format(time.RFC3339),
+		}},
+	})
+
+	// 1. KeyPoolSnapshot must immediately show JSN1 blocked (LimitBlockedUntil != "", FreeProcessSlots == 0)
+	snap1 := mgr.GetKeyPoolSnapshot()
+	var st1 JasnaKeyStatus
+	for _, k := range snap1.Keys {
+		if k.ID == jsn1.ID {
+			st1 = k
+			break
+		}
+	}
+	if st1.LimitBlockedUntil == "" || st1.FreeProcessSlots != 0 {
+		t.Fatalf("expected JSN1 LimitBlockedUntil set and FreeProcessSlots=0, got %+v", st1)
+	}
+
+	// 2. Idle ssh::n2 (sharing JSN1) MUST also be blocked even though ssh::n2 has no failing tasks of its own!
+	candsBlocked := mgr.EvaluateNodeReadiness(context.Background())
+	for _, c := range candsBlocked {
+		if c.NodeKey == "ssh::n2" {
+			if c.EligibleForRun || c.LicenseCooldownUntil == "" || c.FreeSlots != 0 {
+				t.Fatalf("expected idle ssh::n2 sharing JSN1 to be blocked for 15m, got eligible=%v cd=%q free=%d reasons=%v",
+					c.EligibleForRun, c.LicenseCooldownUntil, c.FreeSlots, c.IneligibleReasons)
+			}
+		}
+	}
+
+	// 3. Dispatch cycle must NOT launch mt_should_not_use_jsn1 onto ssh::n2 while JSN1 is blocked.
+	mgr.scheduler.runDispatchCycle()
+	mgr.scheduler.wg.Wait()
+	waitTask, _ := mgr.GetManagedTask("mt_should_not_use_jsn1")
+	if waitTask.State != StatePending {
+		t.Fatalf("expected mt_should_not_use_jsn1 to stay Pending while JSN1 is limit-blocked, got state=%s", waitTask.State)
+	}
+
+	// 4. Subsequent poll with newer UpdatedAt (while Worker sleeps) must NOT push LimitBlockedUntil forward.
+	firstBlockedUntil := st1.LimitBlockedUntil
+	mgr.scheduler.SyncNodeOverview("ssh::n1", &DeviceOverview{
+		Session: "ssh::n1",
+		Tasks: []TaskStatus{{
+			ID:             "jasna_hit1",
+			PoolTaskID:     "mt_hit_limit",
+			KeyID:          jsn1.ID,
+			Mode:           "run",
+			Stage:          "retrying",
+			Error:          "触发 Jasna 3 设备 / 15 分钟授权限制（可能在其他未登记设备使用）: Error: Your license is in use on three devices. Close Jasna on another device, or wait 15 minutes.",
+			ProgressText:   "触发 3 设备 / 15 分钟授权限制，保留当前设备并等待 14m55s 后原地自动重试（第 1 次）",
+			TmuxAlive:      true,
+			StartedAt:      started2mAgo,
+			JasnaStartedAt: started2mAgo,
+			UpdatedAt:      now.Add(5 * time.Second).Format(time.RFC3339),
+		}},
+	})
+	snapRepeat := mgr.GetKeyPoolSnapshot()
+	for _, k := range snapRepeat.Keys {
+		if k.ID == jsn1.ID && k.LimitBlockedUntil != firstBlockedUntil {
+			t.Fatalf("expected repeated poll during Worker sleep NOT to push LimitBlockedUntil forward (%q -> %q)", firstBlockedUntil, k.LimitBlockedUntil)
+		}
+	}
+
+	// 5. Adding healthy Key JSN2 onto ssh::n2 must still allow dispatching onto ssh::n2 via JSN2!
+	ks.RecordActivation(jsn2.ID, "ssh::n2", "SSH-N2", time.Now())
+	candsWithHealthyKey := mgr.EvaluateNodeReadiness(context.Background())
+	for _, c := range candsWithHealthyKey {
+		if c.NodeKey == "ssh::n2" {
+			if !c.EligibleForRun || c.FreeSlots == 0 {
+				t.Fatalf("expected ssh::n2 to recover eligibility via healthy JSN2, got %+v", c)
+			}
+		}
+	}
+	chosenKid, _, okPick, pickErr := mgr.scheduler.pickBestKeyForNode(NodeScheduleCandidate{
+		NodeKey:         "ssh::n2",
+		Activated:       true,
+		ActivatedKeyIDs: []string{jsn1.ID, jsn2.ID},
+	}, ManagedTask{Spec: TaskSpec{Mode: "run"}}, mgr.scheduler.buildCurrentGlobalKeyUsage(time.Now().UTC()), time.Now().UTC())
+	if !okPick || chosenKid != jsn2.ID {
+		t.Fatalf("expected pickBestKeyForNode to skip limit-blocked JSN1 and pick JSN2, got kid=%q ok=%v err=%q", chosenKid, okPick, pickErr)
+	}
+
+	// 6. Clear limit block (simulating 15m expiry) -> JSN1 becomes available again!
+	mgr.scheduler.clearKeyLimitBlock(jsn1.ID)
+	snapCleared := mgr.GetKeyPoolSnapshot()
+	for _, k := range snapCleared.Keys {
+		if k.ID == jsn1.ID && (k.LimitBlockedUntil != "" || k.FreeProcessSlots == 0) {
+			t.Fatalf("expected JSN1 restored after 15m protection expiry, got %+v", k)
+		}
 	}
 }

@@ -817,11 +817,6 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  deactivateNodeJasnaKey: (session: string, keyId: string) =>
-    request<{ ok: boolean; snapshot: JasnaKeysSnapshot }>(
-      `/api/sessions/${encodeURIComponent(session)}/jasna/keys/${encodeURIComponent(keyId)}`,
-      { method: 'DELETE' }
-    ),
   jasnaTestUpload: (
     session: string,
     payload?: {

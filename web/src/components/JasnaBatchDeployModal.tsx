@@ -16,7 +16,7 @@ import type {
   NodeScheduleCandidate,
 } from '../types';
 import { useToast } from './Toast';
-import { formatGPUSummary, getNodeReadinessBadge } from '../constants/jasna';
+import { filterNodeDisplayReasons, formatGPUSummary, getNodeReadinessBadge } from '../constants/jasna';
 import { Modal } from './ui/Modal';
 import { HelpTooltip } from './ui/HelpTooltip';
 
@@ -641,7 +641,7 @@ export const JasnaBatchDeployModal: React.FC<JasnaBatchDeployModalProps> = ({
                           </span>
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {gpuText || (n.ineligible_reasons?.[0] ?? '待探测')}
+                          {gpuText || (filterNodeDisplayReasons(n.ineligible_reasons)[0] ?? '待探测')}
                         </div>
                       </div>
                     </label>

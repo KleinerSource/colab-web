@@ -201,7 +201,8 @@ func (s *Server) handleDeleteJasnaKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Jasna Key 不存在", "")
 		return
 	}
-	if existing.ActiveProcesses > 0 || existing.InFlightSlots > 0 {
+	runningProcs := max(0, existing.ActiveProcesses-existing.CooldownSlots)
+	if runningProcs > 0 || existing.InFlightSlots > 0 {
 		writeError(w, http.StatusConflict, "该 Key 当前仍有运行中进程或调度中任务，请等待任务结束或停止后再删除", "")
 		return
 	}
@@ -264,23 +265,4 @@ func (s *Server) handleBatchActivateJasnaKeys(w http.ResponseWriter, r *http.Req
 		)
 	}
 	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleDeactivateNodeJasnaKey(w http.ResponseWriter, r *http.Request) {
-	if !s.requireJasna(w) {
-		return
-	}
-	session := r.PathValue("name")
-	keyID := strings.TrimSpace(r.PathValue("keyId"))
-	if err := s.jasna.DeactivateNodeKey(r.Context(), session, keyID); err != nil {
-		s.recordEvent(eventlog.LevelError, eventlog.CategoryJasna, "jasna.key_deactivate_failed", "解绑节点 Jasna Key 失败", err.Error(), session, "", "jasna")
-		writeError(w, http.StatusBadRequest, err.Error(), "")
-		return
-	}
-	s.jasna.EmitKeysSnapshot()
-	s.recordEvent(eventlog.LevelInfo, eventlog.CategoryJasna, "jasna.key_deactivated", "已解绑节点 Jasna Key", fmt.Sprintf("key_id=%s", keyID), session, "", "jasna")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"snapshot": s.jasna.GetKeyPoolSnapshot(),
-	})
 }

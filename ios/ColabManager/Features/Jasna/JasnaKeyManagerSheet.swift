@@ -364,7 +364,6 @@ struct JasnaKeyManagerSheet: View {
         switch key.status {
         case "full": return .red
         case "busy": return .blue
-        case "cooldown":
         default: return .green
         }
     }

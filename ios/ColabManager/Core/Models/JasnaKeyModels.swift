@@ -116,7 +116,6 @@ struct JasnaKeyStatus: Codable, Identifiable, Equatable, Hashable {
         switch status {
         case "full": return "已满载"
         case "busy": return "运行中"
-        case "cooldown":
         default: return "可用"
         }
     }

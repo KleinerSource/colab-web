@@ -42,7 +42,6 @@ struct JasnaEnvCardView: View {
     var cancellingDeploy: Bool = false
     var onCancelDeploy: (() -> Void)? = nil
     var managedKeys: [JasnaKeyStatus] = []
-    var onDeactivateKey: ((String) -> Void)? = nil
 
     @ViewBuilder
     private func diskActionContainer<Content: View>(
@@ -244,24 +243,13 @@ struct JasnaEnvCardView: View {
                     if overview.env.activated {
                         ForEach(overview.env.activatedKeyIds ?? [], id: \.self) { kid in
                             let keyLabel = managedKeys.first(where: { $0.id == kid })?.name ?? kid
-                            HStack(spacing: 3) {
-                                StatusBadge(
-                                    text: "Key: \(keyLabel)",
-                                    color: .orange,
-                                    icon: "key.fill",
-                                    compact: true
-                                )
-                                if let onDeactivateKey {
-                                    Button {
-                                        onDeactivateKey(kid)
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.caption2)
-                                            .foregroundColor(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
+                            StatusBadge(
+                                text: "Key: \(keyLabel)",
+                                color: .orange,
+                                icon: "key.fill",
+                                compact: true,
+                                bordered: false
+                            )
                         }
                     }
                     let uploadBadge = uploadChannelBadge

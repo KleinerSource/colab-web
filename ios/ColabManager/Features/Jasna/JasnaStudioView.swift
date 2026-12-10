@@ -976,19 +976,7 @@ struct JasnaStudioView: View {
                 onCancelDeploy: {
                     Task { await cancelDeploy() }
                 },
-                managedKeys: store.jasnaKeys?.keys ?? [],
-                onDeactivateKey: { keyId in
-                    Task {
-                        do {
-                            let res = try await store.api.deactivateNodeJasnaKey(session: selectedSession, keyId: keyId)
-                            if let snap = res.snapshot { store.jasnaKeys = snap }
-                            await loadOverview(silent: true)
-                            store.showToast(.info, title: "已解绑节点 Key")
-                        } catch {
-                            store.showToast(.error, title: "解绑失败", detail: error.localizedDescription)
-                        }
-                    }
-                }
+                managedKeys: store.jasnaKeys?.keys ?? []
             )
         } else if loading {
             HStack(spacing: 10) {

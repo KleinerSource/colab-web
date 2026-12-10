@@ -440,7 +440,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
   const [saveManualToManager, setSaveManualToManager] = useState(true);
   const [manualKeyName, setManualKeyName] = useState('');
   const [manualKeyMaxSlots, setManualKeyMaxSlots] = useState<number>(3);
-  const [unbindingNodeKeyId, setUnbindingNodeKeyId] = useState<string | null>(null);
 
   // Waiting queue drag-and-drop state (ONLY waiting tasks are draggable/reorderable)
   const [optimisticQueueOrder, setOptimisticQueueOrder] = useState<string[] | null>(null);
@@ -1631,30 +1630,6 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
         title: `在线激活失败（${targetLabel}）`,
         detail: err instanceof Error ? err.message : String(err),
       });
-    }
-  };
-
-  const handleDeactivateCurrentNodeKey = async (keyId: string, keyLabel: string) => {
-    if (!session || !keyId) return;
-    setUnbindingNodeKeyId(keyId);
-    try {
-      const res = await api.deactivateNodeJasnaKey(session, keyId);
-      if (res.snapshot) {
-        onJasnaKeysChange?.(res.snapshot);
-      }
-      pushToast({
-        type: 'info',
-        title: `已解绑节点 Key「${keyLabel}」`,
-      });
-      void fetchOverview(true, true);
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: '解绑 Key 失败',
-        detail: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setUnbindingNodeKeyId(null);
     }
   };
 
@@ -3258,19 +3233,10 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                             return (
                               <span
                                 key={kid}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 border border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-300 font-mono text-[10px]"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full leading-4 bg-amber-500/10 text-amber-600 dark:text-amber-300 font-mono text-[10px]"
                               >
                                 <KeyRound className="w-2.5 h-2.5 shrink-0" />
                                 {label}
-                                <button
-                                  type="button"
-                                  disabled={unbindingNodeKeyId === kid}
-                                  onClick={() => void handleDeactivateCurrentNodeKey(kid, label)}
-                                  title={`解绑 Key「${label}」`}
-                                  className="ml-0.5 hover:text-rose-500 cursor-pointer disabled:opacity-40"
-                                >
-                                  <X className="w-2.5 h-2.5" />
-                                </button>
                               </span>
                             );
                           })}

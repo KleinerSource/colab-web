@@ -1443,24 +1443,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                       {node.ineligible_reasons![0]}
                     </div>
                   ) : null}
-                  {(node.activated_key_names && node.activated_key_names.length > 0) ||
-                  node.key_blocked_reason ? (
-                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                      {node.activated_key_names?.map((kName) => (
-                        <span
-                          key={kName}
-                          className="inline-flex items-center px-1.5 py-0.2 rounded bg-amber-500/10 border border-amber-500/25 text-amber-600 dark:text-amber-300 text-[10px] font-mono truncate max-w-[140px]"
-                        >
-                          Key: {kName}
-                        </span>
-                      ))}
-                      {node.key_blocked_reason && (
-                        <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-rose-500/10 border border-rose-500/25 text-rose-500 dark:text-rose-400 text-[10px] truncate">
-                          {node.key_blocked_reason}
-                        </span>
-                      )}
-                    </div>
-                  ) : null}
                   {onToggleNodeDispatch && (
                     <div
                       className="flex items-center justify-between gap-2 pt-1.5 mt-auto border-t border-slate-200/60 dark:border-slate-800/70"
@@ -1580,11 +1562,6 @@ export const JasnaTaskCenterPanel: React.FC<JasnaTaskCenterPanelProps> = ({
                         {mt.assigned_gpu && (
                           <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-violet-500/15 text-violet-600 dark:text-violet-400 border border-violet-500/30 text-[10px] leading-none font-mono whitespace-nowrap">
                             GPU #{mt.assigned_gpu}
-                          </span>
-                        )}
-                        {mt.assigned_key_name && (
-                          <span className="inline-flex items-center justify-center h-5 px-1.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 text-[10px] leading-none font-mono whitespace-nowrap">
-                            Key: {mt.assigned_key_name}
                           </span>
                         )}
                         {mt.external && (

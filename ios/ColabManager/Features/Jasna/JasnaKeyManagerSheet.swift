@@ -6,15 +6,12 @@ struct JasnaKeyManagerSheet: View {
 
     @State private var loading = false
     @State private var activeSheet: ActiveSheet? = nil
-    @State private var previewingBatchActivate = false
-    @State private var runningBatchActivate = false
     @State private var busyKeyId: String? = nil
     @State private var keyPendingDelete: JasnaKeyStatus? = nil
 
     private enum ActiveSheet: Identifiable {
         case addSingle
         case batchImport
-        case batchActivatePreview(BatchActivateJasnaKeysResponse)
 
         var id: String {
             switch self {
@@ -22,8 +19,6 @@ struct JasnaKeyManagerSheet: View {
                 return "addSingle"
             case .batchImport:
                 return "batchImport"
-            case .batchActivatePreview(let resp):
-                return "preview-\(resp.total)-\(resp.plan.map(\.nodeKey).joined(separator: ","))"
             }
         }
     }
@@ -91,15 +86,6 @@ struct JasnaKeyManagerSheet: View {
                 case .batchImport:
                     BatchImportJasnaKeysSheet()
                         .environmentObject(store)
-                case .batchActivatePreview(let preview):
-                    BatchActivatePreviewSheet(
-                        preview: preview,
-                        running: $runningBatchActivate,
-                        onExecute: {
-                            await executeBatchActivate(preview)
-                        }
-                    )
-                    .environmentObject(store)
                 }
             }
             .alert(
@@ -153,46 +139,6 @@ struct JasnaKeyManagerSheet: View {
                 )
             }
             .padding(.vertical, 4)
-
-            if !unactivatedOnlineNodes.isEmpty {
-                Button {
-                    Task { await previewBatchActivate() }
-                } label: {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.orange.opacity(0.15))
-                                .frame(width: 32, height: 32)
-                            Image(systemName: "bolt.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.orange)
-                        }
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("一键激活 \(unactivatedOnlineNodes.count) 台在线节点")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                            Text("自动均衡分配可用 Key 额度并预览方案")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer(minLength: 6)
-
-                        if previewingBatchActivate {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(previewingBatchActivate)
-            }
         }
     }
 
@@ -469,64 +415,6 @@ struct JasnaKeyManagerSheet: View {
             store.showToast(.error, title: "删除 Key 失败", detail: error.localizedDescription)
         }
     }
-
-    private func previewBatchActivate() async {
-        let targets = unactivatedOnlineNodes.map(\.nodeKey)
-        guard !targets.isEmpty else { return }
-        previewingBatchActivate = true
-        defer { previewingBatchActivate = false }
-        do {
-            let resp = try await store.api.batchActivateJasnaKeys(
-                BatchActivateJasnaKeysRequest(
-                    nodes: targets,
-                    preferredKeyIds: nil,
-                    assignments: nil,
-                    includeAlreadyActivated: false,
-                    dryRun: true
-                )
-            )
-            activeSheet = .batchActivatePreview(resp)
-        } catch {
-            store.showToast(.error, title: "预演批量激活失败", detail: error.localizedDescription)
-        }
-    }
-
-    private func executeBatchActivate(_ preview: BatchActivateJasnaKeysResponse) async {
-        var targets: [String] = []
-        var assignments: [String: String] = [:]
-        for p in preview.plan where p.action == "activate" {
-            targets.append(p.nodeKey)
-            if let kid = p.keyId {
-                assignments[p.nodeKey] = kid
-            }
-        }
-        guard !targets.isEmpty else {
-            activeSheet = nil
-            return
-        }
-        runningBatchActivate = true
-        defer { runningBatchActivate = false }
-        do {
-            let resp = try await store.api.batchActivateJasnaKeys(
-                BatchActivateJasnaKeysRequest(
-                    nodes: targets,
-                    preferredKeyIds: nil,
-                    assignments: assignments,
-                    includeAlreadyActivated: false,
-                    dryRun: false
-                )
-            )
-            if let snap = resp.snapshot { store.jasnaKeys = snap }
-            await store.refreshTaskPool(refresh: true)
-            activeSheet = nil
-            store.showToast(
-                resp.failed == 0 ? .success : .warning,
-                title: "批量激活完成：成功 \(resp.activated)，跳过 \(resp.skipped)，失败 \(resp.failed)"
-            )
-        } catch {
-            store.showToast(.error, title: "批量激活失败", detail: error.localizedDescription)
-        }
-    }
 }
 
 // MARK: - Detail View (Push Navigation)
@@ -542,8 +430,6 @@ private struct JasnaKeyDetailView: View {
     @State private var draftsLoaded = false
     @State private var savingMeta = false
     @State private var busyAction = false
-    @State private var unbindingPair: String? = nil
-    @State private var nodePendingUnbind: JasnaKeyNodeUsage? = nil
     @State private var showDeleteConfirm = false
 
     private var key: JasnaKeyStatus? {
@@ -724,8 +610,6 @@ private struct JasnaKeyDetailView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(key.nodes) { u in
-                        let pair = "\(key.id)::\(u.nodeKey)"
-                        let canUnbind = !(u.activatedAt ?? "").isEmpty && u.activeProcesses == 0 && u.inFlightSlots == 0
                         HStack(spacing: 10) {
                             Circle()
                                 .fill(u.online ? Color.green : Color.secondary.opacity(0.5))
@@ -739,10 +623,6 @@ private struct JasnaKeyDetailView: View {
                                 HStack(spacing: 8) {
                                     Text(u.online ? "在线" : "离线")
                                         .foregroundStyle(u.online ? Color.green : Color.secondary)
-                                    if u.activeProcesses > 0 {
-                                        Text("\(u.activeProcesses) 个运行进程")
-                                            .foregroundStyle(Color.blue)
-                                    }
                                     if let cd = u.cooldownUntil, !cd.isEmpty {
                                         Text("冷却中")
                                             .foregroundStyle(Color.orange)
@@ -753,31 +633,17 @@ private struct JasnaKeyDetailView: View {
 
                             Spacer(minLength: 6)
 
-                            if unbindingPair == pair {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else if canUnbind {
-                                Button("解绑") {
-                                    nodePendingUnbind = u
-                                }
-                                .font(.caption.weight(.medium))
-                                .buttonStyle(.bordered)
-                                .tint(.orange)
-                                .controlSize(.mini)
-                            }
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            if !(u.activatedAt ?? "").isEmpty {
-                                Button(role: .destructive) {
-                                    if canUnbind {
-                                        nodePendingUnbind = u
-                                    } else {
-                                        store.showToast(.warning, title: "无法解绑", detail: "节点上仍有运行或调度中的任务")
-                                    }
-                                } label: {
-                                    Label("解绑", systemImage: "link.badge.minus")
-                                }
-                                .tint(.red)
+                            if u.activeProcesses > 0 {
+                                StatusBadge(text: "\(u.activeProcesses) 进程", color: .green, compact: true, bordered: false)
+                            } else if u.inFlightSlots > 0 {
+                                StatusBadge(text: "调度中 +\(u.inFlightSlots)", color: .blue, compact: true, bordered: false)
+                            } else {
+                                StatusBadge(
+                                    text: u.online ? "空闲" : "离线",
+                                    color: .secondary,
+                                    compact: true,
+                                    bordered: false
+                                )
                             }
                         }
                     }
@@ -799,10 +665,10 @@ private struct JasnaKeyDetailView: View {
                     .disabled(busyAction)
                 }
             } header: {
-                Text("绑定节点 (\(key.nodes.count))")
+                Text("已激活机器 (\(key.nodes.count))")
             } footer: {
                 if !key.nodes.isEmpty {
-                    Text("对空闲已绑定节点左滑或点击「解绑」可移除该设备的 Key 绑定记录。")
+                    Text("激活码在节点激活后无法吊销，多台设备共享当前 Key 的全局并发进程额度。")
                 }
             }
 
@@ -832,30 +698,6 @@ private struct JasnaKeyDetailView: View {
             }
         } message: {
             Text("将移除「\(key.name)」(\(key.maskedCode))。")
-        }
-        .alert(
-            "确认解绑节点？",
-            isPresented: Binding(
-                get: { nodePendingUnbind != nil },
-                set: { if !$0 { nodePendingUnbind = nil } }
-            ),
-            presenting: nodePendingUnbind
-        ) { target in
-            Button("取消", role: .cancel) {
-                nodePendingUnbind = nil
-            }
-            Button("解绑", role: .destructive) {
-                nodePendingUnbind = nil
-                Task {
-                    await unbindNode(
-                        keyId: key.id,
-                        nodeKey: target.nodeKey,
-                        nodeName: target.nodeName
-                    )
-                }
-            }
-        } message: { target in
-            Text("确定将 Key「\(key.name)」从节点「\(target.nodeName.isEmpty ? target.nodeKey : target.nodeName)」解绑吗？")
         }
     }
 
@@ -925,20 +767,6 @@ private struct JasnaKeyDetailView: View {
             store.showToast(.success, title: "已绑定节点")
         } catch {
             store.showToast(.error, title: "激活绑定失败", detail: error.localizedDescription)
-        }
-    }
-
-    private func unbindNode(keyId: String, nodeKey: String, nodeName: String) async {
-        let pair = "\(keyId)::\(nodeKey)"
-        unbindingPair = pair
-        defer { unbindingPair = nil }
-        do {
-            let res = try await store.api.deactivateNodeJasnaKey(session: nodeKey, keyId: keyId)
-            if let snap = res.snapshot { store.jasnaKeys = snap }
-            await store.refreshTaskPool(refresh: true)
-            store.showToast(.info, title: "已解绑节点 Key", detail: nodeName.isEmpty ? nodeKey : nodeName)
-        } catch {
-            store.showToast(.error, title: "解绑失败", detail: error.localizedDescription)
         }
     }
 
@@ -1176,80 +1004,6 @@ private struct BatchImportJasnaKeysSheet: View {
             }
         } catch {
             store.showToast(.error, title: "批量导入失败", detail: error.localizedDescription)
-        }
-    }
-}
-
-private struct BatchActivatePreviewSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    let preview: BatchActivateJasnaKeysResponse
-    @Binding var running: Bool
-    let onExecute: () async -> Void
-
-    private var activatableCount: Int {
-        preview.plan.filter { $0.action == "activate" }.count
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("节点分配方案 (\(preview.plan.count) 台)") {
-                    ForEach(preview.plan) { item in
-                        HStack(spacing: 10) {
-                            Image(systemName: item.action == "activate" ? "checkmark.circle.fill" : "exclamationmark.circle")
-                                .foregroundStyle(item.action == "activate" ? Color.green : Color.orange)
-                            Text(item.nodeName)
-                                .font(.subheadline)
-                            Spacer(minLength: 6)
-                            if item.action == "activate" {
-                                Text("→ \(item.keyName ?? item.keyId ?? "")")
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.green)
-                            } else {
-                                Text(item.reason ?? "配额不足")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-            .listStyle(.insetGrouped)
-            .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 0) {
-                    Divider()
-                    Button {
-                        Task { await onExecute() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if running {
-                                ProgressView()
-                                    .tint(.white)
-                            }
-                            Text(running ? "正在激活..." : "确认激活 \(activatableCount) 台节点")
-                                .fontWeight(.semibold)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.orange)
-                    .disabled(running || activatableCount == 0)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                }
-                .background(.bar)
-            }
-            .navigationTitle("批量激活预演")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                        .disabled(running)
-                }
-            }
-            .presentationDetents([.medium, .large])
         }
     }
 }

@@ -7,6 +7,7 @@ import {
   Edit3,
   FileText,
   Film,
+  KeyRound,
   Loader2,
   Play,
   RotateCcw,
@@ -280,6 +281,8 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
       assignedNodeCand.colab_remaining_hours !== null
         ? assignedNodeCand.colab_remaining_hours * 3600
         : undefined;
+    const assignedKeyLabel = (managedTask.assigned_key_name || managedTask.assigned_key_id || '').trim();
+    const targetKeyLabel = (assignedKeyLabel || managedTask.dispatch.target_key_id || '').trim();
 
     return (
       <Modal
@@ -325,6 +328,12 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
             {managedTask.assigned_gpu && (
               <span className="inline-flex items-center justify-center h-5 px-1.5 rounded-md bg-violet-500/15 text-violet-700 dark:text-violet-400 text-[10px] leading-none font-mono font-semibold border border-violet-500/30 whitespace-nowrap">
                 GPU #{managedTask.assigned_gpu}
+              </span>
+            )}
+            {assignedKeyLabel && (
+              <span className="inline-flex items-center justify-center gap-1 h-5 px-1.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] leading-none font-mono font-medium border border-amber-500/30 whitespace-nowrap">
+                <KeyRound className="w-2.5 h-2.5 shrink-0" />
+                Key: {assignedKeyLabel}
               </span>
             )}
             {managedTask.external && (
@@ -618,6 +627,12 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                       : '自动选择空闲 GPU'}
                   </div>
                 )}
+                {targetKeyLabel && (
+                  <div>
+                    <span className="text-slate-500">授权 Key: </span>
+                    <span className="text-amber-600 dark:text-amber-300">{targetKeyLabel}</span>
+                  </div>
+                )}
                 {managedTask.remote_task_id && (
                   <div>
                     <span className="text-slate-500">远端任务 ID: </span>
@@ -780,6 +795,12 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                         </span>
                         {att.gpu_index && (
                           <span className="font-mono text-violet-400">GPU #{att.gpu_index}</span>
+                        )}
+                        {(att.assigned_key_name || att.assigned_key_id) && (
+                          <span className="inline-flex items-center gap-0.5 font-mono text-amber-600 dark:text-amber-300">
+                            <KeyRound className="w-2.5 h-2.5 shrink-0" />
+                            {att.assigned_key_name || att.assigned_key_id}
+                          </span>
                         )}
                         <span
                           className={`px-1.5 py-0.5 rounded border text-[10px] ${

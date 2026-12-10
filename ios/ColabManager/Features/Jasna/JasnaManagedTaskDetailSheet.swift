@@ -159,6 +159,10 @@ struct JasnaManagedTaskDetailSheet: View {
                 if !liveTask.assignedGPU.isEmpty {
                     StatusBadge(text: "GPU #\(liveTask.assignedGPU)", color: .purple)
                 }
+                let assignedKeyLabel = liveTask.assignedKeyName.isEmpty ? liveTask.assignedKeyId : liveTask.assignedKeyName
+                if !assignedKeyLabel.isEmpty {
+                    StatusBadge(text: "Key: \(assignedKeyLabel)", color: .orange, icon: "key.fill")
+                }
                 if liveTask.external {
                     StatusBadge(text: "节点独立", color: .orange)
                 }
@@ -386,6 +390,12 @@ struct JasnaManagedTaskDetailSheet: View {
                             Text("GPU #\(att.gpuIndex)")
                                 .font(.caption2.monospaced())
                                 .foregroundColor(.purple)
+                        }
+                        let attKeyLabel = att.assignedKeyName.isEmpty ? att.assignedKeyId : att.assignedKeyName
+                        if !attKeyLabel.isEmpty {
+                            Text("Key: \(attKeyLabel)")
+                                .font(.caption2.monospaced())
+                                .foregroundColor(AppTheme.readableTint(.orange, for: colorScheme))
                         }
                         Spacer()
                         StatusBadge(

@@ -17,6 +17,13 @@
 
 ### 功能与体验优化
 
+- **优化 Key 管理器已激活机器展示、移除解绑/吊销 `×` 按钮与「一键激活」功能（Web + iOS，[`JasnaKeyManagerModal.tsx`](web/src/components/JasnaKeyManagerModal.tsx)、[`JasnaStudio.tsx`](web/src/pages/JasnaStudio.tsx)、[`JasnaKeyManagerSheet.swift`](ios/ColabManager/Features/Jasna/JasnaKeyManagerSheet.swift)、[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)、[`JasnaStudioView.swift`](ios/ColabManager/Features/Jasna/JasnaStudioView.swift)）**：
+  - 将 Web Key 管理器中原本带 `×` 按钮的绑定芯片改版为整洁的双列只读已激活机器状态行（展示节点在线状态、运行进程数/调度中/空闲及冷却倒计时）；
+  - 由于激活码在节点激活后无法吊销，移除 Web 与 iOS 端 Key 管理器和节点环境管理中的全部 `×` /「解绑」操作入口；
+  - 移除 Web 与 iOS Key 管理器顶部工具栏/概览中的「一键激活」按钮及相关批量激活预演界面。
+- **隐藏任务中心算力节点与运行中任务卡片上的 `Key` 标识，并迁移至任务详情模态框展示（Web + iOS，[`JasnaTaskCenterPanel.tsx`](web/src/components/JasnaTaskCenterPanel.tsx)、[`JasnaTaskDetailModal.tsx`](web/src/components/JasnaTaskDetailModal.tsx)、[`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)）**：
+  - 移除 Web「算力节点概览」与「运行中的任务」卡片上的 `Key: ...` 及 Key 配额上限阻断提示徽章，保持卡片视觉简洁（Key 绑定标识与操作保留在节点环境管理页内）；
+  - 在 Web「任务详情」模态框及 iOS `JasnaManagedTaskDetailSheet` 的头部标签、元数据摘要与调度执行记录（Attempts）中补充授权 Key 标识展示。
 - **优化 iOS 节点环境卡片停用状态与底部操作栏布局并移除操作系统徽章（[`JasnaEnvCardView.swift`](ios/ColabManager/Features/Jasna/JasnaEnvCardView.swift)）**：
   - 移除状态标签区中冗余的操作系统版本徽章（如 `Ubuntu 24.04.3 LTS`）及重复的「已停用派发」小胶囊；
   - 将「启用」绿色快捷操作内聚到「已停用派发」提示条右侧同行，消除底部的通栏大绿按钮与多行主次按钮冲突；未部署且启用状态下平衡排版「一键部署 Jasna LTX」与次级操作行（`环境预检` + `停用节点`）。

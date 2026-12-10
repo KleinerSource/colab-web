@@ -32,11 +32,15 @@ const (
 
 // TaskInputItem describes a single video input item stored locally in the central task pool.
 type TaskInputItem struct {
-	Source     string `json:"source"` // url | rclone | shared_path | remote
-	URL        string `json:"url,omitempty"`
-	FileName   string `json:"file_name,omitempty"`
-	RclonePath string `json:"rclone_path,omitempty"`
-	Path       string `json:"path,omitempty"`
+	Source           string  `json:"source"` // url | rclone | shared_path | remote
+	URL              string  `json:"url,omitempty"`
+	FileName         string  `json:"file_name,omitempty"`
+	RclonePath       string  `json:"rclone_path,omitempty"`
+	Path             string  `json:"path,omitempty"`
+	FileSizeBytes    int64   `json:"file_size_bytes,omitempty"`
+	MediaDurationSec float64 `json:"media_duration_sec,omitempty"`
+	FrameCount       int64   `json:"frame_count,omitempty"`
+	FPS              float64 `json:"fps,omitempty"`
 }
 
 // TaskSpec preserves the full Jasna inference, encoding, upscale, and upload configuration locally.
@@ -108,6 +112,10 @@ type ManagedTask struct {
 	InputItem        *TaskInputItem   `json:"input_item,omitempty"`
 	InputItems       []TaskInputItem  `json:"input_items,omitempty"`
 	InputDir         string           `json:"input_dir,omitempty"`
+	FileSizeBytes    int64            `json:"file_size_bytes,omitempty"`
+	MediaDurationSec float64          `json:"media_duration_sec,omitempty"`
+	FrameCount       int64            `json:"frame_count,omitempty"`
+	FPS              float64          `json:"fps,omitempty"`
 	Spec             TaskSpec         `json:"spec"`
 	Dispatch         DispatchPolicy   `json:"dispatch"`
 	State            ManagedTaskState `json:"state"`

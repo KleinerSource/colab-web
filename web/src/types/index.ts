@@ -812,6 +812,10 @@ export interface JasnaTaskItemStatus {
   input_path: string;
   output_path?: string;
   remote_path?: string;
+  file_size_bytes?: number;
+  media_duration_sec?: number;
+  frame_count?: number;
+  fps?: number;
   stage:
     | 'pending'
     | 'scanning'
@@ -848,6 +852,10 @@ export interface JasnaTaskStatus {
   input_path?: string;
   input_paths?: string[];
   input_dir?: string;
+  file_size_bytes?: number;
+  media_duration_sec?: number;
+  frame_count?: number;
+  fps?: number;
   output_path?: string;
   output_dir?: string;
   output_pattern?: string;
@@ -1185,6 +1193,10 @@ export interface TaskInputItem {
   file_name?: string;
   rclone_path?: string;
   path?: string;
+  file_size_bytes?: number;
+  media_duration_sec?: number;
+  frame_count?: number;
+  fps?: number;
 }
 
 export interface TaskSpec {
@@ -1252,6 +1264,10 @@ export interface ManagedTask {
   input_item?: TaskInputItem;
   input_items?: TaskInputItem[];
   input_dir?: string;
+  file_size_bytes?: number;
+  media_duration_sec?: number;
+  frame_count?: number;
+  fps?: number;
   spec: TaskSpec;
   dispatch: DispatchPolicy;
   state: ManagedTaskState;

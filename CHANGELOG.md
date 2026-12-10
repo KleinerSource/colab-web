@@ -4,6 +4,12 @@
 
 ## [0.9.36] - 2026-12-10
 
+### 新增特性
+
+- **共享路径与节点本地任务自动探测视频文件大小、时长、帧数与 FPS 并在模态框展示（Worker `2.7.3` + 服务端 + Web + iOS）**：
+  - **零算力容器头探测（[`cmd/colab-worker/media_probe.go`](cmd/colab-worker/media_probe.go)、[`internal/jasna/media_probe.go`](internal/jasna/media_probe.go)、[`task.go`](cmd/colab-worker/task.go)、[`queue.go`](cmd/colab-worker/queue.go)、[`scheduler.go`](internal/jasna/scheduler.go)）**：`colab-worker` 升级至 `2.7.3` 并新增 `probe-media` 子命令（同步为未升级节点提供 `python3` 只读文件头兜底），对通过 **共享路径 (`shared_path`)**、**节点单视频 (`remote`)**、**节点多视频 (`batch`)** 与 **节点目录 (`dir`)** 添加的任务在发布入队及节点执行阶段通过单次 `os.Stat` + 容器头 `ffprobe` 毫秒级获取并持久化每个视频的 **文件大小**、**视频时长**、**帧数量** 与 **FPS**，自动汇总多视频/目录队列统计并在远端状态同步期间持久保留。
+  - **Web 与 iOS 任务详情模态框展示（[`JasnaTaskDetailModal.tsx`](web/src/components/JasnaTaskDetailModal.tsx)、[`jasna.ts`](web/src/constants/jasna.ts)、[`JasnaManagedTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaManagedTaskDetailSheet.swift)、[`JasnaTaskDetailSheet.swift`](ios/ColabManager/Features/Jasna/JasnaTaskDetailSheet.swift)）**：在详情页时间与路径卡片中展示单视频信息或批量/目录汇总统计（文件大小 + 时长 + 帧数 + FPS），并在多部明细与排队明细中逐条显示各视频的 4 项媒体指标。
+
 ### 功能与体验优化
 
 - **Jasna 推理与文件上传/归档流水线解耦（Worker `2.7.2` + 服务端调度器 + 进度聚合）**：

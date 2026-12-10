@@ -66,6 +66,8 @@ struct JasnaManagedTaskDetailSheet: View {
                     specCard
                     if !liveTask.items.isEmpty {
                         itemsCard
+                    } else if !liveTask.inputItems.isEmpty {
+                        queuedInputItemsCard
                     }
                     if !liveTask.attempts.isEmpty {
                         attemptsCard
@@ -260,8 +262,60 @@ struct JasnaManagedTaskDetailSheet: View {
         return ("当前上传路径: \(destText)\(suffix)\(pendingNote)", true, false, false)
     }
 
+    private var managedMediaSummary: (sizeBytes: Int64, durationSec: Double, frameCount: Int64, fps: Double, videoCount: Int, isMulti: Bool) {
+        let isMulti = liveTask.inputSource == "batch" || liveTask.inputSource == "dir"
+        var sumSize: Int64 = 0
+        var sumDur: Double = 0
+        var sumFrames: Int64 = 0
+        var commonFPS: Double = 0
+        var fpsUniform = true
+        var count = 0
+
+        if !liveTask.items.isEmpty {
+            count = liveTask.items.count
+            for it in liveTask.items {
+                if it.fileSizeBytes > 0 { sumSize += it.fileSizeBytes }
+                if it.mediaDurationSec > 0 { sumDur += it.mediaDurationSec }
+                if it.frameCount > 0 { sumFrames += it.frameCount }
+                if it.fps > 0 {
+                    if commonFPS == 0 { commonFPS = it.fps }
+                    else if abs(it.fps - commonFPS) > 0.01 { fpsUniform = false }
+                }
+            }
+        } else if !liveTask.inputItems.isEmpty {
+            count = liveTask.inputItems.count
+            for inp in liveTask.inputItems {
+                if inp.fileSizeBytes > 0 { sumSize += inp.fileSizeBytes }
+                if inp.mediaDurationSec > 0 { sumDur += inp.mediaDurationSec }
+                if inp.frameCount > 0 { sumFrames += inp.frameCount }
+                if inp.fps > 0 {
+                    if commonFPS == 0 { commonFPS = inp.fps }
+                    else if abs(inp.fps - commonFPS) > 0.01 { fpsUniform = false }
+                }
+            }
+        }
+
+        let size = sumSize > 0 ? sumSize : (liveTask.fileSizeBytes > 0 ? liveTask.fileSizeBytes : (liveTask.inputItem?.fileSizeBytes ?? 0))
+        let dur = sumDur > 0 ? sumDur : (liveTask.mediaDurationSec > 0 ? liveTask.mediaDurationSec : (liveTask.inputItem?.mediaDurationSec ?? 0))
+        let frames = sumFrames > 0 ? sumFrames : (liveTask.frameCount > 0 ? liveTask.frameCount : (liveTask.inputItem?.frameCount ?? 0))
+        let fpsVal: Double = {
+            if count > 0 {
+                return fpsUniform ? commonFPS : 0
+            }
+            return liveTask.fps > 0 ? liveTask.fps : (liveTask.inputItem?.fps ?? 0)
+        }()
+        return (size, dur, frames, fpsVal, max(liveTask.totalItems, count), isMulti)
+    }
+
     private var pathsAndTimingCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let media = managedMediaSummary
+        let mediaText = JasnaHelpers.formatMediaSummary(
+            sizeBytes: media.sizeBytes,
+            durationSec: media.durationSec,
+            frameCount: media.frameCount,
+            fps: media.fps
+        )
+        return VStack(alignment: .leading, spacing: 6) {
             Text("路径与时间")
                 .font(.caption.weight(.semibold))
                 .foregroundColor(.secondary)
@@ -270,6 +324,13 @@ struct JasnaManagedTaskDetailSheet: View {
                     Text("输入源: \(item.displayValue)")
                 } else if !liveTask.inputDir.isEmpty {
                     Text("输入目录: \(liveTask.inputDir)")
+                }
+                if !mediaText.isEmpty {
+                    let prefix = media.isMulti
+                        ? "视频统计: \(media.videoCount > 0 ? "共 \(media.videoCount) 部 · " : "")"
+                        : "视频信息: "
+                    Text(prefix + mediaText)
+                        .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
                 }
                 if let out = liveTask.outputPath, !out.isEmpty {
                     Text("输出路径: \(out)")
@@ -362,14 +423,64 @@ struct JasnaManagedTaskDetailSheet: View {
                 .font(.caption.weight(.semibold))
                 .foregroundColor(.secondary)
             ForEach(liveTask.items) { it in
-                HStack {
-                    Text("#\(it.index + 1) \(it.name)")
-                        .font(.caption2.monospaced())
-                        .lineLimit(1)
-                    Spacer()
-                    Text("\(it.stage) (\(JasnaHelpers.formatPct(it.progress)))")
-                        .font(.caption2.monospaced())
-                        .foregroundColor(it.stage == "failed" ? .red : .secondary)
+                let fallbackInp = liveTask.inputItems.first(where: { $0.path == it.inputPath })
+                    ?? (it.index >= 0 && it.index < liveTask.inputItems.count ? liveTask.inputItems[it.index] : nil)
+                let itemMeta = JasnaHelpers.formatMediaSummary(
+                    sizeBytes: it.fileSizeBytes > 0 ? it.fileSizeBytes : (fallbackInp?.fileSizeBytes ?? 0),
+                    durationSec: it.mediaDurationSec > 0 ? it.mediaDurationSec : (fallbackInp?.mediaDurationSec ?? 0),
+                    frameCount: it.frameCount > 0 ? it.frameCount : (fallbackInp?.frameCount ?? 0),
+                    fps: it.fps > 0 ? it.fps : (fallbackInp?.fps ?? 0)
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("#\(it.index + 1) \(it.name)")
+                            .font(.caption2.monospaced())
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(it.stage) (\(JasnaHelpers.formatPct(it.progress)))")
+                            .font(.caption2.monospaced())
+                            .foregroundColor(it.stage == "failed" ? .red : .secondary)
+                    }
+                    if !itemMeta.isEmpty {
+                        Text(itemMeta)
+                            .font(.caption2.monospaced())
+                            .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                    }
+                }
+            }
+        }
+        .appCard()
+    }
+
+    private var queuedInputItemsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("队列视频明细 (共 \(liveTask.inputItems.count) 部)")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.secondary)
+            ForEach(Array(liveTask.inputItems.enumerated()), id: \.offset) { idx, inp in
+                let raw = inp.displayValue
+                let name = (inp.fileName?.isEmpty == false ? inp.fileName! : (raw as NSString).lastPathComponent)
+                let itemMeta = JasnaHelpers.formatMediaSummary(
+                    sizeBytes: inp.fileSizeBytes,
+                    durationSec: inp.mediaDurationSec,
+                    frameCount: inp.frameCount,
+                    fps: inp.fps
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("#\(idx + 1) \(name)")
+                            .font(.caption2.monospaced())
+                            .lineLimit(1)
+                        Spacer()
+                        Text("排队")
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.secondary)
+                    }
+                    if !itemMeta.isEmpty {
+                        Text(itemMeta)
+                            .font(.caption2.monospaced())
+                            .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+                    }
                 }
             }
         }

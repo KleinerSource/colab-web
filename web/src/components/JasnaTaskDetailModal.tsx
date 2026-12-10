@@ -28,9 +28,14 @@ import { TaskStageProgress } from './TaskStageProgress';
 import { Modal } from './ui/Modal';
 import {
   ACTIVE_TASK_STAGES,
+  formatBytes,
   formatCompactModelLabel,
   formatDispatchModeLabel,
+  formatFPS,
+  formatFrameCount,
   formatInputSourceLabel,
+  formatMediaDuration,
+  formatMediaSummaryParts,
   formatPctValue,
   formatTaskDuration,
   formatTaskTime,
@@ -126,6 +131,79 @@ export function resolveUploadTargetDisplayPath(
   return `${cleanDest}/${uploadName}`;
 }
 
+interface ResolvedMediaSummary {
+  file_size_bytes: number;
+  media_duration_sec: number;
+  frame_count: number;
+  fps: number;
+  videoCount: number;
+  isMulti: boolean;
+}
+
+function resolveAggregateMediaSummary(params: {
+  inputSource: string;
+  fileSizeBytes?: number;
+  mediaDurationSec?: number;
+  frameCount?: number;
+  fps?: number;
+  inputItem?: {
+    file_size_bytes?: number;
+    media_duration_sec?: number;
+    frame_count?: number;
+    fps?: number;
+  };
+  inputItems?: Array<{
+    file_size_bytes?: number;
+    media_duration_sec?: number;
+    frame_count?: number;
+    fps?: number;
+  }>;
+  items?: Array<{
+    file_size_bytes?: number;
+    media_duration_sec?: number;
+    frame_count?: number;
+    fps?: number;
+  }>;
+  totalItems?: number;
+}): ResolvedMediaSummary {
+  const isMulti = params.inputSource === 'batch' || params.inputSource === 'dir';
+  const list =
+    params.items && params.items.length > 0
+      ? params.items
+      : params.inputItems && params.inputItems.length > 0
+        ? params.inputItems
+        : [];
+  let sumSize = 0;
+  let sumDur = 0;
+  let sumFrames = 0;
+  let commonFPS = 0;
+  let fpsUniform = true;
+  for (const it of list) {
+    if ((it.file_size_bytes || 0) > 0) sumSize += it.file_size_bytes!;
+    if ((it.media_duration_sec || 0) > 0) sumDur += it.media_duration_sec!;
+    if ((it.frame_count || 0) > 0) sumFrames += it.frame_count!;
+    if ((it.fps || 0) > 0) {
+      if (commonFPS === 0) {
+        commonFPS = it.fps!;
+      } else if (Math.abs(it.fps! - commonFPS) > 0.01) {
+        fpsUniform = false;
+      }
+    }
+  }
+  return {
+    file_size_bytes: sumSize || params.fileSizeBytes || params.inputItem?.file_size_bytes || 0,
+    media_duration_sec: sumDur || params.mediaDurationSec || params.inputItem?.media_duration_sec || 0,
+    frame_count: sumFrames || params.frameCount || params.inputItem?.frame_count || 0,
+    fps:
+      (list.length > 0 ? (fpsUniform ? commonFPS : 0) : 0) ||
+      params.fps ||
+      params.inputItem?.fps ||
+      0,
+    videoCount: Math.max(params.totalItems || 0, list.length),
+    isMulti,
+  };
+}
+
 export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
   task,
   managedTask = null,
@@ -219,6 +297,21 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
             .filter(Boolean)
             .join(', ')})`
         : '-');
+    const managedMediaSummary = resolveAggregateMediaSummary({
+      inputSource: managedTask.input_source,
+      fileSizeBytes: managedTask.file_size_bytes || task?.file_size_bytes,
+      mediaDurationSec: managedTask.media_duration_sec || task?.media_duration_sec,
+      frameCount: managedTask.frame_count || task?.frame_count,
+      fps: managedTask.fps || task?.fps,
+      inputItem: managedTask.input_item,
+      inputItems: managedTask.input_items,
+      items:
+        managedTask.items && managedTask.items.length > 0
+          ? managedTask.items
+          : task?.items,
+      totalItems: managedTask.total_items || task?.total_items,
+    });
+    const managedMediaParts = formatMediaSummaryParts(managedMediaSummary);
     const resolvedOutputPath = task?.output_path || managedTask.output_path || task?.output_dir || '';
     const resolvedRemotePath = task?.remote_path || managedTask.remote_path || '';
     const effectiveUploadMode = (
@@ -570,6 +663,38 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   <span className="text-slate-500">输入来源: </span>
                   {sourceDisplay}
                 </div>
+                {managedMediaParts.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-slate-500">
+                      {managedMediaSummary.isMulti ? '视频统计: ' : '视频信息: '}
+                    </span>
+                    {managedMediaSummary.isMulti && managedMediaSummary.videoCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                        共 {managedMediaSummary.videoCount} 部
+                      </span>
+                    )}
+                    {formatBytes(managedMediaSummary.file_size_bytes) && (
+                      <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20 text-sky-600 dark:text-sky-300">
+                        大小 {formatBytes(managedMediaSummary.file_size_bytes)}
+                      </span>
+                    )}
+                    {formatMediaDuration(managedMediaSummary.media_duration_sec) && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-300">
+                        时长 {formatMediaDuration(managedMediaSummary.media_duration_sec)}
+                      </span>
+                    )}
+                    {formatFrameCount(managedMediaSummary.frame_count) && (
+                      <span className="px-1.5 py-0.5 rounded bg-violet-500/10 border border-violet-500/20 text-violet-600 dark:text-violet-300">
+                        帧数 {formatFrameCount(managedMediaSummary.frame_count)}
+                      </span>
+                    )}
+                    {formatFPS(managedMediaSummary.fps) && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-300">
+                        {formatFPS(managedMediaSummary.fps)}
+                      </span>
+                    )}
+                  </div>
+                )}
                 {task?.input_path && task.input_source !== 'dir' && task.input_path !== sourceDisplay && (
                   <div>
                     <span className="text-slate-500">输入视频: </span>
@@ -733,7 +858,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
             )}
 
             {/* Batch / Dir Items Breakdown */}
-            {managedTask.items && managedTask.items.length > 0 && (
+            {managedTask.items && managedTask.items.length > 0 ? (
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden">
                 <div className="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-400">
                   多部处理明细（已完成 {managedTask.completed_items ?? 0}/
@@ -744,6 +869,15 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   {managedTask.items.map((it) => {
                     const itemLabel = getTaskItemStageBadge(it.stage, spec.model);
                     const baseName = it.input_path.split('/').pop() || it.input_path;
+                    const fallbackInput =
+                      managedTask.input_items?.find((inp) => inp.path === it.input_path) ||
+                      managedTask.input_items?.[it.index];
+                    const itemMetaParts = formatMediaSummaryParts({
+                      file_size_bytes: it.file_size_bytes || fallbackInput?.file_size_bytes,
+                      media_duration_sec: it.media_duration_sec || fallbackInput?.media_duration_sec,
+                      frame_count: it.frame_count || fallbackInput?.frame_count,
+                      fps: it.fps || fallbackInput?.fps,
+                    });
                     return (
                       <div key={`${managedTask.id}-it-${it.index}`} className="py-2 space-y-0.5 text-[11px]">
                         <div className="flex items-center justify-between gap-2">
@@ -760,6 +894,11 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                             {formatPctValue(it.progress)}
                           </span>
                         </div>
+                        {itemMetaParts.length > 0 && (
+                          <div className="font-mono text-[10px] text-cyan-600 dark:text-cyan-400">
+                            {itemMetaParts.join(' · ')}
+                          </div>
+                        )}
                         {(it.remote_path || it.error || it.detail) && (
                           <div
                             className={`font-mono text-[10px] break-all ${
@@ -774,7 +913,40 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   })}
                 </div>
               </div>
-            )}
+            ) : managedTask.input_items && managedTask.input_items.length > 0 ? (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden">
+                <div className="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-400">
+                  队列视频明细（共 {managedTask.input_items.length} 部）
+                </div>
+                <div className="max-h-56 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800/80 px-3.5">
+                  {managedTask.input_items.map((inp, idx) => {
+                    const rawPath = inp.path || inp.rclone_path || inp.url || inp.file_name || '';
+                    const baseName = inp.file_name || rawPath.split('/').pop() || rawPath || `video_${idx + 1}`;
+                    const itemMetaParts = formatMediaSummaryParts(inp);
+                    return (
+                      <div key={`${managedTask.id}-inp-${idx}`} className="py-2 space-y-0.5 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <span className="font-mono text-slate-400">#{idx + 1}</span>
+                            <span className="font-mono truncate font-medium" title={rawPath}>
+                              {baseName}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded-full border text-[10px] shrink-0 text-slate-400 bg-slate-700/30 border-slate-700/60">
+                              排队
+                            </span>
+                          </div>
+                        </div>
+                        {itemMetaParts.length > 0 && (
+                          <div className="font-mono text-[10px] text-cyan-600 dark:text-cyan-400">
+                            {itemMetaParts.join(' · ')}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
 
             {/* Attempts Timeline */}
             {managedTask.attempts && managedTask.attempts.length > 0 && (
@@ -1093,6 +1265,51 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                   {task.input_path}
                 </div>
               )}
+              {(() => {
+                const taskMediaSummary = resolveAggregateMediaSummary({
+                  inputSource: task.input_source,
+                  fileSizeBytes: task.file_size_bytes,
+                  mediaDurationSec: task.media_duration_sec,
+                  frameCount: task.frame_count,
+                  fps: task.fps,
+                  items: task.items,
+                  totalItems: task.total_items,
+                });
+                const parts = formatMediaSummaryParts(taskMediaSummary);
+                if (parts.length === 0) return null;
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-slate-500">
+                      {taskMediaSummary.isMulti ? '视频统计: ' : '视频信息: '}
+                    </span>
+                    {taskMediaSummary.isMulti && taskMediaSummary.videoCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                        共 {taskMediaSummary.videoCount} 部
+                      </span>
+                    )}
+                    {formatBytes(taskMediaSummary.file_size_bytes) && (
+                      <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20 text-sky-600 dark:text-sky-300">
+                        大小 {formatBytes(taskMediaSummary.file_size_bytes)}
+                      </span>
+                    )}
+                    {formatMediaDuration(taskMediaSummary.media_duration_sec) && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-300">
+                        时长 {formatMediaDuration(taskMediaSummary.media_duration_sec)}
+                      </span>
+                    )}
+                    {formatFrameCount(taskMediaSummary.frame_count) && (
+                      <span className="px-1.5 py-0.5 rounded bg-violet-500/10 border border-violet-500/20 text-violet-600 dark:text-violet-300">
+                        帧数 {formatFrameCount(taskMediaSummary.frame_count)}
+                      </span>
+                    )}
+                    {formatFPS(taskMediaSummary.fps) && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-300">
+                        {formatFPS(taskMediaSummary.fps)}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
               {(task.output_dir || task.output_path) && (
                 <div>
                   <span className="text-slate-500">输出路径: </span>
@@ -1236,6 +1453,7 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                 {task.items.map((it) => {
                   const itemLabel = getTaskItemStageBadge(it.stage, task.model);
                   const baseName = it.input_path.split('/').pop() || it.input_path;
+                  const itemMetaParts = formatMediaSummaryParts(it);
                   return (
                     <div key={`${task.id}-detail-it-${it.index}`} className="py-2 space-y-0.5 text-[11px]">
                       <div className="flex items-center justify-between gap-2">
@@ -1252,6 +1470,11 @@ export const JasnaTaskDetailModal: React.FC<JasnaTaskDetailModalProps> = ({
                           {formatPctValue(it.progress)}
                         </span>
                       </div>
+                      {itemMetaParts.length > 0 && (
+                        <div className="font-mono text-[10px] text-cyan-600 dark:text-cyan-400">
+                          {itemMetaParts.join(' · ')}
+                        </div>
+                      )}
                       {(it.remote_path || it.error || it.detail) && (
                         <div
                           className={`font-mono text-[10px] break-all ${

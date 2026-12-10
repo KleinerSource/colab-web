@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -313,6 +314,11 @@ func cmdTaskSubmit() error {
 	}
 	if _, err := syncRcloneConfig(m.JasnaRoot, m.RcloneConfig); err != nil {
 		return err
+	}
+	if src := strings.ToLower(strings.TrimSpace(m.InputSource)); src == "remote" || src == "shared_path" || src == "batch" {
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), 8*time.Second)
+		populateTaskMediaInfo(probeCtx, st, m.JasnaRoot)
+		probeCancel()
 	}
 	if err := saveJSONAtomic(filepath.Join(tdir, "manifest.json"), m); err != nil {
 		return err

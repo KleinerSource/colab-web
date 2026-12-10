@@ -853,6 +853,10 @@ struct JasnaTaskItemStatus: Codable, Identifiable, Hashable {
     let inputPath: String
     let outputPath: String?
     let remotePath: String?
+    let fileSizeBytes: Int64
+    let mediaDurationSec: Double
+    let frameCount: Int64
+    let fps: Double
     let stage: String
     let progress: Double
     let detail: String?
@@ -871,6 +875,10 @@ struct JasnaTaskItemStatus: Codable, Identifiable, Hashable {
         case inputPath = "input_path"
         case outputPath = "output_path"
         case remotePath = "remote_path"
+        case fileSizeBytes = "file_size_bytes"
+        case mediaDurationSec = "media_duration_sec"
+        case frameCount = "frame_count"
+        case fps
         case stage
         case progress
         case detail
@@ -885,6 +893,10 @@ struct JasnaTaskItemStatus: Codable, Identifiable, Hashable {
         inputPath = try c.decodeIfPresent(String.self, forKey: .inputPath) ?? ""
         outputPath = try c.decodeIfPresent(String.self, forKey: .outputPath)
         remotePath = try c.decodeIfPresent(String.self, forKey: .remotePath)
+        fileSizeBytes = try c.decodeIfPresent(Int64.self, forKey: .fileSizeBytes) ?? 0
+        mediaDurationSec = try c.decodeIfPresent(Double.self, forKey: .mediaDurationSec) ?? 0
+        frameCount = try c.decodeIfPresent(Int64.self, forKey: .frameCount) ?? 0
+        fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
         stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? "pending"
         progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
         detail = try c.decodeIfPresent(String.self, forKey: .detail)
@@ -909,6 +921,10 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
     let inputPath: String?
     let inputPaths: [String]?
     let inputDir: String?
+    let fileSizeBytes: Int64
+    let mediaDurationSec: Double
+    let frameCount: Int64
+    let fps: Double
     let outputPath: String?
     let outputDir: String?
     let outputPattern: String?
@@ -965,6 +981,10 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         case inputPath = "input_path"
         case inputPaths = "input_paths"
         case inputDir = "input_dir"
+        case fileSizeBytes = "file_size_bytes"
+        case mediaDurationSec = "media_duration_sec"
+        case frameCount = "frame_count"
+        case fps
         case outputPath = "output_path"
         case outputDir = "output_dir"
         case outputPattern = "output_pattern"
@@ -1023,6 +1043,10 @@ struct JasnaTaskStatus: Codable, Identifiable, Hashable {
         inputPath = try c.decodeIfPresent(String.self, forKey: .inputPath)
         inputPaths = try c.decodeIfPresent([String].self, forKey: .inputPaths)
         inputDir = try c.decodeIfPresent(String.self, forKey: .inputDir)
+        fileSizeBytes = try c.decodeIfPresent(Int64.self, forKey: .fileSizeBytes) ?? 0
+        mediaDurationSec = try c.decodeIfPresent(Double.self, forKey: .mediaDurationSec) ?? 0
+        frameCount = try c.decodeIfPresent(Int64.self, forKey: .frameCount) ?? 0
+        fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
         outputPath = try c.decodeIfPresent(String.self, forKey: .outputPath)
         outputDir = try c.decodeIfPresent(String.self, forKey: .outputDir)
         outputPattern = try c.decodeIfPresent(String.self, forKey: .outputPattern)
@@ -1693,6 +1717,69 @@ enum JasnaAdvancedParamAdvisor {
 }
 
 enum JasnaHelpers {
+    static func formatFileSize(_ bytes: Int64) -> String {
+        guard bytes > 0 else { return "" }
+        let units = ["B", "KB", "MB", "GB", "TB"]
+        var val = Double(bytes)
+        var u = 0
+        while val >= 1024 && u < units.count - 1 {
+            val /= 1024
+            u += 1
+        }
+        let decimals = u == 0 ? 0 : (u >= 3 ? 2 : 1)
+        return String(format: "%.\(decimals)f \(units[u])", val)
+    }
+
+    static func formatMediaDuration(_ sec: Double) -> String {
+        guard sec.isFinite, sec > 0 else { return "" }
+        let total = max(1, Int(sec.rounded()))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%02d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%02d:%02d", m, s)
+    }
+
+    static func formatFrameCount(_ frames: Int64) -> String {
+        guard frames > 0 else { return "" }
+        let nf = NumberFormatter()
+        nf.numberStyle = .decimal
+        nf.locale = Locale(identifier: "en_US_POSIX")
+        let formatted = nf.string(from: NSNumber(value: frames)) ?? "\(frames)"
+        return "\(formatted) 帧"
+    }
+
+    static func formatFPS(_ fps: Double) -> String {
+        guard fps.isFinite, fps > 0 else { return "" }
+        let rounded = (fps * 100).rounded() / 100
+        if rounded.truncatingRemainder(dividingBy: 1) == 0 {
+            return "\(Int(rounded)) fps"
+        }
+        var txt = String(format: "%.2f", rounded)
+        while txt.hasSuffix("0") {
+            txt.removeLast()
+        }
+        if txt.hasSuffix(".") {
+            txt.removeLast()
+        }
+        return "\(txt) fps"
+    }
+
+    static func formatMediaSummary(sizeBytes: Int64, durationSec: Double, frameCount: Int64, fps: Double) -> String {
+        var parts: [String] = []
+        let sz = formatFileSize(sizeBytes)
+        if !sz.isEmpty { parts.append(sz) }
+        let dur = formatMediaDuration(durationSec)
+        if !dur.isEmpty { parts.append(dur) }
+        let fc = formatFrameCount(frameCount)
+        if !fc.isEmpty { parts.append(fc) }
+        let f = formatFPS(fps)
+        if !f.isEmpty { parts.append(f) }
+        return parts.joined(separator: " · ")
+    }
+
     static func formatPct(_ value: Double?) -> String {
         let clamped = max(0, min(100, value ?? 0))
         let rounded = (clamped * 10).rounded() / 10

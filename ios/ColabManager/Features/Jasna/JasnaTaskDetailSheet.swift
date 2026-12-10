@@ -466,6 +466,18 @@ struct JasnaTaskDetailSheet: View {
 
             LinearProgressTrack(progress: pct / 100.0, tint: meta.color, height: 3.5)
 
+            let itemMedia = JasnaHelpers.formatMediaSummary(
+                sizeBytes: item.fileSizeBytes,
+                durationSec: item.mediaDurationSec,
+                frameCount: item.frameCount,
+                fps: item.fps
+            )
+            if !itemMedia.isEmpty {
+                Text(itemMedia)
+                    .font(.caption2.monospaced())
+                    .foregroundColor(AppTheme.readableTint(.cyan, for: colorScheme))
+            }
+
             if let err = item.error, !err.isEmpty {
                 Text(JasnaHelpers.cleanErrorMessage(err))
                     .font(.caption2)
@@ -520,6 +532,42 @@ struct JasnaTaskDetailSheet: View {
         return ("当前上传路径", destText, .blue)
     }
 
+    private var taskMediaSummaryText: (label: String, value: String)? {
+        let isMulti = task.inputSource == "batch" || task.inputSource == "dir"
+        let items = task.items ?? []
+        var sumSize: Int64 = 0
+        var sumDur: Double = 0
+        var sumFrames: Int64 = 0
+        var commonFPS: Double = 0
+        var fpsUniform = true
+        for it in items {
+            if it.fileSizeBytes > 0 { sumSize += it.fileSizeBytes }
+            if it.mediaDurationSec > 0 { sumDur += it.mediaDurationSec }
+            if it.frameCount > 0 { sumFrames += it.frameCount }
+            if it.fps > 0 {
+                if commonFPS == 0 { commonFPS = it.fps }
+                else if abs(it.fps - commonFPS) > 0.01 { fpsUniform = false }
+            }
+        }
+        let size = sumSize > 0 ? sumSize : task.fileSizeBytes
+        let dur = sumDur > 0 ? sumDur : task.mediaDurationSec
+        let frames = sumFrames > 0 ? sumFrames : task.frameCount
+        let fpsVal = items.isEmpty ? task.fps : (fpsUniform ? commonFPS : 0)
+        let summary = JasnaHelpers.formatMediaSummary(
+            sizeBytes: size,
+            durationSec: dur,
+            frameCount: frames,
+            fps: fpsVal
+        )
+        guard !summary.isEmpty else { return nil }
+        let count = max(task.totalItems, items.count)
+        if isMulti {
+            let prefix = count > 0 ? "共 \(count) 部 · " : ""
+            return ("视频统计", prefix + summary)
+        }
+        return ("视频信息", summary)
+    }
+
     private var timingAndPathsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("时间与路径信息")
@@ -561,6 +609,9 @@ struct JasnaTaskDetailSheet: View {
                 }
                 if let videoURL = task.videoURL, !videoURL.isEmpty {
                     pathRow(label: "视频来源", value: videoURL)
+                }
+                if let mediaSummary = taskMediaSummaryText {
+                    pathRow(label: mediaSummary.label, value: mediaSummary.value, valueColor: AppTheme.readableTint(.cyan, for: colorScheme))
                 }
                 if let out = (task.outputPath?.isEmpty == false ? task.outputPath : task.outputDir), !out.isEmpty {
                     pathRow(label: "输出路径", value: out)

@@ -3160,7 +3160,13 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 		if len(req.InputItems) > 0 {
 			derivedPaths := make([]string, 0, len(req.InputItems))
 			for _, it := range req.InputItems {
-				fname, _ := DeriveInputItemName(TaskInputItem(it))
+				fname, _ := DeriveInputItemName(TaskInputItem{
+					Source:     it.Source,
+					URL:        it.URL,
+					FileName:   it.FileName,
+					RclonePath: it.RclonePath,
+					Path:       it.Path,
+				})
 				if it.Source == "remote" || it.Source == "shared_path" {
 					derivedPaths = append(derivedPaths, it.Path)
 				} else {
@@ -3300,6 +3306,9 @@ func (m *Manager) submitTaskToNode(ctx context.Context, session string, req Subm
 	}
 	m.watchSession(session)
 	m.markOverviewStaleAndRefresh(session, &launched)
+	if req.PoolTaskID == "" && launched.Stage == "waiting" {
+		m.probeStandaloneDirTaskAsync(session, &launched)
+	}
 	return &launched, nil
 }
 

@@ -70,6 +70,10 @@ struct TaskInputItem: Codable, Equatable, Hashable {
     var fileName: String?
     var rclonePath: String?
     var path: String?
+    var fileSizeBytes: Int64
+    var mediaDurationSec: Double
+    var frameCount: Int64
+    var fps: Double
 
     enum CodingKeys: String, CodingKey {
         case source
@@ -77,6 +81,10 @@ struct TaskInputItem: Codable, Equatable, Hashable {
         case fileName = "file_name"
         case rclonePath = "rclone_path"
         case path
+        case fileSizeBytes = "file_size_bytes"
+        case mediaDurationSec = "media_duration_sec"
+        case frameCount = "frame_count"
+        case fps
     }
 
     init(
@@ -84,13 +92,21 @@ struct TaskInputItem: Codable, Equatable, Hashable {
         url: String? = nil,
         fileName: String? = nil,
         rclonePath: String? = nil,
-        path: String? = nil
+        path: String? = nil,
+        fileSizeBytes: Int64 = 0,
+        mediaDurationSec: Double = 0,
+        frameCount: Int64 = 0,
+        fps: Double = 0
     ) {
         self.source = source
         self.url = url
         self.fileName = fileName
         self.rclonePath = rclonePath
         self.path = path
+        self.fileSizeBytes = fileSizeBytes
+        self.mediaDurationSec = mediaDurationSec
+        self.frameCount = frameCount
+        self.fps = fps
     }
 
     init(from decoder: Decoder) throws {
@@ -100,6 +116,10 @@ struct TaskInputItem: Codable, Equatable, Hashable {
         fileName = try c.decodeIfPresent(String.self, forKey: .fileName)
         rclonePath = try c.decodeIfPresent(String.self, forKey: .rclonePath)
         path = try c.decodeIfPresent(String.self, forKey: .path)
+        fileSizeBytes = try c.decodeIfPresent(Int64.self, forKey: .fileSizeBytes) ?? 0
+        mediaDurationSec = try c.decodeIfPresent(Double.self, forKey: .mediaDurationSec) ?? 0
+        frameCount = try c.decodeIfPresent(Int64.self, forKey: .frameCount) ?? 0
+        fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
     }
 
     var displayValue: String {
@@ -358,6 +378,10 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
     let inputItem: TaskInputItem?
     let inputItems: [TaskInputItem]
     let inputDir: String
+    let fileSizeBytes: Int64
+    let mediaDurationSec: Double
+    let frameCount: Int64
+    let fps: Double
     let spec: TaskSpec
     let dispatch: DispatchPolicy
     let state: ManagedTaskState
@@ -417,6 +441,10 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         case inputItem = "input_item"
         case inputItems = "input_items"
         case inputDir = "input_dir"
+        case fileSizeBytes = "file_size_bytes"
+        case mediaDurationSec = "media_duration_sec"
+        case frameCount = "frame_count"
+        case fps
         case spec
         case dispatch
         case state
@@ -478,6 +506,10 @@ struct ManagedTask: Codable, Identifiable, Equatable, Hashable {
         inputItem = try c.decodeIfPresent(TaskInputItem.self, forKey: .inputItem)
         inputItems = try c.decodeIfPresent([TaskInputItem].self, forKey: .inputItems) ?? []
         inputDir = try c.decodeIfPresent(String.self, forKey: .inputDir) ?? ""
+        fileSizeBytes = try c.decodeIfPresent(Int64.self, forKey: .fileSizeBytes) ?? 0
+        mediaDurationSec = try c.decodeIfPresent(Double.self, forKey: .mediaDurationSec) ?? 0
+        frameCount = try c.decodeIfPresent(Int64.self, forKey: .frameCount) ?? 0
+        fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
         spec = try c.decode(TaskSpec.self, forKey: .spec)
         dispatch = try c.decodeIfPresent(DispatchPolicy.self, forKey: .dispatch) ?? DispatchPolicy()
         let rawState = try c.decodeIfPresent(String.self, forKey: .state) ?? "pending"

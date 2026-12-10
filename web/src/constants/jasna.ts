@@ -157,7 +157,53 @@ export function formatBytes(bytes?: number): string {
     val /= 1024;
     u++;
   }
-  return `${val.toFixed(u === 0 ? 0 : 1)} ${units[u]}`;
+  const decimals = u === 0 ? 0 : u >= 3 ? 2 : 1;
+  return `${val.toFixed(decimals)} ${units[u]}`;
+}
+
+export function formatMediaDuration(sec?: number): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return '';
+  const total = Math.max(1, Math.round(sec));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  if (h > 0) {
+    return `${pad2(h)}:${pad2(m)}:${pad2(s)}`;
+  }
+  return `${pad2(m)}:${pad2(s)}`;
+}
+
+export function formatFrameCount(frames?: number): string {
+  if (!frames || !Number.isFinite(frames) || frames <= 0) return '';
+  return `${Math.round(frames).toLocaleString('en-US')} 帧`;
+}
+
+export function formatFPS(fps?: number): string {
+  if (!fps || !Number.isFinite(fps) || fps <= 0) return '';
+  const rounded = Math.round(fps * 100) / 100;
+  const text = Number.isInteger(rounded)
+    ? String(rounded)
+    : rounded.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+  return `${text} fps`;
+}
+
+export function formatMediaSummaryParts(meta: {
+  file_size_bytes?: number;
+  media_duration_sec?: number;
+  frame_count?: number;
+  fps?: number;
+}): string[] {
+  const parts: string[] = [];
+  const size = formatBytes(meta.file_size_bytes);
+  if (size) parts.push(size);
+  const dur = formatMediaDuration(meta.media_duration_sec);
+  if (dur) parts.push(dur);
+  const frames = formatFrameCount(meta.frame_count);
+  if (frames) parts.push(frames);
+  const fps = formatFPS(meta.fps);
+  if (fps) parts.push(fps);
+  return parts;
 }
 
 export function formatPctValue(v?: number): string {
@@ -690,6 +736,10 @@ export function managedTaskToJasnaStatus(mt: ManagedTask): JasnaTaskStatus {
     input_path: mt.input_item?.path || mt.input_item?.url || mt.input_item?.rclone_path,
     input_paths: mt.input_items?.map((i) => i.path || i.url || i.rclone_path || '').filter(Boolean),
     input_dir: mt.input_dir,
+    file_size_bytes: mt.file_size_bytes ?? mt.input_item?.file_size_bytes,
+    media_duration_sec: mt.media_duration_sec ?? mt.input_item?.media_duration_sec,
+    frame_count: mt.frame_count ?? mt.input_item?.frame_count,
+    fps: mt.fps ?? mt.input_item?.fps,
     output_path: mt.output_path || mt.spec.output_path,
     output_dir: mt.spec.output_dir,
     output_pattern: mt.spec.output_pattern,

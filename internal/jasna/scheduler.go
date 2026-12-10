@@ -76,11 +76,14 @@ type Scheduler struct {
 	nodeLimitBlocked       map[string]nodeCooldownLease   // legacy nodeKey -> 15m protection block
 	seenLicenseLimitEvents map[string]time.Time           // evKey -> first detected timestamp
 	seenOverview           map[string]bool
-	seenActivated       map[string]bool
-	externalTasks       map[string]ManagedTask
-	lastExternalSig   map[string]string
-	notifiedTerminal  map[string]struct{}
-	onChange          func(TaskPoolSnapshot)
+	seenActivated         map[string]bool
+	externalTasks         map[string]ManagedTask
+	lastExternalSig       map[string]string
+	notifiedTerminal      map[string]struct{}
+	mediaProbeInFlight    map[string]bool
+	mediaProbeLastAttempt map[string]time.Time
+	probeMediaFn          func(ctx context.Context, session string, paths []string, dir string) ([]MediaProbeItem, error)
+	onChange              func(TaskPoolSnapshot)
 	lastProgressPush  time.Time
 	progressTimer     *time.Timer
 
@@ -110,11 +113,13 @@ func NewScheduler(mgr *Manager, poolStore *TaskPoolStore) *Scheduler {
 		nodeLimitBlocked:       make(map[string]nodeCooldownLease),
 		seenLicenseLimitEvents: make(map[string]time.Time),
 		seenOverview:           make(map[string]bool),
-		seenActivated:       make(map[string]bool),
-		externalTasks:       make(map[string]ManagedTask),
-		lastExternalSig:   make(map[string]string),
-		notifiedTerminal:  make(map[string]struct{}),
-		nudgeCh:           make(chan struct{}, 1),
+		seenActivated:         make(map[string]bool),
+		externalTasks:         make(map[string]ManagedTask),
+		lastExternalSig:       make(map[string]string),
+		notifiedTerminal:      make(map[string]struct{}),
+		mediaProbeInFlight:    make(map[string]bool),
+		mediaProbeLastAttempt: make(map[string]time.Time),
+		nudgeCh:               make(chan struct{}, 1),
 		stopCh:            make(chan struct{}),
 	}
 }
@@ -1957,10 +1962,7 @@ func (s *Scheduler) executeDispatch(taskID, nodeKey, nodeName, provider, keyID s
 		t.TmuxAlive = launched.TmuxAlive
 		t.OutputPath = launched.OutputPath
 		applyEffectiveUploadFromTaskStatus(t, *launched)
-		t.TotalItems = launched.TotalItems
-		t.Items = append([]TaskItemStatus(nil), launched.Items...)
-		t.CurrentItemIndex = launched.CurrentItemIndex
-		t.CurrentItemName = launched.CurrentItemName
+		mergeTaskMediaMetadata(t, *launched)
 		t.StartedAt = launched.StartedAt
 		if t.StartedAt == "" {
 			t.StartedAt = nowISO
@@ -2503,9 +2505,7 @@ func (s *Scheduler) reconcileSucceededRemoteTasksForNode(nodeKey string, ov *Dev
 				t.CompletedItems = rt.CompletedItems
 				t.FailedItems = rt.FailedItems
 			}
-			if len(rt.Items) > 0 {
-				t.Items = append([]TaskItemStatus(nil), rt.Items...)
-			}
+			mergeTaskMediaMetadata(t, rt)
 			if rt.StartedAt != "" {
 				t.StartedAt = rt.StartedAt
 			} else if t.StartedAt == "" {
@@ -2611,14 +2611,7 @@ func (s *Scheduler) reconcileActiveRemoteTasksForNode(nodeKey string, ov *Device
 				t.RemotePath = rt.RemotePath
 			}
 			applyEffectiveUploadFromTaskStatus(t, rt)
-			t.TotalItems = rt.TotalItems
-			t.CompletedItems = rt.CompletedItems
-			t.FailedItems = rt.FailedItems
-			t.CurrentItemIndex = rt.CurrentItemIndex
-			t.CurrentItemName = rt.CurrentItemName
-			if len(rt.Items) > 0 {
-				t.Items = append([]TaskItemStatus(nil), rt.Items...)
-			}
+			mergeTaskMediaMetadata(t, rt)
 			t.ResumeCount = rt.ResumeCount
 			t.Resumable = rt.Resumable
 			t.HasResumeCache = rt.HasResumeCache
@@ -2881,6 +2874,10 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			prevUploadMode := t.EffectiveUploadMode
 			prevUploadDest := t.EffectiveUploadDest
 			prevUploadSuffix := t.EffectiveUploadSuffix
+			prevFileSizeBytes := t.FileSizeBytes
+			prevMediaDurationSec := t.MediaDurationSec
+			prevFrameCount := t.FrameCount
+			prevFPS := t.FPS
 			prevStartedAt := t.StartedAt
 			prevDispatchedAt := t.DispatchedAt
 			prevJasnaStartedAt := t.JasnaStartedAt
@@ -2920,14 +2917,7 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 				t.RemotePath = rt.RemotePath
 			}
 			applyEffectiveUploadFromTaskStatus(t, rt)
-			t.TotalItems = rt.TotalItems
-			t.CompletedItems = rt.CompletedItems
-			t.FailedItems = rt.FailedItems
-			t.CurrentItemIndex = rt.CurrentItemIndex
-			t.CurrentItemName = rt.CurrentItemName
-			if len(rt.Items) > 0 {
-				t.Items = append([]TaskItemStatus(nil), rt.Items...)
-			}
+			mergeTaskMediaMetadata(t, rt)
 			t.Resumable = rt.Resumable
 			t.HasResumeCache = rt.HasResumeCache
 			t.ResumeCount = rt.ResumeCount
@@ -3051,7 +3041,9 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 			}
 			if t.Stage != prevStage || math.Abs(t.Progress-prevProgress) >= 0.1 || math.Abs(t.StageProgress-prevStageProgress) >= 0.1 || t.ProgressText != prevText ||
 				t.EffectiveUploadMode != prevUploadMode || t.EffectiveUploadDest != prevUploadDest ||
-				!equalStringPtr(t.EffectiveUploadSuffix, prevUploadSuffix) {
+				!equalStringPtr(t.EffectiveUploadSuffix, prevUploadSuffix) ||
+				t.FileSizeBytes != prevFileSizeBytes || t.MediaDurationSec != prevMediaDurationSec ||
+				t.FrameCount != prevFrameCount || t.FPS != prevFPS {
 				if t.State == StateRunning && !prevWasUploadOnly && isManagedTaskUploadOnly(*t) {
 					stateChanged = true
 					freedSlot = true
@@ -3198,6 +3190,11 @@ func (s *Scheduler) SyncNodeOverview(nodeKey string, ov *DeviceOverview) {
 
 	if ov.Env.JasnaInstalled && !deploying && len(s.poolStore.PendingTasksOrdered()) > 0 {
 		s.Nudge()
+	}
+	if !deploying {
+		if pendingList := s.poolStore.PendingTasksOrdered(); len(pendingList) > 0 {
+			s.probeMediaForManagedTasksAsync(pendingList)
+		}
 	}
 
 	if anyLimitTriggered && s.mgr != nil {
@@ -4420,7 +4417,20 @@ func resetManagedTaskForRequeue(t *ManagedTask, nowISO, waitReason string) {
 	t.FailedItems = 0
 	t.CurrentItemIndex = 0
 	t.CurrentItemName = ""
-	t.Items = nil
+	if strings.EqualFold(strings.TrimSpace(t.InputSource), "dir") && len(t.Items) > 0 {
+		for i := range t.Items {
+			t.Items[i].Stage = "pending"
+			t.Items[i].Progress = 0
+			t.Items[i].Error = ""
+			t.Items[i].Detail = ""
+			t.Items[i].OutputPath = ""
+			t.Items[i].RemotePath = ""
+			t.Items[i].StartedAt = ""
+			t.Items[i].FinishedAt = ""
+		}
+	} else {
+		t.Items = nil
+	}
 	t.Resumable = false
 	t.HasResumeCache = false
 	t.Error = ""
@@ -5064,17 +5074,24 @@ func buildExternalManagedTask(node NodeScheduleCandidate, rt TaskStatus) Managed
 	var inputItems []TaskInputItem
 	switch srcType {
 	case "url":
-		inputItem = &TaskInputItem{Source: "url", URL: rt.VideoURL}
+		inputItem = &TaskInputItem{Source: "url", URL: rt.VideoURL, FileSizeBytes: rt.FileSizeBytes, MediaDurationSec: rt.MediaDurationSec, FrameCount: rt.FrameCount, FPS: rt.FPS}
 	case "rclone":
-		inputItem = &TaskInputItem{Source: "rclone", RclonePath: rt.InputRclonePath}
+		inputItem = &TaskInputItem{Source: "rclone", RclonePath: rt.InputRclonePath, FileSizeBytes: rt.FileSizeBytes, MediaDurationSec: rt.MediaDurationSec, FrameCount: rt.FrameCount, FPS: rt.FPS}
 	case "batch":
-		for _, p := range rt.InputPaths {
-			inputItems = append(inputItems, TaskInputItem{Source: "remote", Path: p})
+		for i, p := range rt.InputPaths {
+			inp := TaskInputItem{Source: "remote", Path: p}
+			if i < len(rt.Items) {
+				inp.FileSizeBytes = rt.Items[i].FileSizeBytes
+				inp.MediaDurationSec = rt.Items[i].MediaDurationSec
+				inp.FrameCount = rt.Items[i].FrameCount
+				inp.FPS = rt.Items[i].FPS
+			}
+			inputItems = append(inputItems, inp)
 		}
 	case "dir":
 	default:
 		if strings.TrimSpace(rt.InputPath) != "" {
-			inputItem = &TaskInputItem{Source: "remote", Path: rt.InputPath}
+			inputItem = &TaskInputItem{Source: "remote", Path: rt.InputPath, FileSizeBytes: rt.FileSizeBytes, MediaDurationSec: rt.MediaDurationSec, FrameCount: rt.FrameCount, FPS: rt.FPS}
 		}
 	}
 
@@ -5104,6 +5121,10 @@ func buildExternalManagedTask(node NodeScheduleCandidate, rt TaskStatus) Managed
 		InputItem:        inputItem,
 		InputItems:       inputItems,
 		InputDir:         rt.InputDir,
+		FileSizeBytes:    rt.FileSizeBytes,
+		MediaDurationSec: rt.MediaDurationSec,
+		FrameCount:       rt.FrameCount,
+		FPS:              rt.FPS,
 		Spec: TaskSpec{
 			Mode:          mode,
 			Model:         rt.Model,
@@ -5650,7 +5671,13 @@ func buildSubmitTaskRequestFromManaged(task ManagedTask) SubmitTaskRequest {
 		if len(task.InputItems) > 0 {
 			manifestItems := make([]TaskInputManifestItem, 0, len(task.InputItems))
 			for _, it := range task.InputItems {
-				manifestItems = append(manifestItems, TaskInputManifestItem(it))
+				manifestItems = append(manifestItems, TaskInputManifestItem{
+					Source:     it.Source,
+					URL:        it.URL,
+					FileName:   it.FileName,
+					RclonePath: it.RclonePath,
+					Path:       it.Path,
+				})
 				if it.Source == "remote" || it.Source == "shared_path" {
 					req.InputPaths = append(req.InputPaths, it.Path)
 				}
@@ -5991,9 +6018,10 @@ func (s *Scheduler) PublishTasks(ctx context.Context, req PublishTasksRequest) (
 		fmt.Sprintf("模式: %s | 调度策略: %s | 来源: %s", spec.Mode, dispatch.Mode, req.InputSource),
 		dispatch.TargetNode, batchID)
 
-	// Trigger immediate synchronous evaluation once, then async nudge for any remaining items.
+	// Trigger immediate synchronous evaluation once, then async nudge & media probing.
 	s.runDispatchCycle()
 	s.emitSnapshot(true)
+	s.probeMediaForManagedTasksAsync(created)
 
 	// Re-read created items with post-dispatch state
 	refreshedCreated := make([]ManagedTask, 0, len(created))

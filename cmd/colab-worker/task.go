@@ -126,16 +126,20 @@ type StageStep struct {
 }
 
 type TaskItemStatus struct {
-	Index      int     `json:"index"`
-	InputPath  string  `json:"input_path"`
-	OutputPath string  `json:"output_path,omitempty"`
-	RemotePath string  `json:"remote_path,omitempty"`
-	Stage      string  `json:"stage"`
-	Progress   float64 `json:"progress"`
-	Detail     string  `json:"detail,omitempty"`
-	Error      string  `json:"error,omitempty"`
-	StartedAt  string  `json:"started_at,omitempty"`
-	FinishedAt string  `json:"finished_at,omitempty"`
+	Index            int     `json:"index"`
+	InputPath        string  `json:"input_path"`
+	OutputPath       string  `json:"output_path,omitempty"`
+	RemotePath       string  `json:"remote_path,omitempty"`
+	FileSizeBytes    int64   `json:"file_size_bytes,omitempty"`
+	MediaDurationSec float64 `json:"media_duration_sec,omitempty"`
+	FrameCount       int64   `json:"frame_count,omitempty"`
+	FPS              float64 `json:"fps,omitempty"`
+	Stage            string  `json:"stage"`
+	Progress         float64 `json:"progress"`
+	Detail           string  `json:"detail,omitempty"`
+	Error            string  `json:"error,omitempty"`
+	StartedAt        string  `json:"started_at,omitempty"`
+	FinishedAt       string  `json:"finished_at,omitempty"`
 }
 
 type TaskStatus struct {
@@ -154,6 +158,10 @@ type TaskStatus struct {
 	InputPath        string           `json:"input_path,omitempty"`
 	InputPaths       []string         `json:"input_paths,omitempty"`
 	InputDir         string           `json:"input_dir,omitempty"`
+	FileSizeBytes    int64            `json:"file_size_bytes,omitempty"`
+	MediaDurationSec float64          `json:"media_duration_sec,omitempty"`
+	FrameCount       int64            `json:"frame_count,omitempty"`
+	FPS              float64          `json:"fps,omitempty"`
 	OutputPath       string           `json:"output_path,omitempty"`
 	OutputDir        string           `json:"output_dir,omitempty"`
 	OutputPattern    string           `json:"output_pattern,omitempty"`
@@ -2684,8 +2692,22 @@ func runSingleMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, s
 			m.InputPath = inputPath
 			_ = loadJSON(stPath, st)
 			st.InputPath = inputPath
+			probeCtx, probeCancel := context.WithTimeout(ctx, 15*time.Second)
+			populateTaskMediaInfo(probeCtx, st, m.JasnaRoot)
+			probeCancel()
 			st.UpdatedAt = utcNow()
 			_ = saveJSONAtomic(stPath, st)
+		} else {
+			_ = loadJSON(stPath, st)
+			if st.FileSizeBytes <= 0 || st.MediaDurationSec <= 0 || st.FrameCount <= 0 || st.FPS <= 0 {
+				probeCtx, probeCancel := context.WithTimeout(ctx, 15*time.Second)
+				populateTaskMediaInfo(probeCtx, st, m.JasnaRoot)
+				probeCancel()
+				if st.FileSizeBytes > 0 || st.MediaDurationSec > 0 || st.FrameCount > 0 || st.FPS > 0 {
+					st.UpdatedAt = utcNow()
+					_ = saveJSONAtomic(stPath, st)
+				}
+			}
 		}
 
 		_, rc, err := runJasnaWithInPlaceRetry(ctx, m, st, stPath, m.ID, inputPath, outputFile, false, setStage, logBoth, logRaw)
@@ -2831,6 +2853,14 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 	}
 
 	total := len(st.Items)
+	{
+		probeCtx, probeCancel := context.WithTimeout(ctx, 30*time.Second)
+		stMu.Lock()
+		populateTaskMediaInfo(probeCtx, st, m.JasnaRoot)
+		_ = saveJSONAtomic(stPath, st)
+		stMu.Unlock()
+		probeCancel()
+	}
 	safeLogBoth(fmt.Sprintf("[jasna-studio] 开始顺序队列处理: 共 %d 部视频 (模型: %s, 模式: %s)", total, m.Model, m.Mode))
 
 	chSize := total
@@ -3059,8 +3089,27 @@ func runBatchMode(ctx context.Context, m *TaskManifest, st *TaskStatus, tdir, st
 					inPath = resolvedIn
 					stagedSource = isStaged
 					stemName = filepath.Base(inPath)
+					var probedBatchItem MediaProbeItem
+					if st.Items[idx].FileSizeBytes <= 0 || st.Items[idx].FrameCount <= 0 {
+						pCtx, pCancel := context.WithTimeout(ctx, 15*time.Second)
+						probedBatchItem = probeVideoMediaFn(pCtx, inPath, m.JasnaRoot)
+						pCancel()
+					}
 					stMu.Lock()
 					st.Items[idx].InputPath = inPath
+					if st.Items[idx].FileSizeBytes <= 0 && probedBatchItem.FileSizeBytes > 0 {
+						st.Items[idx].FileSizeBytes = probedBatchItem.FileSizeBytes
+					}
+					if st.Items[idx].MediaDurationSec <= 0 && probedBatchItem.MediaDurationSec > 0 {
+						st.Items[idx].MediaDurationSec = probedBatchItem.MediaDurationSec
+					}
+					if st.Items[idx].FrameCount <= 0 && probedBatchItem.FrameCount > 0 {
+						st.Items[idx].FrameCount = probedBatchItem.FrameCount
+					}
+					if st.Items[idx].FPS <= 0 && probedBatchItem.FPS > 0 {
+						st.Items[idx].FPS = probedBatchItem.FPS
+					}
+					aggregateTaskMediaTotals(st)
 					st.CurrentItemName = stemName
 					st.UpdatedAt = utcNow()
 					_ = saveJSONAtomic(stPath, st)
@@ -3760,6 +3809,11 @@ func scanDirItems(st *TaskStatus, inDir, outDir, pattern, outFmt, stPath string)
 			}
 			break
 		}
+	}
+	{
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		populateTaskMediaInfo(probeCtx, st, "")
+		probeCancel()
 	}
 	recomputeTaskCounts(st)
 	st.UpdatedAt = utcNow()

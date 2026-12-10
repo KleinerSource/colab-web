@@ -198,16 +198,20 @@ type StageStep struct {
 
 // TaskItemStatus tracks per-video progress inside a batch or directory Jasna task.
 type TaskItemStatus struct {
-	Index      int     `json:"index"`
-	InputPath  string  `json:"input_path"`
-	OutputPath string  `json:"output_path,omitempty"`
-	RemotePath string  `json:"remote_path,omitempty"`
-	Stage      string  `json:"stage"` // pending | scanning | encoding | denoising | processing | upscaling | exporting | uploading | succeeded | failed | cancelled
-	Progress   float64 `json:"progress"`
-	Detail     string  `json:"detail,omitempty"`
-	Error      string  `json:"error,omitempty"`
-	StartedAt  string  `json:"started_at,omitempty"`
-	FinishedAt string  `json:"finished_at,omitempty"`
+	Index            int     `json:"index"`
+	InputPath        string  `json:"input_path"`
+	OutputPath       string  `json:"output_path,omitempty"`
+	RemotePath       string  `json:"remote_path,omitempty"`
+	FileSizeBytes    int64   `json:"file_size_bytes,omitempty"`
+	MediaDurationSec float64 `json:"media_duration_sec,omitempty"`
+	FrameCount       int64   `json:"frame_count,omitempty"`
+	FPS              float64 `json:"fps,omitempty"`
+	Stage            string  `json:"stage"` // pending | scanning | encoding | denoising | processing | upscaling | exporting | uploading | succeeded | failed | cancelled
+	Progress         float64 `json:"progress"`
+	Detail           string  `json:"detail,omitempty"`
+	Error            string  `json:"error,omitempty"`
+	StartedAt        string  `json:"started_at,omitempty"`
+	FinishedAt       string  `json:"finished_at,omitempty"`
 }
 
 // TaskStatus represents a published Jasna video processing task tracked on the remote VM.
@@ -227,6 +231,10 @@ type TaskStatus struct {
 	InputPath        string           `json:"input_path,omitempty"`
 	InputPaths       []string         `json:"input_paths,omitempty"`
 	InputDir         string           `json:"input_dir,omitempty"`
+	FileSizeBytes    int64            `json:"file_size_bytes,omitempty"`
+	MediaDurationSec float64          `json:"media_duration_sec,omitempty"`
+	FrameCount       int64            `json:"frame_count,omitempty"`
+	FPS              float64          `json:"fps,omitempty"`
 	OutputPath       string           `json:"output_path,omitempty"`
 	OutputDir        string           `json:"output_dir,omitempty"`
 	OutputPattern    string           `json:"output_pattern,omitempty"`

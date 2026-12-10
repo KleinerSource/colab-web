@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	workerVersion       = "2.7.2"
+	workerVersion       = "2.7.3"
 	maxWorkerConcurrent = 24
 
 	overviewSentinel             = "__COLAB_WEB_JASNA_OVERVIEW__"
@@ -167,6 +167,8 @@ func main() {
 		err = cmdDownloadCancel(args)
 	case "download-delete":
 		err = cmdDownloadDelete(args)
+	case "probe-media":
+		err = cmdProbeMedia()
 	default:
 		err = fmt.Errorf("unknown subcommand: %s", sub)
 	}

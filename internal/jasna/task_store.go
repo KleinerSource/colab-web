@@ -507,11 +507,67 @@ func mergePrevTiming(prev, next TaskStatus) TaskStatus {
 	}
 	if len(next.Items) == 0 && len(prev.Items) > 0 {
 		next.Items = prev.Items
+	} else if len(next.Items) > 0 && len(prev.Items) > 0 {
+		next.Items = backfillTaskItemsMedia(prev.Items, next.Items)
+	}
+	if next.FileSizeBytes <= 0 && prev.FileSizeBytes > 0 {
+		next.FileSizeBytes = prev.FileSizeBytes
+	}
+	if next.MediaDurationSec <= 0 && prev.MediaDurationSec > 0 {
+		next.MediaDurationSec = prev.MediaDurationSec
+	}
+	if next.FrameCount <= 0 && prev.FrameCount > 0 {
+		next.FrameCount = prev.FrameCount
+	}
+	if next.FPS <= 0 && prev.FPS > 0 {
+		next.FPS = prev.FPS
 	}
 	if next.ResumeCount == 0 && prev.ResumeCount > 0 {
 		next.ResumeCount = prev.ResumeCount
 	}
 	return next
+}
+
+func backfillTaskItemsMedia(prev, next []TaskItemStatus) []TaskItemStatus {
+	if len(next) == 0 || len(prev) == 0 {
+		return next
+	}
+	byPath := make(map[string]TaskItemStatus, len(prev))
+	for _, p := range prev {
+		if k := strings.TrimSpace(p.InputPath); k != "" {
+			byPath[k] = p
+		}
+	}
+	out := append([]TaskItemStatus(nil), next...)
+	for i := range out {
+		var matched TaskItemStatus
+		var ok bool
+		if k := strings.TrimSpace(out[i].InputPath); k != "" {
+			matched, ok = byPath[k]
+		}
+		if !ok && i < len(prev) {
+			if out[i].InputPath == "" || prev[i].InputPath == "" || out[i].InputPath == prev[i].InputPath {
+				matched = prev[i]
+				ok = true
+			}
+		}
+		if !ok {
+			continue
+		}
+		if out[i].FileSizeBytes <= 0 && matched.FileSizeBytes > 0 {
+			out[i].FileSizeBytes = matched.FileSizeBytes
+		}
+		if out[i].MediaDurationSec <= 0 && matched.MediaDurationSec > 0 {
+			out[i].MediaDurationSec = matched.MediaDurationSec
+		}
+		if out[i].FrameCount <= 0 && matched.FrameCount > 0 {
+			out[i].FrameCount = matched.FrameCount
+		}
+		if out[i].FPS <= 0 && matched.FPS > 0 {
+			out[i].FPS = matched.FPS
+		}
+	}
+	return out
 }
 
 func sortTasksNewestFirst(list []TaskStatus) {

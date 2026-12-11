@@ -2673,17 +2673,7 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
                         升级 Worker
                       </button>
                     )}
-                    {!overview?.env.jasna_installed ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleDeploy(false)}
-                        disabled={deploying || loadingOverview}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-lg text-[11px] font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                      >
-                        {deploying ? <Loader2 className="w-3 h-3 animate-spin" /> : <Rocket className="w-3 h-3" />}
-                        一键部署 Jasna LTX
-                      </button>
-                    ) : (
+                    {overview?.env.jasna_installed && (
                       <button
                         type="button"
                         onClick={() => void handleConfirmUpdateJasna()}
@@ -3645,32 +3635,12 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
           </div>
 
           {!initialProbing && !jasnaReady && !isDeployActive && (
-            <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4 space-y-3">
-              <div className="space-y-1 min-w-0">
-                <div className="text-sm font-semibold text-amber-600 dark:text-amber-300 flex items-center gap-2">
-                  <Rocket className="w-4 h-4 shrink-0" /> 前置步骤：部署 Jasna LTX 环境
-                </div>
-                <div className="text-xs text-slate-600 dark:text-slate-300">
-                  ① 算力节点已连接 ✓ → ② 环境预检（可选） → ③ 一键部署 Jasna LTX → ④ 在线激活后将自动启动已排队任务（可提前「新建任务」或「批量下载」）。
-                </div>
+            <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 space-y-1">
+              <div className="text-sm font-semibold text-amber-600 dark:text-amber-300 flex items-center gap-2">
+                <Rocket className="w-4 h-4 shrink-0" /> 前置步骤：部署 Jasna LTX 环境
               </div>
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPreflightOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-sky-500/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 cursor-pointer"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" /> 环境预检
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDeploy(false)}
-                  disabled={deploying || loadingOverview}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-50 cursor-pointer"
-                >
-                  {deploying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
-                  一键部署 Jasna LTX
-                </button>
+              <div className="text-xs text-slate-600 dark:text-slate-300">
+                ① 算力节点已连接 ✓ → ② 顶部「环境预检」（可选） → ③ 点击顶部「一键部署 Jasna LTX」 → ④ 在线激活后将自动启动已排队任务（可提前「新建任务」或「批量下载」）。
               </div>
             </div>
           )}

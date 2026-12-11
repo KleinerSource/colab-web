@@ -2718,20 +2718,9 @@ export const JasnaStudio: React.FC<JasnaStudioProps> = ({
             </div>
 
             {currentNodeDispatchDisabled && (
-              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-600 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 min-w-0">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-500 dark:text-rose-400" />
-                  <span>该节点已手动停用，暂停接收新任务下发（当前运行中的任务不受影响）</span>
-                </span>
-                <button
-                  type="button"
-                  disabled={togglingNodeKey === session}
-                  onClick={() => void handleToggleNodeDispatch(session, false)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25 text-[11px] font-semibold cursor-pointer disabled:opacity-50 shrink-0"
-                >
-                  <Play className="w-2.5 h-2.5 fill-current" />
-                  立即启用
-                </button>
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-600 dark:text-rose-300 flex items-center gap-1.5 min-w-0">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-500 dark:text-rose-400" />
+                <span>该节点已手动停用，暂停接收新任务下发（当前运行中的任务不受影响）</span>
               </div>
             )}
 

@@ -2,6 +2,15 @@
 
 本项目所有重要版本变更均记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，版本号遵循语义化版本规范。
 
+## [0.9.37] - 2026-12-11
+
+### 问题修复
+
+- **修复 Colab 计算单元余额低阈值告警反复推送（[`telegram.go`](internal/notify/telegram.go)、[`telegram_test.go`](internal/notify/telegram_test.go)、[`Settings.tsx`](web/src/pages/Settings.tsx)）**：
+  - 将原先「60 分钟冷却到期即重推」调整为**同一轮低余额期间每个账号仅推送一次**，并将已发送标记持久化到 `runtime-alerts.json`（服务重启不重复推送，仅在余额恢复至预警阈值以上时重置）；
+  - 增加**已启用账号**与**活跃消耗**校验：仅当账号处于启用状态（`enabled == true`）且存在正在消耗计算单元的活跃设备（`active_assignments > 0` 且 `usage_rate_hourly > 0`）时才触发低余额推送，未启用或未消耗算力的空闲账号不再推送；
+  - 同步更新 Web 端通知设置说明及多账号、重启持久化、禁用/空闲过滤单元测试。
+
 ## [0.9.36] - 2026-12-10
 
 ### 新增特性

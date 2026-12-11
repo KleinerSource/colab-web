@@ -126,27 +126,182 @@ func TestSelectableNotificationTypesAndHTMLEscape(t *testing.T) {
 	waitForMsgCount(t, msgs, mu, 2)
 }
 
-func TestLowBalanceCooldownAndReset(t *testing.T) {
+func TestLowBalanceAlertOnceAndReset(t *testing.T) {
 	n, msgs, mu := setupMockTelegram(t, nil)
-	n.lowBalanceCooldown = time.Hour
+	now := time.Date(2026, 12, 11, 4, 17, 0, 0, time.UTC)
+	n.nowFn = func() time.Time { return now }
 
-	// 1st alert triggers
-	n.CheckLowBalance(colab.UsageInfo{Balance: 20, UsageRateHourly: 1.5, LowBalanceAlert: true})
+	// 1st alert triggers when balance <= threshold AND active assignments are consuming compute units
+	n.CheckLowBalance(colab.UsageInfo{
+		Balance:           27.92,
+		UsageRateHourly:   24.70,
+		ActiveAssignments: 2,
+		LowBalanceAlert:   true,
+	})
 	waitForMsgCount(t, msgs, mu, 1)
 
-	// 2nd alert within cooldown is suppressed
-	n.CheckLowBalance(colab.UsageInfo{Balance: 18, UsageRateHourly: 1.5, LowBalanceAlert: true})
+	// Subsequent drops within the same low-balance episode (even hours later) must NOT resend
+	now = now.Add(2 * time.Hour)
+	n.CheckLowBalance(colab.UsageInfo{
+		Balance:           3.26,
+		UsageRateHourly:   24.70,
+		ActiveAssignments: 2,
+		LowBalanceAlert:   true,
+	})
+	n.CheckLowBalance(colab.UsageInfo{
+		Balance:           0,
+		UsageRateHourly:   0,
+		ActiveAssignments: 0,
+		LowBalanceAlert:   true,
+	})
 	time.Sleep(60 * time.Millisecond)
 	mu.Lock()
 	if len(*msgs) != 1 {
-		t.Fatalf("expected cooldown suppression, got %d", len(*msgs))
+		mu.Unlock()
+		t.Fatalf("expected only 1 alert during low-balance episode, got %d", len(*msgs))
 	}
 	mu.Unlock()
 
-	// Recovery resets cooldown, next drop alerts again
-	n.CheckLowBalance(colab.UsageInfo{Balance: 100, LowBalanceAlert: false})
-	n.CheckLowBalance(colab.UsageInfo{Balance: 10, LowBalanceAlert: true})
+	// Simulated server restart preserves persisted sent state and continues suppressing duplicates
+	nRestart := NewTelegramNotifier(n.store, nil)
+	nRestart.httpClientOverride = n.httpClientOverride
+	nRestart.CheckLowBalance(colab.UsageInfo{
+		Balance:           1.50,
+		UsageRateHourly:   12.0,
+		ActiveAssignments: 1,
+		LowBalanceAlert:   true,
+	})
+	time.Sleep(60 * time.Millisecond)
+	mu.Lock()
+	if len(*msgs) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected persisted suppression after restart, got %d", len(*msgs))
+	}
+	mu.Unlock()
+
+	// Recovery above threshold resets persisted state; next drop while consuming alerts once again
+	nRestart.CheckLowBalance(colab.UsageInfo{Balance: 100, LowBalanceAlert: false})
+	nRestart.CheckLowBalance(colab.UsageInfo{
+		Balance:           10,
+		UsageRateHourly:   5.0,
+		ActiveAssignments: 1,
+		LowBalanceAlert:   true,
+	})
 	waitForMsgCount(t, msgs, mu, 2)
+}
+
+func TestLowBalanceFiltersDisabledAndIdleAccounts(t *testing.T) {
+	n, msgs, mu := setupMockTelegram(t, nil)
+
+	_, err := n.store.AddAccount(config.AccountProfile{
+		ID:       "acc_disabled",
+		Name:     "已禁用账号",
+		Email:    "disabled@example.com",
+		Color:    "slate",
+		Enabled:  false,
+		AuthType: config.AuthTypeOAuthManaged,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = n.store.AddAccount(config.AccountProfile{
+		ID:       "acc_active",
+		Name:     "王总",
+		Email:    "active@example.com",
+		Color:    "amber",
+		Enabled:  true,
+		AuthType: config.AuthTypeOAuthManaged,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Disabled account must never alert even if consuming compute units
+	n.CheckLowBalanceForAccount("acc_disabled", colab.UsageInfo{
+		AccountID:         "acc_disabled",
+		AccountName:       "已禁用账号",
+		Balance:           5,
+		UsageRateHourly:   24.7,
+		ActiveAssignments: 2,
+		LowBalanceAlert:   true,
+	})
+
+	// Unknown / deleted account must not alert
+	n.CheckLowBalanceForAccount("acc_missing", colab.UsageInfo{
+		AccountID:         "acc_missing",
+		AccountName:       "未知账号",
+		Balance:           5,
+		UsageRateHourly:   10,
+		ActiveAssignments: 1,
+		LowBalanceAlert:   true,
+	})
+
+	// Enabled account with 0 active assignments or 0 usage rate (not consuming balance) must not alert
+	n.CheckLowBalanceForAccount("acc_active", colab.UsageInfo{
+		AccountID:         "acc_active",
+		AccountName:       "王总",
+		AccountEmail:      "active@example.com",
+		Balance:           10,
+		UsageRateHourly:   0,
+		ActiveAssignments: 0,
+		LowBalanceAlert:   true,
+	})
+	n.CheckLowBalanceForAccount("acc_active", colab.UsageInfo{
+		AccountID:         "acc_active",
+		AccountName:       "王总",
+		AccountEmail:      "active@example.com",
+		Balance:           10,
+		UsageRateHourly:   0,
+		ActiveAssignments: 1,
+		LowBalanceAlert:   true,
+	})
+	time.Sleep(80 * time.Millisecond)
+
+	mu.Lock()
+	if len(*msgs) != 0 {
+		mu.Unlock()
+		t.Fatalf("expected 0 messages for disabled/idle accounts, got %d", len(*msgs))
+	}
+	mu.Unlock()
+
+	// Once enabled account starts consuming compute units while still low balance, alert fires once
+	n.CheckLowBalanceForAccount("acc_active", colab.UsageInfo{
+		AccountID:         "acc_active",
+		AccountName:       "王总",
+		AccountEmail:      "active@example.com",
+		Balance:           9.5,
+		UsageRateHourly:   12.35,
+		ActiveAssignments: 1,
+		LowBalanceAlert:   true,
+	})
+	waitForMsgCount(t, msgs, mu, 1)
+
+	// Further drops while active or dropping to 0 assignments stay silent
+	n.CheckLowBalanceForAccount("acc_active", colab.UsageInfo{
+		AccountID:         "acc_active",
+		AccountName:       "王总",
+		AccountEmail:      "active@example.com",
+		Balance:           3.26,
+		UsageRateHourly:   24.70,
+		ActiveAssignments: 2,
+		LowBalanceAlert:   true,
+	})
+	n.CheckLowBalanceForAccount("acc_active", colab.UsageInfo{
+		AccountID:         "acc_active",
+		AccountName:       "王总",
+		AccountEmail:      "active@example.com",
+		Balance:           0,
+		UsageRateHourly:   0,
+		ActiveAssignments: 0,
+		LowBalanceAlert:   true,
+	})
+	time.Sleep(80 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*msgs) != 1 {
+		t.Fatalf("expected exactly 1 low-balance notification for acc_active, got %d", len(*msgs))
+	}
 }
 
 func TestDetectChatsAndSendTestError(t *testing.T) {
@@ -222,15 +377,37 @@ func TestMultiAccountLowBalanceAndLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Default account triggers low balance -> acc_b must NOT be suppressed by default account's cooldown.
-	n.CheckLowBalanceForAccount("default", colab.UsageInfo{AccountID: "default", AccountName: "默认账号", Balance: 15, LowBalanceAlert: true})
+	// Default account triggers low balance -> acc_b must NOT be suppressed by default account's alert state.
+	n.CheckLowBalanceForAccount("default", colab.UsageInfo{
+		AccountID:         "default",
+		AccountName:       "默认账号",
+		Balance:           15,
+		UsageRateHourly:   2.5,
+		ActiveAssignments: 1,
+		LowBalanceAlert:   true,
+	})
 	waitForMsgCount(t, msgs, mu, 1)
 
-	n.CheckLowBalanceForAccount("acc_b", colab.UsageInfo{AccountID: "acc_b", AccountName: "备用号B", AccountEmail: "b@example.com", Balance: 12, LowBalanceAlert: true})
+	n.CheckLowBalanceForAccount("acc_b", colab.UsageInfo{
+		AccountID:         "acc_b",
+		AccountName:       "备用号B",
+		AccountEmail:      "b@example.com",
+		Balance:           12,
+		UsageRateHourly:   2.5,
+		ActiveAssignments: 1,
+		LowBalanceAlert:   true,
+	})
 	waitForMsgCount(t, msgs, mu, 2)
 
-	// Repeat for acc_b within cooldown must be suppressed.
-	n.CheckLowBalanceForAccount("acc_b", colab.UsageInfo{AccountID: "acc_b", AccountName: "备用号B", Balance: 10, LowBalanceAlert: true})
+	// Repeat for acc_b must be suppressed.
+	n.CheckLowBalanceForAccount("acc_b", colab.UsageInfo{
+		AccountID:         "acc_b",
+		AccountName:       "备用号B",
+		Balance:           10,
+		UsageRateHourly:   2.5,
+		ActiveAssignments: 1,
+		LowBalanceAlert:   true,
+	})
 	time.Sleep(80 * time.Millisecond)
 
 	mu.Lock()

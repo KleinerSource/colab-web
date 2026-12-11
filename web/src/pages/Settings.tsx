@@ -142,7 +142,7 @@ const NOTIFY_TYPES: NotifyToggleItem[] = [
   {
     key: 'notify_low_balance',
     label: '算力低余额告警',
-    desc: '计算单元低于预设预警阈值时推送（60 分钟冷却防重）',
+    desc: '仅对已启用且有设备正在消耗计算单元的账号，在余额低于阈值时推送一次（余额恢复至阈值以上后重置）',
     core: true,
   },
   {

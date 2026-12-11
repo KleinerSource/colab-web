@@ -59,9 +59,10 @@ type RuntimeAlertEvent struct {
 }
 
 type runtimeAlertStateFile struct {
-	Milestones     map[string]int       `json:"milestones"`
-	FinalAlertSent map[string]bool      `json:"final_alert_sent,omitempty"`
-	LastSeenAt     map[string]time.Time `json:"last_seen_at,omitempty"`
+	Milestones          map[string]int       `json:"milestones"`
+	FinalAlertSent      map[string]bool      `json:"final_alert_sent,omitempty"`
+	LastSeenAt          map[string]time.Time `json:"last_seen_at,omitempty"`
+	LowBalanceAlertSent map[string]bool      `json:"low_balance_alert_sent,omitempty"`
 }
 
 // NotificationRecord captures an audit entry for a sent Telegram notification.
@@ -89,8 +90,8 @@ type TelegramNotifier struct {
 	mu                    sync.Mutex
 	records               []NotificationRecord
 	maxRecords            int
-	lastLowBalanceAt      map[string]time.Time
-	lowBalanceCooldown    time.Duration
+	lowBalanceAlertSent   map[string]bool
+	stateSaveMu           sync.Mutex
 	lastRuntimeMilestone  map[string]int
 	finalRuntimeAlertSent map[string]bool
 	runtimeLastSeen       map[string]time.Time
@@ -119,8 +120,7 @@ func NewTelegramNotifier(store *config.Store, logger *slog.Logger) *TelegramNoti
 		logger:                logger,
 		records:               make([]NotificationRecord, 0, 20),
 		maxRecords:            20,
-		lastLowBalanceAt:      make(map[string]time.Time),
-		lowBalanceCooldown:    60 * time.Minute,
+		lowBalanceAlertSent:   make(map[string]bool),
 		lastRuntimeMilestone:  make(map[string]int),
 		finalRuntimeAlertSent: make(map[string]bool),
 		runtimeLastSeen:       make(map[string]time.Time),
@@ -411,47 +411,101 @@ func (n *TelegramNotifier) NotifyDeviceStopped(names []string, isBatch bool) {
 	n.dispatchAsync(cfg, "device_stop", title, msg)
 }
 
-// CheckLowBalance triggers a cooldown-throttled low balance alert for the default/aggregated account.
+// CheckLowBalance triggers a once-per-episode low balance alert for the default/aggregated account.
 func (n *TelegramNotifier) CheckLowBalance(usage colab.UsageInfo) {
 	n.CheckLowBalanceForAccount(usage.AccountID, usage)
 }
 
-// CheckLowBalanceForAccount triggers an independently cooled-down low balance alert per Colab account.
+// CheckLowBalanceForAccount triggers at most one low-balance alert per account per low-balance episode,
+// and only when the account is enabled and has active assignments consuming compute units.
 func (n *TelegramNotifier) CheckLowBalanceForAccount(accountID string, usage colab.UsageInfo) {
 	accID := strings.ToLower(strings.TrimSpace(accountID))
 	if accID == "" {
+		accID = strings.ToLower(strings.TrimSpace(usage.AccountID))
+	}
+
+	accountEnabled := true
+	if n.store != nil {
+		if accID != "" {
+			if acc, ok := n.store.GetAccount(accID); ok {
+				accountEnabled = acc.Enabled
+			} else if accID == config.DefaultSystemAccountID {
+				acc := n.store.ResolveAccount("")
+				accountEnabled = acc.Enabled
+			} else {
+				accountEnabled = false
+			}
+		} else {
+			acc := n.store.ResolveAccount("")
+			accID = strings.ToLower(strings.TrimSpace(acc.ID))
+			if accID == "" {
+				accID = config.DefaultSystemAccountID
+			}
+			accountEnabled = acc.Enabled
+		}
+	} else if accID == "" {
 		accID = config.DefaultSystemAccountID
 	}
 
 	if !usage.LowBalanceAlert {
+		var (
+			needSave bool
+			snapshot runtimeAlertStateFile
+		)
 		n.mu.Lock()
-		if n.lastLowBalanceAt != nil {
-			delete(n.lastLowBalanceAt, accID)
+		if n.lowBalanceAlertSent != nil && n.lowBalanceAlertSent[accID] {
+			delete(n.lowBalanceAlertSent, accID)
+			needSave = true
+			snapshot = n.snapshotAlertStateLocked()
 		}
 		n.mu.Unlock()
+		if needSave {
+			n.saveRuntimeAlertState(snapshot)
+		}
+		return
+	}
+
+	// 1. 仅允许已启用的账号推送低余额告警
+	if !accountEnabled {
+		return
+	}
+	// 2. 仅允许有设备正在消耗计算单元的账号推送（空闲或 0 速率不触发）
+	if usage.ActiveAssignments <= 0 || usage.UsageRateHourly <= 0 {
+		return
+	}
+	if n.store == nil {
 		return
 	}
 
 	cfg := n.store.Get()
 	tg := cfg.Telegram
+	canSendTelegram := tg.Enabled && tg.NotifyLowBalance && tg.BotToken != "" && tg.ChatID != ""
 
 	n.mu.Lock()
-	if n.lastLowBalanceAt == nil {
-		n.lastLowBalanceAt = make(map[string]time.Time)
-	}
-	if last, ok := n.lastLowBalanceAt[accID]; ok && !last.IsZero() && time.Since(last) < n.lowBalanceCooldown {
+	lbHook := n.onLowBalance
+	if !canSendTelegram && lbHook == nil {
 		n.mu.Unlock()
 		return
 	}
-	n.lastLowBalanceAt[accID] = time.Now()
-	lbHook := n.onLowBalance
+	if n.lowBalanceAlertSent == nil {
+		n.lowBalanceAlertSent = make(map[string]bool)
+	}
+	// 3. 同一轮低余额期间仅推送一次（持久化防重，余额恢复至阈值以上后才重置）
+	if n.lowBalanceAlertSent[accID] {
+		n.mu.Unlock()
+		return
+	}
+	n.lowBalanceAlertSent[accID] = true
+	snapshot := n.snapshotAlertStateLocked()
 	n.mu.Unlock()
+
+	n.saveRuntimeAlertState(snapshot)
 
 	threshold := n.store.ResolveAccountAlertLowBalance(accID)
 	if lbHook != nil {
 		lbHook(accID, usage, threshold)
 	}
-	if !tg.Enabled || !tg.NotifyLowBalance || tg.BotToken == "" || tg.ChatID == "" {
+	if !canSendTelegram {
 		return
 	}
 	accLabel := usage.AccountName
@@ -518,25 +572,63 @@ func (n *TelegramNotifier) loadRuntimeAlertState() {
 			n.runtimeLastSeen[k] = ts
 		}
 	}
+	if n.lowBalanceAlertSent == nil {
+		n.lowBalanceAlertSent = make(map[string]bool)
+	}
+	for k, sent := range parsed.LowBalanceAlertSent {
+		if k != "" && sent {
+			n.lowBalanceAlertSent[k] = true
+		}
+	}
 	n.mu.Unlock()
 }
 
-func (n *TelegramNotifier) saveRuntimeAlertState(
-	milestonesSnapshot map[string]int,
-	finalSnapshot map[string]bool,
-	lastSeenSnapshot map[string]time.Time,
-) {
+func (n *TelegramNotifier) snapshotAlertStateLocked() runtimeAlertStateFile {
+	milestonesSnapshot := make(map[string]int, len(n.lastRuntimeMilestone))
+	for k, v := range n.lastRuntimeMilestone {
+		milestonesSnapshot[k] = v
+	}
+	finalSnapshot := make(map[string]bool, len(n.finalRuntimeAlertSent))
+	for k, v := range n.finalRuntimeAlertSent {
+		finalSnapshot[k] = v
+	}
+	lastSeenSnapshot := make(map[string]time.Time, len(n.runtimeLastSeen))
+	for k, v := range n.runtimeLastSeen {
+		if _, hasM := n.lastRuntimeMilestone[k]; hasM {
+			lastSeenSnapshot[k] = v
+			continue
+		}
+		if _, hasF := n.finalRuntimeAlertSent[k]; hasF {
+			lastSeenSnapshot[k] = v
+		}
+	}
+	var lowBalanceSnapshot map[string]bool
+	if len(n.lowBalanceAlertSent) > 0 {
+		lowBalanceSnapshot = make(map[string]bool, len(n.lowBalanceAlertSent))
+		for k, sent := range n.lowBalanceAlertSent {
+			if k != "" && sent {
+				lowBalanceSnapshot[k] = true
+			}
+		}
+	}
+	return runtimeAlertStateFile{
+		Milestones:          milestonesSnapshot,
+		FinalAlertSent:      finalSnapshot,
+		LastSeenAt:          lastSeenSnapshot,
+		LowBalanceAlertSent: lowBalanceSnapshot,
+	}
+}
+
+func (n *TelegramNotifier) saveRuntimeAlertState(state runtimeAlertStateFile) {
 	if n.runtimeStatePath == "" {
 		return
 	}
+	n.stateSaveMu.Lock()
+	defer n.stateSaveMu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(n.runtimeStatePath), 0o700); err != nil {
 		return
 	}
-	payload, err := json.MarshalIndent(runtimeAlertStateFile{
-		Milestones:     milestonesSnapshot,
-		FinalAlertSent: finalSnapshot,
-		LastSeenAt:     lastSeenSnapshot,
-	}, "", "  ")
+	payload, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return
 	}
@@ -626,11 +718,9 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 	}
 
 	var (
-		triggered          []RuntimeAlertEvent
-		dirty              bool
-		milestonesSnapshot map[string]int
-		finalSnapshot      map[string]bool
-		lastSeenSnapshot   map[string]time.Time
+		triggered     []RuntimeAlertEvent
+		dirty         bool
+		stateSnapshot runtimeAlertStateFile
 	)
 
 	n.mu.Lock()
@@ -795,29 +885,12 @@ func (n *TelegramNotifier) CheckSessionRuntimes(sessions []colab.SessionInfo) []
 	}
 
 	if dirty {
-		milestonesSnapshot = make(map[string]int, len(n.lastRuntimeMilestone))
-		for k, v := range n.lastRuntimeMilestone {
-			milestonesSnapshot[k] = v
-		}
-		finalSnapshot = make(map[string]bool, len(n.finalRuntimeAlertSent))
-		for k, v := range n.finalRuntimeAlertSent {
-			finalSnapshot[k] = v
-		}
-		lastSeenSnapshot = make(map[string]time.Time, len(n.runtimeLastSeen))
-		for k, v := range n.runtimeLastSeen {
-			if _, hasM := n.lastRuntimeMilestone[k]; hasM {
-				lastSeenSnapshot[k] = v
-				continue
-			}
-			if _, hasF := n.finalRuntimeAlertSent[k]; hasF {
-				lastSeenSnapshot[k] = v
-			}
-		}
+		stateSnapshot = n.snapshotAlertStateLocked()
 	}
 	n.mu.Unlock()
 
 	if dirty {
-		n.saveRuntimeAlertState(milestonesSnapshot, finalSnapshot, lastSeenSnapshot)
+		n.saveRuntimeAlertState(stateSnapshot)
 	}
 
 	tg := cfg.Telegram
